@@ -833,8 +833,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
               let components = URLComponents(string: rawValue),
               components.url != nil,
               components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
               let host = components.host,
               !host.isEmpty else {
+            return false
+        }
+
+        let normalizedHost = host.lowercased()
+        let trimmedHost = normalizedHost.hasSuffix(".")
+            ? String(normalizedHost.dropLast())
+            : normalizedHost
+        let labels = trimmedHost.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2,
+              labels.allSatisfy({ !$0.isEmpty }),
+              trimmedHost != "localhost",
+              !trimmedHost.hasSuffix(".localhost") else {
             return false
         }
         return true
