@@ -715,6 +715,364 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertEqual(store.items.count, 1)
         XCTAssertEqual(store.items.first?.plainText, "normal-text")
     }
+
+    func testExcludedPasteboardSourceBundleIsIgnoredBeforeReadingPayloadsEvenWhenFrontmostIsSafari() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let reader = SystemPasteboardReader(pasteboard: pasteboard)
+        let safari = ClipboardSourceApp(bundleIdentifier: "com.apple.Safari", name: "Safari")
+        let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
+        let png = makeTestPNG(width: 4, height: 4)
+        let rtf = Data("{\\rtf1\\ansi secret}".utf8)
+
+        let directProvider = RecordingPasteboardDataProvider(
+            strings: [
+                sourceType: "com.1password.1password",
+                .string: "top-secret-password"
+            ],
+            data: [
+                .rtf: rtf,
+                .png: png
+            ]
+        )
+        pasteboard.clearContents()
+        let directItem = NSPasteboardItem()
+        directItem.setDataProvider(directProvider, forTypes: [sourceType, .string, .rtf, .png])
+        XCTAssertTrue(pasteboard.writeObjects([directItem]))
+
+        let directOutcome = withExtendedLifetime(directProvider) {
+            reader.readOutcome(
+                expectedChangeCount: pasteboard.changeCount,
+                sourceApp: safari,
+                shouldIgnore: { types in
+                    PrivacyFilter.shouldIgnore(pasteboardTypes: types, sourceApp: safari, config: .default)
+                },
+                shouldIgnoreSourceBundleID: { bundleID in
+                    PrivacyFilter.isExcludedApp(bundleIdentifier: bundleID, config: .default)
+                }
+            )
+        }
+        XCTAssertEqual(directOutcome, .ignored)
+        XCTAssertEqual(directProvider.requestedTypes, [sourceType])
+
+        let directory = try makeTestDirectory(prefix: "BuferMonitorPasteboardSource")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let appProvider = FakeFrontmostAppProvider()
+        appProvider.app = safari
+        let monitor = ClipboardMonitor(
+            reader: reader,
+            frontmostAppProvider: appProvider,
+            store: store
+        )
+        defer { monitor.stop() }
+        monitor.start()
+
+        let monitorProvider = RecordingPasteboardDataProvider(
+            strings: [
+                NSPasteboard.PasteboardType("ORG.NSPASTEBOARD.SOURCE"): "COM.1PASSWORD.1PASSWORD",
+                .string: "another-secret"
+            ],
+            data: [
+                .rtf: rtf,
+                .png: png
+            ]
+        )
+        pasteboard.clearContents()
+        let monitorItem = NSPasteboardItem()
+        let mixedCaseSourceType = NSPasteboard.PasteboardType("ORG.NSPASTEBOARD.SOURCE")
+        monitorItem.setDataProvider(monitorProvider, forTypes: [mixedCaseSourceType, .string, .rtf, .png])
+        XCTAssertTrue(pasteboard.writeObjects([monitorItem]))
+
+        withExtendedLifetime(monitorProvider) {
+            monitor.pollOnce()
+        }
+        await monitor.flushPendingCaptures()
+
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(monitor.lastChangeCount, pasteboard.changeCount)
+        XCTAssertEqual(monitorProvider.requestedTypes, [mixedCaseSourceType])
+    }
+
+    func testAskAndAlwaysDenyNeverReadPasteboardSourceType() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
+        let safari = ClipboardSourceApp(bundleIdentifier: "com.apple.Safari", name: "Safari")
+
+        for (behavior, expectedState) in [
+            (NSPasteboard.AccessBehavior.ask, PasteboardAccessState.requiresApproval),
+            (NSPasteboard.AccessBehavior.alwaysDeny, PasteboardAccessState.denied)
+        ] {
+            let directory = try makeTestDirectory(prefix: "BuferMonitorSourceAccessGuard")
+            defer { removeTestDirectory(directory) }
+            let store = makeStore(in: directory)
+            let guardedReader = AccessBehaviorOverridingPasteboardReader(
+                wrapped: SystemPasteboardReader(pasteboard: pasteboard),
+                accessBehavior: behavior
+            )
+            let appProvider = FakeFrontmostAppProvider()
+            appProvider.app = safari
+            let monitor = ClipboardMonitor(
+                reader: guardedReader,
+                frontmostAppProvider: appProvider,
+                store: store
+            )
+            defer { monitor.stop() }
+            monitor.start()
+
+            let provider = RecordingPasteboardDataProvider(
+                strings: [
+                    sourceType: "com.1password.1password",
+                    .string: "secret-under-guard"
+                ]
+            )
+            pasteboard.clearContents()
+            let item = NSPasteboardItem()
+            item.setDataProvider(provider, forTypes: [sourceType, .string])
+            XCTAssertTrue(pasteboard.writeObjects([item]))
+
+            withExtendedLifetime(provider) {
+                monitor.pollOnce()
+            }
+            await monitor.flushPendingCaptures()
+
+            XCTAssertEqual(monitor.accessState, expectedState)
+            XCTAssertEqual(monitor.lastChangeCount, pasteboard.changeCount)
+            XCTAssertTrue(store.items.isEmpty)
+            XCTAssertTrue(provider.requestedTypes.isEmpty, "Must not read org.nspasteboard.source under \(behavior)")
+        }
+    }
+
+    func testPasteboardSourceEnrichesMissingSourceAppAndPreservesExistingSourceApp() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let reader = SystemPasteboardReader(pasteboard: pasteboard)
+        let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
+
+        pasteboard.clearContents()
+        let item = NSPasteboardItem()
+        item.setString("com.example.HelperTool", forType: sourceType)
+        item.setString("copied from accessory", forType: .string)
+        XCTAssertTrue(pasteboard.writeObjects([item]))
+
+        let missingSourceOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false },
+            shouldIgnoreSourceBundleID: { bundleID in
+                PrivacyFilter.isExcludedApp(bundleIdentifier: bundleID, config: .default)
+            }
+        )
+        guard case let .snapshot(enrichedSnapshot) = missingSourceOutcome else {
+            return XCTFail("Expected enriched snapshot, got \(missingSourceOutcome)")
+        }
+        XCTAssertEqual(enrichedSnapshot.plainText, "copied from accessory")
+        XCTAssertEqual(enrichedSnapshot.sourceApp?.bundleIdentifier, "com.example.HelperTool")
+        XCTAssertEqual(enrichedSnapshot.sourceApp?.name, "com.example.HelperTool")
+
+        let safari = ClipboardSourceApp(bundleIdentifier: "com.apple.Safari", name: "Safari")
+        let existingSourceOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: safari,
+            shouldIgnore: { _ in false },
+            shouldIgnoreSourceBundleID: { bundleID in
+                PrivacyFilter.isExcludedApp(bundleIdentifier: bundleID, config: .default)
+            }
+        )
+        guard case let .snapshot(preservedSnapshot) = existingSourceOutcome else {
+            return XCTFail("Expected preserved-source snapshot, got \(existingSourceOutcome)")
+        }
+        XCTAssertEqual(preservedSnapshot.sourceApp, safari)
+    }
+
+    func testSystemPasteboardReaderResolvesFinderFileReferenceURLs() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorFileRef")
+        defer { removeTestDirectory(directory) }
+        let filePayload = Data("hello finder file".utf8)
+        let tempFileURL = directory.appendingPathComponent("finder report.txt")
+        try filePayload.write(to: tempFileURL)
+
+        let cfFileReferenceURL = try XCTUnwrap(
+            CFURLCreateFileReferenceURL(nil, tempFileURL as CFURL, nil)?.takeRetainedValue()
+        )
+        let nsFileReferenceURL = cfFileReferenceURL as NSURL
+        XCTAssertTrue(nsFileReferenceURL.isFileReferenceURL())
+        let fileReferenceString = try XCTUnwrap(nsFileReferenceURL.absoluteString)
+        XCTAssertTrue(fileReferenceString.hasPrefix("file:///.file/id="))
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let reader = SystemPasteboardReader(pasteboard: pasteboard)
+
+        pasteboard.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(fileReferenceString, forType: .fileURL)
+        XCTAssertTrue(pasteboard.writeObjects([item]))
+
+        let outcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: ClipboardSourceApp(bundleIdentifier: "com.apple.finder", name: "Finder"),
+            shouldIgnore: { _ in false }
+        )
+        guard case let .snapshot(snapshot) = outcome else {
+            return XCTFail("Expected file snapshot, got \(outcome)")
+        }
+        let resolvedURL = try XCTUnwrap(snapshot.fileURLs.first)
+        XCTAssertEqual(snapshot.fileURLs.count, 1)
+        XCTAssertFalse((resolvedURL as NSURL).isFileReferenceURL())
+        XCTAssertFalse(resolvedURL.path.hasPrefix("/.file/"))
+        XCTAssertEqual(resolvedURL.lastPathComponent, "finder report.txt")
+        XCTAssertEqual(
+            resolvedURL.resolvingSymlinksInPath().path,
+            tempFileURL.resolvingSymlinksInPath().path
+        )
+
+        let storeDirectory = try makeTestDirectory(prefix: "BuferMonitorFileRefStore")
+        defer { removeTestDirectory(storeDirectory) }
+        let store = makeStore(in: storeDirectory)
+        let appProvider = FakeFrontmostAppProvider()
+        appProvider.app = ClipboardSourceApp(bundleIdentifier: "com.apple.finder", name: "Finder")
+        let monitor = ClipboardMonitor(
+            reader: reader,
+            frontmostAppProvider: appProvider,
+            store: store
+        )
+        defer { monitor.stop() }
+        monitor.start()
+
+        pasteboard.clearContents()
+        let monitorItem = NSPasteboardItem()
+        monitorItem.setString(fileReferenceString, forType: .fileURL)
+        XCTAssertTrue(pasteboard.writeObjects([monitorItem]))
+
+        monitor.pollOnce()
+        await monitor.flushPendingCaptures()
+
+        XCTAssertEqual(store.items.count, 1)
+        let storedItem = try XCTUnwrap(store.items.first)
+        XCTAssertEqual(storedItem.type, .file)
+        XCTAssertEqual(storedItem.title, "finder report.txt")
+        let fileMeta = try XCTUnwrap(storedItem.files.first)
+        XCTAssertEqual(fileMeta.name, "finder report.txt")
+        XCTAssertEqual(fileMeta.path, resolvedURL.path)
+        XCTAssertEqual(fileMeta.byteSize, filePayload.count)
+    }
+
+    func testMultiItemPasteboardSourceExclusionAndTOCTOUChangeCountMismatch() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let reader = SystemPasteboardReader(pasteboard: pasteboard)
+        let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
+
+        let payloadProvider = RecordingPasteboardDataProvider(strings: [.string: "sensitive"])
+        pasteboard.clearContents()
+        let payloadItem = NSPasteboardItem()
+        payloadItem.setDataProvider(payloadProvider, forTypes: [.string])
+        let sourceItem = NSPasteboardItem()
+        sourceItem.setString("com.1password.1password", forType: sourceType)
+        XCTAssertTrue(pasteboard.writeObjects([payloadItem, sourceItem]))
+
+        let multiOutcome = withExtendedLifetime(payloadProvider) {
+            reader.readOutcome(
+                expectedChangeCount: pasteboard.changeCount,
+                sourceApp: ClipboardSourceApp(bundleIdentifier: "com.apple.Safari", name: "Safari"),
+                shouldIgnore: { _ in false },
+                shouldIgnoreSourceBundleID: { bundleID in
+                    PrivacyFilter.isExcludedApp(bundleIdentifier: bundleID, config: .default)
+                }
+            )
+        }
+        XCTAssertEqual(multiOutcome, .ignored)
+        XCTAssertTrue(payloadProvider.requestedTypes.isEmpty)
+
+        pasteboard.clearContents()
+        let raceItem = NSPasteboardItem()
+        raceItem.setString("com.example.Helper", forType: sourceType)
+        raceItem.setString("before-race", forType: .string)
+        XCTAssertTrue(pasteboard.writeObjects([raceItem]))
+        let beforeRace = pasteboard.changeCount
+
+        let raceOutcome = reader.readOutcome(
+            expectedChangeCount: beforeRace,
+            sourceApp: nil,
+            shouldIgnore: { _ in false },
+            shouldIgnoreSourceBundleID: { _ in
+                pasteboard.clearContents()
+                pasteboard.setString("after-race", forType: .string)
+                return false
+            }
+        )
+        XCTAssertEqual(raceOutcome, .changeCountMismatch)
+    }
+}
+
+private final class RecordingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
+    private let strings: [NSPasteboard.PasteboardType: String]
+    private let data: [NSPasteboard.PasteboardType: Data]
+    private(set) var requestedTypes: [NSPasteboard.PasteboardType] = []
+
+    init(
+        strings: [NSPasteboard.PasteboardType: String] = [:],
+        data: [NSPasteboard.PasteboardType: Data] = [:]
+    ) {
+        self.strings = strings
+        self.data = data
+    }
+
+    func pasteboard(
+        _ pasteboard: NSPasteboard?,
+        item: NSPasteboardItem,
+        provideDataForType type: NSPasteboard.PasteboardType
+    ) {
+        requestedTypes.append(type)
+        if let value = strings[type] {
+            item.setString(value, forType: type)
+        } else if let payload = data[type] {
+            item.setData(payload, forType: type)
+        }
+    }
+}
+
+@MainActor
+private final class AccessBehaviorOverridingPasteboardReader: PasteboardReading {
+    private let wrapped: SystemPasteboardReader
+    var accessBehavior: NSPasteboard.AccessBehavior
+
+    init(wrapped: SystemPasteboardReader, accessBehavior: NSPasteboard.AccessBehavior) {
+        self.wrapped = wrapped
+        self.accessBehavior = accessBehavior
+    }
+
+    var changeCount: Int {
+        wrapped.changeCount
+    }
+
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool
+    ) -> PasteboardReadOutcome {
+        wrapped.readOutcome(
+            expectedChangeCount: expectedChangeCount,
+            sourceApp: sourceApp,
+            shouldIgnore: shouldIgnore
+        )
+    }
+
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool,
+        shouldIgnoreSourceBundleID: (String) -> Bool
+    ) -> PasteboardReadOutcome {
+        wrapped.readOutcome(
+            expectedChangeCount: expectedChangeCount,
+            sourceApp: sourceApp,
+            shouldIgnore: shouldIgnore,
+            shouldIgnoreSourceBundleID: shouldIgnoreSourceBundleID
+        )
+    }
 }
 
 @MainActor
