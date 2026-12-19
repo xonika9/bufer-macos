@@ -2,6 +2,24 @@ import AppKit
 import BuferCore
 import SwiftUI
 
+struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragNSView {
+        DragNSView()
+    }
+
+    func updateNSView(_ nsView: DragNSView, context: Context) {}
+
+    final class DragNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool {
+            true
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
 struct ClipboardHistoryView: View {
     let model: HistoryViewModel
 
@@ -64,25 +82,34 @@ struct ClipboardHistoryView: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(AppTheme.textFaint)
 
-                TextField(
-                    "",
-                    text: Binding(
-                        get: { model.searchQuery },
-                        set: { model.searchQuery = $0 }
-                    ),
-                    prompt: Text(
-                        appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…")
+                ZStack(alignment: .leading) {
+                    if model.searchQuery.isEmpty {
+                        Text(
+                            appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…")
+                        )
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(AppTheme.textFaint)
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+
+                    TextField(
+                        "",
+                        text: Binding(
+                            get: { model.searchQuery },
+                            set: { model.searchQuery = $0 }
+                        )
                     )
-                    .foregroundStyle(AppTheme.textFaint)
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 16, weight: .regular))
-                .foregroundStyle(AppTheme.text)
-                .focused($isSearchFocused)
-                .accessibilityIdentifier("history.searchField")
-                .accessibilityLabel(
-                    Text(appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…"))
-                )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(AppTheme.text)
+                    .focused($isSearchFocused)
+                    .accessibilityIdentifier("history.searchField")
+                    .accessibilityLabel(
+                        Text(appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…"))
+                    )
+                }
 
                 if !model.searchQuery.isEmpty {
                     Button {
@@ -105,6 +132,7 @@ struct ClipboardHistoryView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 52)
+        .background(WindowDragArea())
     }
 
     private var filterMenu: some View {
@@ -175,6 +203,7 @@ struct ClipboardHistoryView: View {
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WindowDragArea())
         .accessibilityIdentifier("history.emptyState")
     }
 
@@ -301,7 +330,8 @@ struct ClipboardHistoryView: View {
     private var bottomPills: some View {
         HStack(alignment: .center, spacing: 10) {
             appBadgePill
-            Spacer(minLength: 0)
+            WindowDragArea()
+                .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36)
             primaryActionsPill
         }
     }

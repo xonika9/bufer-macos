@@ -9,10 +9,16 @@ struct EntryPreviewView: View {
     let model: HistoryViewModel
 
     var body: some View {
-        ScrollView {
-            previewContent
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if item.type == .image {
+                imagePreview
+            } else {
+                ScrollView {
+                    previewContent
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
         .accessibilityIdentifier("history.preview")
     }
@@ -222,22 +228,22 @@ struct EntryPreviewView: View {
     // MARK: - Image
 
     private var imagePreview: some View {
-        Group {
+        ZStack {
+            WindowDragArea()
+
             if let image = model.fullImage(for: item) {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 154)
-                    .padding(8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(AppTheme.surface.opacity(0.55))
+                    .frame(
+                        maxWidth: image.size.width > 0 ? image.size.width : .infinity,
+                        maxHeight: image.size.height > 0 ? image.size.height : .infinity
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(AppTheme.hairline, lineWidth: 1)
-                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
                     .accessibilityLabel(Text(appLocalized("entry.imagePreview", fallback: "Image preview")))
             } else {
                 VStack(spacing: 8) {
@@ -248,14 +254,9 @@ struct EntryPreviewView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(AppTheme.textSoft)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 32)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(AppTheme.surface.opacity(0.55))
-                )
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - File

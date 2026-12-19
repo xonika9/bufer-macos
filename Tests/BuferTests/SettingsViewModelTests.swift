@@ -60,6 +60,25 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(sut.model.pasteboardAccessState, .allowed)
     }
 
+    @MainActor
+    func testSetPanelOriginPersistsAndSurvivesOtherSettingsUpdates() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(directory: directory)
+        defer { sut.monitor.stop() }
+
+        XCTAssertNil(sut.configStore.load().panelOrigin)
+        sut.model.setPanelOrigin(PanelOrigin(x: 245, y: 311))
+        XCTAssertEqual(sut.model.config.panelOrigin, PanelOrigin(x: 245, y: 311))
+        XCTAssertEqual(sut.configStore.load().panelOrigin, PanelOrigin(x: 245, y: 311))
+
+        sut.model.setAppearance(.dark)
+        XCTAssertEqual(sut.configStore.load().appearanceMode, .dark)
+        XCTAssertEqual(sut.configStore.load().panelOrigin, PanelOrigin(x: 245, y: 311))
+
+        sut.model.setPanelOrigin(nil)
+        XCTAssertNil(sut.configStore.load().panelOrigin)
+    }
+
     // MARK: - Tracking
 
     @MainActor

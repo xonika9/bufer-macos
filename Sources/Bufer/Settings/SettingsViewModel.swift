@@ -359,6 +359,16 @@ final class SettingsViewModel {
         onAppearanceChanged?(mode)
     }
 
+    func setPanelOrigin(_ origin: PanelOrigin?) {
+        let normalized = origin.flatMap { $0.isFinite ? $0 : nil }
+        guard config.panelOrigin != normalized else {
+            return
+        }
+        var updated = config
+        updated.panelOrigin = normalized
+        _ = persist(updated)
+    }
+
     // MARK: - Launch at Login
 
     func setLaunchAtLogin(_ enabled: Bool) {

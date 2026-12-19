@@ -38,6 +38,20 @@ public enum RetentionPeriodOption: String, Codable, CaseIterable, Sendable, Equa
     }
 }
 
+public struct PanelOrigin: Codable, Sendable, Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    public var isFinite: Bool {
+        x.isFinite && y.isFinite
+    }
+}
+
 public struct ExcludedApp: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var bundleIdentifier: String
     public var displayName: String
@@ -75,6 +89,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
     public var retentionPeriod: RetentionPeriodOption
     public var excludedApps: [ExcludedApp]
     public var appearanceMode: AppearanceMode
+    public var panelOrigin: PanelOrigin?
 
     public static let `default` = BuferConfig(
         schemaVersion: currentSchemaVersion,
@@ -83,7 +98,8 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         historyLimit: .defaultValue,
         retentionPeriod: .defaultValue,
         excludedApps: defaultExcludedApps,
-        appearanceMode: .system
+        appearanceMode: .system,
+        panelOrigin: nil
     )
 
     public init(
@@ -93,7 +109,8 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         historyLimit: HistoryLimitOption = .defaultValue,
         retentionPeriod: RetentionPeriodOption = .defaultValue,
         excludedApps: [ExcludedApp] = BuferConfig.defaultExcludedApps,
-        appearanceMode: AppearanceMode = .system
+        appearanceMode: AppearanceMode = .system,
+        panelOrigin: PanelOrigin? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.isTrackingPaused = isTrackingPaused
@@ -102,6 +119,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         self.retentionPeriod = retentionPeriod
         self.excludedApps = excludedApps
         self.appearanceMode = appearanceMode
+        self.panelOrigin = panelOrigin
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -112,6 +130,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         case retentionPeriod
         case excludedApps
         case appearanceMode
+        case panelOrigin
     }
 
     public init(from decoder: Decoder) throws {
@@ -124,12 +143,17 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         let decodedExcludedApps = try? container.decode([ExcludedApp].self, forKey: .excludedApps)
         self.excludedApps = Self.normalizedExcludedApps(decodedExcludedApps ?? Self.defaultExcludedApps)
         self.appearanceMode = (try? container.decode(AppearanceMode.self, forKey: .appearanceMode)) ?? .system
+        let decodedOrigin = try? container.decodeIfPresent(PanelOrigin.self, forKey: .panelOrigin)
+        self.panelOrigin = decodedOrigin.flatMap { $0.isFinite ? $0 : nil }
     }
 
     public func normalized() -> BuferConfig {
         var copy = self
         copy.schemaVersion = Self.currentSchemaVersion
         copy.excludedApps = Self.normalizedExcludedApps(excludedApps)
+        if let origin = copy.panelOrigin, !origin.isFinite {
+            copy.panelOrigin = nil
+        }
         return copy
     }
 

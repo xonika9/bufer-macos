@@ -956,6 +956,99 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(centerAlpha, 1, accuracy: 0.01)
     }
 
+    @MainActor
+    func testPanelResolvedFrameRestoresClampsMultiDisplayAndFallsBackWhenDisconnected() {
+        let size = ClipboardPanelController.panelSize
+        let primary = NSRect(x: 0, y: 0, width: 1512, height: 944)
+        let secondary = NSRect(x: 1512, y: 0, width: 1920, height: 1055)
+
+        // Default centered position when no saved origin exists.
+        let centered = ClipboardPanelController.resolvedFrame(
+            savedOrigin: nil,
+            panelSize: size,
+            availableVisibleFrames: [primary],
+            preferredVisibleFrame: primary
+        )
+        XCTAssertEqual(centered.origin.x, ((primary.midX - size.width / 2)).rounded())
+        XCTAssertEqual(centered.size, size)
+
+        // Exact restoration when saved origin fits on primary screen.
+        let saved = PanelOrigin(x: 120, y: 210)
+        let restored = ClipboardPanelController.resolvedFrame(
+            savedOrigin: saved,
+            panelSize: size,
+            availableVisibleFrames: [primary],
+            preferredVisibleFrame: primary
+        )
+        XCTAssertEqual(restored.origin, NSPoint(x: 120, y: 210))
+
+        // Partially off-screen saved origin is clamped inside visible bounds with 12pt margin.
+        let clamped = ClipboardPanelController.resolvedFrame(
+            savedOrigin: PanelOrigin(x: 1200, y: 700),
+            panelSize: size,
+            availableVisibleFrames: [primary],
+            preferredVisibleFrame: primary
+        )
+        XCTAssertEqual(clamped.origin.x, primary.maxX - size.width - 12)
+        XCTAssertEqual(clamped.origin.y, primary.maxY - size.height - 12)
+
+        // Restores on secondary display when present.
+        let onSecondary = ClipboardPanelController.resolvedFrame(
+            savedOrigin: PanelOrigin(x: 1800, y: 260),
+            panelSize: size,
+            availableVisibleFrames: [primary, secondary],
+            preferredVisibleFrame: primary
+        )
+        XCTAssertEqual(onSecondary.origin, NSPoint(x: 1800, y: 260))
+
+        // Falls back to centered preferred display when secondary monitor is disconnected.
+        let fallback = ClipboardPanelController.resolvedFrame(
+            savedOrigin: PanelOrigin(x: 1800, y: 260),
+            panelSize: size,
+            availableVisibleFrames: [primary],
+            preferredVisibleFrame: primary
+        )
+        XCTAssertEqual(fallback, centered)
+    }
+
+    @MainActor
+    func testPanelRecordsMovedOriginFlushesOnHideAndResets() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        var persistedOrigins: [PanelOrigin?] = []
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            initialPanelOrigin: PanelOrigin(x: 100, y: 150),
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.date(15, 0) },
+            calendar: fixedCalendar(),
+            onPanelOriginChanged: { origin in
+                persistedOrigins.append(origin)
+            }
+        )
+
+        XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 100, y: 150))
+
+        controller.recordMovedOrigin(NSPoint(x: 245.4, y: 310.6))
+        XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 245, y: 311))
+        XCTAssertTrue(persistedOrigins.isEmpty)
+
+        controller.hide(restoreFocus: false)
+        XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 245, y: 311)])
+
+        // Repeated hide with no further move must not trigger duplicate saves.
+        controller.hide(restoreFocus: false)
+        XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 245, y: 311)])
+
+        controller.resetPanelPosition()
+        XCTAssertNil(controller.savedPanelOrigin)
+        XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 245, y: 311), nil])
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(

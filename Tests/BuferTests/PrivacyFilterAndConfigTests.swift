@@ -195,7 +195,8 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
                 ExcludedApp(bundleIdentifier: "  ", displayName: "Blank"),
                 ExcludedApp(bundleIdentifier: "com.example.Other", displayName: "  ")
             ],
-            appearanceMode: .dark
+            appearanceMode: .dark,
+            panelOrigin: PanelOrigin(x: 312, y: 184)
         )
         try store.save(custom)
 
@@ -208,6 +209,8 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(reloaded.historyLimit, .items200)
         XCTAssertEqual(reloaded.retentionPeriod, .ninetyDays)
         XCTAssertEqual(reloaded.appearanceMode, .dark)
+        XCTAssertEqual(reloaded.panelOrigin, PanelOrigin(x: 312, y: 184))
+        XCTAssertNil(BuferConfig(panelOrigin: PanelOrigin(x: .nan, y: 10)).normalized().panelOrigin)
         XCTAssertEqual(
             reloaded.excludedApps,
             [

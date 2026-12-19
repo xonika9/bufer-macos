@@ -54,6 +54,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private let panelCloser: PanelCloser?
     private let hostingView: NSHostingView<ClipboardHistoryView>
     private var appearanceMode: AppearanceMode
+    private(set) var savedPanelOrigin: PanelOrigin?
+    private let onPanelOriginChanged: ((PanelOrigin?) -> Void)?
+    private var isProgrammaticMove = false
+    private var hasPendingOriginSave = false
+    private var pendingOriginSaveTask: Task<Void, Never>?
     private var previousApplication: NSRunningApplication?
     private var keyMonitor: Any?
     private var resignActiveObserver: (any NSObjectProtocol)?
@@ -61,15 +66,19 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     init(
         store: HistoryStore,
         appearance: AppearanceMode = .system,
+        initialPanelOrigin: PanelOrigin? = nil,
         accessibilityChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
         urlOpener: any URLOpening = SystemURLOpener(),
         fileRevealer: any FileRevealing = SystemFileRevealer(),
         pasteDispatcher: PasteDispatcher? = nil,
         now: @escaping () -> Date = { Date() },
         calendar: Calendar = .current,
-        configProvider: @escaping () -> BuferConfig = { .default }
+        configProvider: @escaping () -> BuferConfig = { .default },
+        onPanelOriginChanged: ((PanelOrigin?) -> Void)? = nil
     ) {
         self.appearanceMode = appearance
+        self.savedPanelOrigin = initialPanelOrigin.flatMap { $0.isFinite ? $0 : nil }
+        self.onPanelOriginChanged = onPanelOriginChanged
 
         let closer: PanelCloser? = pasteDispatcher == nil ? PanelCloser() : nil
         let resolvedDispatcher = pasteDispatcher ?? PasteDispatcher(
@@ -149,6 +158,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     func hide(restoreFocus: Bool = false) {
         removeKeyMonitor()
         removeResignActiveObserver()
+        flushSavedPanelOrigin()
         viewModel.dismissOverlays()
         viewModel.releaseFullImageCache()
         panel.orderOut(nil)
@@ -159,6 +169,30 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
         NSApp.yieldActivation(to: targetApp)
         _ = targetApp.activate(from: .current, options: [])
+    }
+
+    func flushSavedPanelOrigin() {
+        pendingOriginSaveTask?.cancel()
+        pendingOriginSaveTask = nil
+        guard hasPendingOriginSave else {
+            return
+        }
+        hasPendingOriginSave = false
+        onPanelOriginChanged?(savedPanelOrigin)
+    }
+
+    func resetPanelPosition() {
+        pendingOriginSaveTask?.cancel()
+        pendingOriginSaveTask = nil
+        hasPendingOriginSave = false
+        if savedPanelOrigin != nil {
+            savedPanelOrigin = nil
+            onPanelOriginChanged?(nil)
+        }
+        if panel.isVisible {
+            positionPanel()
+            panel.invalidateShadow()
+        }
     }
 
     func toggle(previousApplication: NSRunningApplication?) {
@@ -228,32 +262,120 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
 
     private func positionPanel() {
+        let screens = NSScreen.screens
         let mouseLocation = NSEvent.mouseLocation
-        let pointerScreen = NSScreen.screens.first { screen in
+        let pointerScreen = screens.first { screen in
             NSMouseInRect(mouseLocation, screen.frame, false)
         }
-        guard let screen = pointerScreen ?? NSScreen.main ?? NSScreen.screens.first else {
+        let preferredScreen = pointerScreen ?? NSScreen.main ?? screens.first
+        guard let preferredVisibleFrame = preferredScreen?.visibleFrame else {
+            isProgrammaticMove = true
             panel.center()
+            isProgrammaticMove = false
             return
         }
 
-        let visibleFrame = screen.visibleFrame
-        let size = Self.panelSize
-        let x = (visibleFrame.midX - size.width / 2).rounded()
-        let preferredCenterY = visibleFrame.minY + visibleFrame.height * 0.56
-        let maxY = visibleFrame.maxY - size.height - 12
-        let minY = visibleFrame.minY + 12
-        var y = preferredCenterY - size.height / 2
-        if maxY >= minY {
-            y = min(max(y, minY), maxY)
-        } else {
-            y = minY
-        }
-        let frame = NSRect(x: x, y: y.rounded(), width: size.width, height: size.height)
+        let frame = Self.resolvedFrame(
+            savedOrigin: savedPanelOrigin,
+            panelSize: Self.panelSize,
+            availableVisibleFrames: screens.map(\.visibleFrame),
+            preferredVisibleFrame: preferredVisibleFrame
+        )
+        isProgrammaticMove = true
         panel.setFrame(frame, display: false)
+        isProgrammaticMove = false
+    }
+
+    static func resolvedFrame(
+        savedOrigin: PanelOrigin?,
+        panelSize: NSSize,
+        availableVisibleFrames: [NSRect],
+        preferredVisibleFrame: NSRect
+    ) -> NSRect {
+        let margin: CGFloat = 12
+
+        func clamp(_ origin: NSPoint, within visibleFrame: NSRect) -> NSRect {
+            let minX = visibleFrame.minX + margin
+            let maxX = visibleFrame.maxX - panelSize.width - margin
+            let x: CGFloat
+            if maxX >= minX {
+                x = min(max(origin.x, minX), maxX)
+            } else {
+                x = visibleFrame.minX
+            }
+
+            let minY = visibleFrame.minY + margin
+            let maxY = visibleFrame.maxY - panelSize.height - margin
+            let y: CGFloat
+            if maxY >= minY {
+                y = min(max(origin.y, minY), maxY)
+            } else {
+                y = visibleFrame.minY
+            }
+
+            return NSRect(x: x.rounded(), y: y.rounded(), width: panelSize.width, height: panelSize.height)
+        }
+
+        if let savedOrigin, savedOrigin.isFinite, !availableVisibleFrames.isEmpty {
+            let savedRect = NSRect(
+                x: CGFloat(savedOrigin.x),
+                y: CGFloat(savedOrigin.y),
+                width: panelSize.width,
+                height: panelSize.height
+            )
+            let center = NSPoint(x: savedRect.midX, y: savedRect.midY)
+            let targetVisibleFrame = availableVisibleFrames.first(where: { $0.contains(center) })
+                ?? availableVisibleFrames
+                    .compactMap { frame -> (NSRect, CGFloat)? in
+                        let intersection = frame.intersection(savedRect)
+                        guard !intersection.isNull, !intersection.isEmpty else {
+                            return nil
+                        }
+                        return (frame, intersection.width * intersection.height)
+                    }
+                    .max(by: { $0.1 < $1.1 })?
+                    .0
+
+            if let targetVisibleFrame {
+                return clamp(savedRect.origin, within: targetVisibleFrame)
+            }
+        }
+
+        let defaultX = (preferredVisibleFrame.midX - panelSize.width / 2).rounded()
+        let preferredCenterY = preferredVisibleFrame.minY + preferredVisibleFrame.height * 0.56
+        let defaultY = preferredCenterY - panelSize.height / 2
+        return clamp(NSPoint(x: defaultX, y: defaultY), within: preferredVisibleFrame)
     }
 
     // MARK: - NSWindowDelegate
+
+    func windowDidMove(_ notification: Notification) {
+        _ = notification
+        guard !isProgrammaticMove, panel.isVisible else {
+            return
+        }
+        recordMovedOrigin(panel.frame.origin)
+    }
+
+    func recordMovedOrigin(_ origin: NSPoint) {
+        let candidate = PanelOrigin(
+            x: Double(origin.x.rounded()),
+            y: Double(origin.y.rounded())
+        )
+        guard candidate.isFinite, candidate != savedPanelOrigin else {
+            return
+        }
+        savedPanelOrigin = candidate
+        hasPendingOriginSave = true
+        pendingOriginSaveTask?.cancel()
+        pendingOriginSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else {
+                return
+            }
+            self?.flushSavedPanelOrigin()
+        }
+    }
 
     func windowDidResignKey(_ notification: Notification) {
         guard !viewModel.isClearConfirmationPresented else {

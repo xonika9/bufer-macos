@@ -46,7 +46,7 @@ The Bufer icon appears in the menu bar. Left-clicking opens the Settings popover
 
 ### Clipboard History
 
-Press `⌥V` (`Option + V`) to open the floating panel. Search is focused immediately and the first entry is selected. The panel closes on `Esc`, on a click outside it, or after an action completes.
+Press `⌥V` (`Option + V`) to open the floating panel. Search is focused immediately and the first entry is selected. You can drag the panel anywhere on screen and its position is remembered between openings. The panel closes on `Esc`, on a click outside it, or after an action completes.
 
 - **Search and filter.** Typing in the search field filters entries immediately by text, link, file name and other data. To the right of the search field is the type menu: "All Types", "Text", "Links", "Images", "Files", "Colors".
 - **List.** On the left entries are grouped into sections: pinned entries at the top, then "Today", "Yesterday" and dates. Each entry has an icon or thumbnail, a one-line summary and a pin symbol when pinned.

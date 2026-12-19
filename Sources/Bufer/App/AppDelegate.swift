@@ -142,11 +142,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         let panelController = ClipboardPanelController(
             store: historyStore,
-            appearance: configStore.load().appearanceMode,
+            appearance: settings.appearance,
+            initialPanelOrigin: settings.config.panelOrigin,
             accessibilityChecker: accessibilityChecker,
             urlOpener: urlOpener,
             pasteDispatcher: dispatcher,
-            configProvider: { settings.config }
+            configProvider: { settings.config },
+            onPanelOriginChanged: { [weak settings] origin in
+                settings?.setPanelOrigin(origin)
+            }
         )
         closeRelay.controller = panelController
 
@@ -198,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if panelController.isVisible {
             panelController.hide(restoreFocus: false)
         }
+        panelController.flushSavedPanelOrigin()
         singleInstanceGate.onActivationRequest = nil
         if let observer = workspaceActivationObserver {
             workspaceNotificationCenter.removeObserver(observer)
@@ -219,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if panelController.isVisible {
             panelController.hide(restoreFocus: false)
         }
+        panelController.flushSavedPanelOrigin()
 
         let monitor = clipboardMonitor
         let store = historyStore
