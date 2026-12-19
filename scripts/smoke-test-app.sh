@@ -572,15 +572,36 @@ done < "$macho_candidates_file"
 rm -f "$macho_candidates_file"
 macho_candidates_file=
 
+verify_sparkle_runtime_helper() {
+  local component_path=$1 label=$2 kind=$3
+  if [[ "$kind" == "dir" ]]; then
+    [[ -d "$component_path" && ! -L "$component_path" ]] \
+      || fail "${label} is missing from the bundle: $component_path"
+  else
+    [[ -f "$component_path" && ! -L "$component_path" ]] \
+      || fail "${label} is missing from the bundle: $component_path"
+  fi
+  local codesign_info
+  codesign_info=$(codesign -dv "$component_path" 2>&1) \
+    || fail "Could not inspect code signature of ${label}: $component_path"
+  print -r -- "$codesign_info" | grep -Eq 'flags=0x[0-9a-fA-F]+\(([^,)]+,)*runtime(,[^,)]+)*\)' \
+    || fail "${label} must retain the hardened runtime flag: $component_path"
+}
+
 for xpc_helper in Downloader.xpc Installer.xpc; do
-  xpc_path="$sparkle_framework/Versions/B/XPCServices/$xpc_helper"
-  [[ -d "$xpc_path" ]] \
-    || fail "Sparkle XPC helper is missing from the bundle: $xpc_path"
-  xpc_codesign_info=$(codesign -dv "$xpc_path" 2>&1) \
-    || fail "Could not inspect code signature of Sparkle XPC helper: $xpc_path"
-  print -r -- "$xpc_codesign_info" | grep -Eq 'flags=0x[0-9a-fA-F]+\(([^,)]+,)*runtime(,[^,)]+)*\)' \
-    || fail "Sparkle XPC helper must retain the hardened runtime flag: $xpc_path"
+  verify_sparkle_runtime_helper \
+    "$sparkle_framework/Versions/B/XPCServices/$xpc_helper" \
+    "Sparkle XPC helper" \
+    dir
 done
+verify_sparkle_runtime_helper \
+  "$sparkle_framework/Versions/B/Updater.app" \
+  "Sparkle updater helper" \
+  dir
+verify_sparkle_runtime_helper \
+  "$sparkle_framework/Versions/B/Autoupdate" \
+  "Sparkle Autoupdate helper" \
+  file
 
 codesign --verify --deep --strict --verbose=2 "$target_app_path" \
   || fail "Code signature verification failed: $target_app_path"

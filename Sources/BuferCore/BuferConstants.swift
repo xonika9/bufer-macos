@@ -16,6 +16,7 @@ public enum BuferConstants {
     public static let appName = "Bufer"
     public static let dataDirectoryEnvironmentKey = "BUFER_DATA_DIR"
     public static let maxImagePayloadBytes = 25 * 1024 * 1024
+    public static let maxTextPayloadBytes = 2 * 1024 * 1024
     public static let maxThumbnailDimension = 128
     public static let maxConfigBytes = 256 * 1024
     public static let maxHistoryManifestBytes = 64 * 1024 * 1024

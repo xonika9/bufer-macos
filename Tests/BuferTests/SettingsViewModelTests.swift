@@ -787,16 +787,26 @@ private final class SettingsPasteboardReader: PasteboardReading {
     var snapshot = PasteboardSnapshot()
     var itemTypesValue: [[String]] = [["public.utf8-plain-text"]]
 
-    func itemTypes() -> [[String]] {
-        itemTypesValue
-    }
-
-    func readSnapshot(sourceApp: ClipboardSourceApp?) -> PasteboardSnapshot {
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool
+    ) -> PasteboardReadOutcome {
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        let flattenedTypes = itemTypesValue.flatMap { $0 }
+        if shouldIgnore(flattenedTypes) {
+            return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
+        }
         var result = snapshot
         if result.sourceApp == nil {
             result.sourceApp = sourceApp
         }
-        return result
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        return .snapshot(result)
     }
 }
 

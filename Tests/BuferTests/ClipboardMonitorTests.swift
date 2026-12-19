@@ -442,6 +442,84 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertEqual(store.readImageData(for: item), imageData)
         XCTAssertNotNil(store.readThumbnailData(for: item))
     }
+
+    func testPasteboardReplacementWithConcealedEntryBetweenTypeInspectionAndPayloadReadDiscardsCapture() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorTOCTOU")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let app = FakeFrontmostAppProvider()
+        let monitor = makeMonitor(reader: reader, appProvider: app, store: store)
+        defer { monitor.stop() }
+        monitor.start()
+
+        reader.changeCount = 1
+        reader.itemTypesValue = [["public.utf8-plain-text"]]
+        reader.snapshot = PasteboardSnapshot(plainText: "innocent")
+        reader.afterTypeInspection = {
+            reader.changeCount = 2
+            reader.itemTypesValue = [["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]]
+            reader.snapshot = PasteboardSnapshot(plainText: "password")
+        }
+
+        monitor.pollOnce()
+        await monitor.flushPendingCaptures()
+
+        XCTAssertEqual(monitor.lastChangeCount, 0)
+        XCTAssertTrue(store.items.isEmpty)
+
+        let readsBefore = reader.readCallCount
+        monitor.pollOnce()
+        await monitor.flushPendingCaptures()
+
+        XCTAssertEqual(monitor.lastChangeCount, 2)
+        XCTAssertEqual(reader.readCallCount, readsBefore)
+        XCTAssertTrue(store.items.isEmpty)
+    }
+
+    func testInFlightCaptureStartedBeforeClearIsDroppedAfterClear() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorClearGeneration")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let app = FakeFrontmostAppProvider()
+        let started = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        let monitor = ClipboardMonitor(
+            reader: reader,
+            frontmostAppProvider: app,
+            store: store,
+            recordCapture: { snapshot, config, generation in
+                started.signal()
+                proceed.wait()
+                _ = try? store.record(
+                    snapshot: snapshot,
+                    config: config,
+                    expectedClearGeneration: generation
+                )
+            }
+        )
+        defer { monitor.stop() }
+        monitor.start()
+
+        reader.changeCount = 1
+        reader.snapshot = PasteboardSnapshot(
+            imageData: makeTestPNG(width: 24, height: 24),
+            imageIsPNG: true
+        )
+        monitor.pollOnce()
+        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(store.currentClearGeneration(), 0)
+        XCTAssertEqual(try store.clearUnpinned(), 0)
+        XCTAssertEqual(store.currentClearGeneration(), 1)
+
+        proceed.signal()
+        await monitor.flushPendingCaptures()
+
+        XCTAssertTrue(store.items.isEmpty)
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+    }
 }
 
 @MainActor
@@ -452,25 +530,37 @@ private final class FakePasteboardReader: PasteboardReading {
     var snapshot = PasteboardSnapshot()
     var readResultOverride: PasteboardSnapshot?
     var behaviorAfterRead: NSPasteboard.AccessBehavior?
+    var afterTypeInspection: (() -> Void)?
     private(set) var itemTypesCallCount = 0
     private(set) var readCallCount = 0
 
-    func itemTypes() -> [[String]] {
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool
+    ) -> PasteboardReadOutcome {
         itemTypesCallCount += 1
-        return itemTypesValue
-    }
-
-    func readSnapshot(sourceApp: ClipboardSourceApp?) -> PasteboardSnapshot {
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        let flattenedTypes = itemTypesValue.flatMap { $0 }
+        if shouldIgnore(flattenedTypes) {
+            return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
+        }
         readCallCount += 1
-        var result = readResultOverride ?? snapshot
+        afterTypeInspection?()
         if let behaviorAfterRead {
             accessBehavior = behaviorAfterRead
             self.behaviorAfterRead = nil
         }
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        var result = readResultOverride ?? snapshot
         if result.sourceApp == nil {
             result.sourceApp = sourceApp
         }
-        return result
+        return .snapshot(result)
     }
 }
 

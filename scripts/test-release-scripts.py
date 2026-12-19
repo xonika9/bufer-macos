@@ -210,6 +210,19 @@ class ReleaseScriptTests(unittest.TestCase):
                 "CFBundleVersion": "1",
             }))
 
+    def add_sparkle_updater_app(self, framework):
+        updater = framework / "Versions/B/Updater.app"
+        (updater / "Contents/MacOS").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.stub_binaries["arm64"], updater / "Contents/MacOS/Updater")
+        (updater / "Contents/MacOS/Updater").chmod(0o755)
+        (updater / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "fixture.Sparkle.Updater",
+            "CFBundleExecutable": "Updater",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1",
+        }))
+
     def new_bundle(self, name="Bufer"):
         app = self.root / "bundles" / f"{name}.app"
         app.parent.mkdir(parents=True, exist_ok=True)
@@ -221,6 +234,7 @@ class ReleaseScriptTests(unittest.TestCase):
         (contents / "Resources").mkdir()
         (framework / "Versions/B/Resources").mkdir(parents=True)
         self.add_sparkle_xpc_helpers(framework)
+        self.add_sparkle_updater_app(framework)
         values = plistlib.loads(self.info_plist.read_bytes())
         shutil.copyfile(self.stub_binaries["arm64"], contents / "MacOS/Bufer")
         (contents / "MacOS/Bufer").chmod(0o755)
@@ -1198,6 +1212,56 @@ exec /bin/mv "$@"
         )
         self.assertFalse((self.root / "dist/release").exists())
 
+    def test_build_release_artifacts_refuses_unsafe_release_dir_targets(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.install_dist_app()
+        fake_bin = self.prepare_staged_build_stubs()
+        base_env = dict(
+            os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"]
+        )
+
+        release = self.root / "dist/release"
+        release.mkdir(parents=True)
+        sentinel = release / "unrelated.txt"
+        sentinel.write_text("keep me\n")
+        result = self.run_script("build-release-artifacts.sh", env=base_env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unrelated entry", result.stderr)
+        self.assertEqual(sentinel.read_text(), "keep me\n")
+        self.assertEqual(sorted(path.name for path in release.iterdir()), ["unrelated.txt"])
+        self.assert_no_staging_leftovers()
+
+        victim = self.root / "victim-dir"
+        victim.mkdir()
+        victim_sentinel = victim / "victim.txt"
+        victim_sentinel.write_text("victim data\n")
+        symlink_release = self.root / "dist/symlink-release"
+        symlink_release.symlink_to(victim)
+        result = self.run_script(
+            "build-release-artifacts.sh",
+            env=dict(base_env, BUFER_RELEASE_DIR=str(symlink_release)),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlinked release directory", result.stderr)
+        self.assertTrue(symlink_release.is_symlink())
+        self.assertEqual(victim_sentinel.read_text(), "victim data\n")
+        self.assertFalse((victim / self.dmg_name).exists())
+        self.assert_no_staging_leftovers()
+
+        repo_root = self.root.resolve()
+        before_entries = sorted(path.name for path in repo_root.iterdir())
+        result = self.run_script(
+            "build-release-artifacts.sh",
+            env=dict(base_env, BUFER_RELEASE_DIR=str(repo_root)),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("protected directory", result.stderr)
+        self.assertEqual(
+            sorted(path.name for path in repo_root.iterdir()), before_entries
+        )
+        self.assertTrue((repo_root / "CHANGELOG.md").exists())
+        self.assert_no_staging_leftovers()
+
     def test_make_dmg_rejects_stale_and_broken_app_before_creating_dmg(self):
         hdiutil_marker = self.root / "hdiutil-ran"
         fake_bin = self.prepare_staged_build_stubs(hdiutil_marker=hdiutil_marker)
@@ -2086,6 +2150,48 @@ exec /bin/mv "$@"
             self.assertIn("Sparkle XPC helper is missing", result.stderr)
             self.assertIn("Downloader.xpc", result.stderr)
 
+    def test_bundle_rejects_missing_or_non_runtime_sparkle_updater_helpers(self):
+        helpers = (
+            ("Updater.app", "Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app"),
+            ("Autoupdate", "Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"),
+        )
+        for name, relative in helpers:
+            with self.subTest(case=f"missing-{name}"):
+                app = self.new_bundle(f"updater-missing-{name}")
+                framework = app / "Contents/Frameworks/Sparkle.framework"
+                target = app / relative
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+                framework_link = framework / name
+                if framework_link.is_symlink():
+                    framework_link.unlink()
+                self.sign_framework(framework)
+                self.sign_app_only(app)
+                result = self.run_static_smoke(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Static checks passed", result.stdout)
+                self.assertIn("is missing from the bundle", result.stderr)
+                self.assertIn(name, result.stderr)
+
+            with self.subTest(case=f"no-runtime-{name}"):
+                app = self.new_bundle(f"updater-no-runtime-{name}")
+                framework = app / "Contents/Frameworks/Sparkle.framework"
+                target = app / relative
+                self.run_codesign(
+                    "--force", "--sign", "-", "--timestamp=none", target
+                )
+                self.run_codesign(
+                    "--force", "--sign", "-", "--timestamp=none", framework
+                )
+                self.sign_app_only(app)
+                result = self.run_static_smoke(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Static checks passed", result.stdout)
+                self.assertIn("hardened runtime", result.stderr)
+                self.assertIn(name, result.stderr)
+
     # --- Packaging ----------------------------------------------------------
 
     def prepare_package_fixture(self, universal_sparkle=False):
@@ -2105,6 +2211,7 @@ exec /bin/mv "$@"
         framework = bin_dir / "Sparkle.framework"
         (framework / "Versions/B/Resources").mkdir(parents=True)
         self.add_sparkle_xpc_helpers(framework)
+        self.add_sparkle_updater_app(framework)
         sparkle_bin = framework / "Versions/B/Sparkle"
         if universal_sparkle:
             subprocess.run(
@@ -2191,6 +2298,30 @@ exit 0
         self.assertNotEqual(result.returncode, 0)
         self.assertLess(elapsed, 5.0)
         self.assertIn("special file", result.stderr)
+
+    def test_package_app_requires_all_sparkle_helpers(self):
+        helpers = (
+            ("Downloader.xpc", "Versions/B/XPCServices/Downloader.xpc"),
+            ("Installer.xpc", "Versions/B/XPCServices/Installer.xpc"),
+            ("Updater.app", "Versions/B/Updater.app"),
+            ("Autoupdate", "Versions/B/Autoupdate"),
+        )
+        for name, relative in helpers:
+            with self.subTest(helper=name):
+                _, framework, fake_bin = self.prepare_package_fixture()
+                target = framework / relative
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+                env = dict(
+                    os.environ,
+                    PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
+                )
+                result = self.run_script("package-app.sh", env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Sparkle helper is missing", result.stderr)
+                self.assertIn(name, result.stderr)
 
     # --- Keychain timeout regression tests ----------------------------------
 
@@ -2457,6 +2588,10 @@ exit 0
         (contents / "Resources").mkdir()
         (contents / "Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc").mkdir(parents=True)
         (contents / "Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc").mkdir(parents=True)
+        (contents / "Frameworks/Sparkle.framework/Versions/B/Updater.app").mkdir(parents=True)
+        (contents / "Frameworks/Sparkle.framework/Versions/B/Autoupdate").write_text(
+            "fixture autoupdate\n"
+        )
         (contents / "Resources/Bufer.icns").write_bytes(b"fixture icon")
         for language in ("ru", "en"):
             language_dir = contents / f"Resources/{language}.lproj"

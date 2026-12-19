@@ -407,4 +407,262 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(Set(store.items.compactMap(\.plainText)).count, 20)
         XCTAssertEqual(HistoryStore(directoryURL: directory).itemCount, 20)
     }
+
+    // MARK: - Manifest size and unreadable manifest preservation
+
+    func testManifestExceedingLimitIsRejectedAndRolledBackWithoutOverwritingDisk() throws {
+        let directory = try makeDirectory()
+        let now = fixedDate()
+        let chunk = String(repeating: "a", count: BuferConstants.maxTextPayloadBytes)
+        var items: [ClipboardItem] = []
+        for index in 0..<31 {
+            items.append(
+                makeItem(
+                    title: "item-\(index)",
+                    plainText: chunk,
+                    lastCopiedAt: now.addingTimeInterval(Double(index))
+                )
+            )
+        }
+        try writeManifest(items, into: directory)
+        let historyURL = directory.appendingPathComponent("history.json")
+        let originalData = try Data(contentsOf: historyURL)
+        let store = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(store.itemCount, 31)
+
+        XCTAssertThrowsError(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: chunk),
+                config: .default,
+                now: now.addingTimeInterval(100)
+            )
+        ) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .manifestTooLarge)
+        }
+        XCTAssertEqual(store.itemCount, 31)
+        XCTAssertEqual(try Data(contentsOf: historyURL), originalData)
+    }
+
+    func testCorruptAndOversizedManifestsArePreservedOnLaunch() throws {
+        let corruptDirectory = try makeDirectory()
+        let corruptHistoryURL = corruptDirectory.appendingPathComponent("history.json")
+        let corruptData = Data("{broken".utf8)
+        try corruptData.write(to: corruptHistoryURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: corruptHistoryURL.path
+        )
+
+        let corruptStore = HistoryStore(directoryURL: corruptDirectory)
+        XCTAssertTrue(corruptStore.items.isEmpty)
+        let corruptBackups = directoryEntryNames(at: corruptDirectory).filter {
+            $0.hasPrefix("history.corrupt-") && $0.hasSuffix(".json")
+        }
+        XCTAssertEqual(corruptBackups.count, 1)
+        let corruptBackupURL = corruptDirectory.appendingPathComponent(corruptBackups[0])
+        XCTAssertEqual(try Data(contentsOf: corruptBackupURL), corruptData)
+        XCTAssertEqual(posixPermissions(at: corruptBackupURL), 0o600)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: corruptHistoryURL.path))
+        XCTAssertEqual(try corruptStore.flush(), 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: corruptHistoryURL.path))
+
+        let oversizedDirectory = try makeDirectory()
+        let oversizedHistoryURL = oversizedDirectory.appendingPathComponent("history.json")
+        let oversizedData = Data(repeating: 0x7B, count: BuferConstants.maxHistoryManifestBytes + 1)
+        try oversizedData.write(to: oversizedHistoryURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: oversizedHistoryURL.path
+        )
+
+        let oversizedStore = HistoryStore(directoryURL: oversizedDirectory)
+        XCTAssertTrue(oversizedStore.items.isEmpty)
+        let oversizedBackups = directoryEntryNames(at: oversizedDirectory).filter {
+            $0.hasPrefix("history.corrupt-") && $0.hasSuffix(".json")
+        }
+        XCTAssertEqual(oversizedBackups.count, 1)
+        let oversizedBackupURL = oversizedDirectory.appendingPathComponent(oversizedBackups[0])
+        let preservedAttributes = try FileManager.default.attributesOfItem(atPath: oversizedBackupURL.path)
+        XCTAssertEqual((preservedAttributes[.size] as? NSNumber)?.intValue, oversizedData.count)
+        XCTAssertEqual(posixPermissions(at: oversizedBackupURL), 0o600)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oversizedHistoryURL.path))
+    }
+
+    func testUnreadableManifestBackupRefusalDoesNotOverwriteExistingHistory() throws {
+        let directory = try makeDirectory()
+        let historyURL = directory.appendingPathComponent("history.json")
+        let corruptData = Data("{broken".utf8)
+        try corruptData.write(to: historyURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: historyURL.path
+        )
+
+        let store = HistoryStore(
+            directoryURL: directory,
+            fileManager: RefusingMoveFileManager()
+        )
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertThrowsError(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "new entry"),
+                config: .default,
+                now: fixedDate()
+            )
+        ) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .unreadableHistoryPreserved)
+        }
+        XCTAssertThrowsError(try store.flush()) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .unreadableHistoryPreserved)
+        }
+        XCTAssertEqual(try Data(contentsOf: historyURL), corruptData)
+        XCTAssertEqual(posixPermissions(at: historyURL), 0o600)
+    }
+
+    // MARK: - Clear generation
+
+    func testRecordWithStaleClearGenerationIsDroppedWithoutWritingBlobs() throws {
+        let (store, directory) = try makeStore()
+        let item = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "keep pinned"),
+                config: .default,
+                now: fixedDate()
+            )
+        )
+        _ = try store.togglePin(id: item.id, now: fixedDate())
+        let generation = store.currentClearGeneration()
+        XCTAssertEqual(generation, 0)
+        XCTAssertEqual(try store.clearUnpinned(), 0)
+        XCTAssertEqual(store.currentClearGeneration(), 1)
+
+        let staleCapture = try store.record(
+            snapshot: PasteboardSnapshot(imageData: makeTestPNG(), imageIsPNG: true),
+            config: .default,
+            now: fixedDate(),
+            expectedClearGeneration: generation
+        )
+        XCTAssertNil(staleCapture)
+        XCTAssertEqual(store.items.map(\.id), [item.id])
+        let blobsDirectory = directory.appendingPathComponent("blobs")
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        let freshCapture = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: makeTestPNG(), imageIsPNG: true),
+                config: .default,
+                now: fixedDate(),
+                expectedClearGeneration: store.currentClearGeneration()
+            )
+        )
+        XCTAssertEqual(store.items.first?.id, freshCapture.id)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory).count, 2)
+    }
+
+    // MARK: - Rich text deduplication and unpinning retention
+
+    func testDeduplicationUpgradesReplacesAndPreservesRichTextFormatting() throws {
+        let (store, directory) = try makeStore()
+        let t0 = fixedDate(hour: 9)
+        let blobsDirectory = directory.appendingPathComponent("blobs")
+        let plain = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "formatted text"),
+                config: .default,
+                now: t0
+            )
+        )
+        XCTAssertNil(plain.richText)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        let rtfV1 = Data("{\\rtf1\\ansi Version one}".utf8)
+        let upgraded = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "formatted text", rtfData: rtfV1),
+                config: .default,
+                now: t0.addingTimeInterval(1)
+            )
+        )
+        XCTAssertEqual(upgraded.id, plain.id)
+        let rtfV1Filename = try XCTUnwrap(upgraded.richText?.rtfBlobFilename)
+        XCTAssertNil(upgraded.richText?.htmlBlobFilename)
+        XCTAssertEqual(store.readRTFData(for: upgraded), rtfV1)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [rtfV1Filename])
+
+        let rtfV2 = Data("{\\rtf1\\ansi Version two}".utf8)
+        let replaced = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "formatted text", rtfData: rtfV2),
+                config: .default,
+                now: t0.addingTimeInterval(2)
+            )
+        )
+        XCTAssertEqual(replaced.id, plain.id)
+        let rtfV2Filename = try XCTUnwrap(replaced.richText?.rtfBlobFilename)
+        XCTAssertNotEqual(rtfV1Filename, rtfV2Filename)
+        XCTAssertEqual(store.readRTFData(for: replaced), rtfV2)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [rtfV2Filename])
+        XCTAssertEqual(
+            HistoryStore(directoryURL: directory).items.first?.richText?.rtfBlobFilename,
+            rtfV2Filename
+        )
+
+        let plainAgain = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "formatted text"),
+                config: .default,
+                now: t0.addingTimeInterval(3)
+            )
+        )
+        XCTAssertEqual(plainAgain.id, plain.id)
+        XCTAssertEqual(plainAgain.richText?.rtfBlobFilename, rtfV2Filename)
+        XCTAssertEqual(store.readRTFData(for: plainAgain), rtfV2)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [rtfV2Filename])
+    }
+
+    func testUnpinningExpiredItemAppliesRetentionAndDeletesBlobs() throws {
+        let directory = try makeDirectory()
+        let now = fixedDate(year: 2027, month: 2, day: 1, hour: 12)
+        let old = now.addingTimeInterval(-10 * 24 * 60 * 60)
+        var item = makeItem(
+            title: "old-pinned",
+            lastCopiedAt: old,
+            pinned: true,
+            pinnedAt: old
+        )
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        try FileManager.default.createDirectory(at: blobsDirectory, withIntermediateDirectories: true)
+        let blob = "\(item.id.uuidString).png"
+        let thumb = "\(item.id.uuidString).thumb.png"
+        try Data([1, 2, 3]).write(to: blobsDirectory.appendingPathComponent(blob))
+        try Data([4, 5]).write(to: blobsDirectory.appendingPathComponent(thumb))
+        item.type = .image
+        item.image = ImageMetadata(
+            width: 1,
+            height: 1,
+            byteSize: 3,
+            blobFilename: blob,
+            thumbnailFilename: thumb
+        )
+        try writeManifest([item], into: directory)
+
+        let store = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(store.itemCount, 1)
+        var config = BuferConfig.default
+        config.historyLimit = .items100
+        config.retentionPeriod = .sevenDays
+
+        let unpinned = try store.togglePin(id: item.id, config: config, now: now)
+
+        XCTAssertEqual(unpinned?.isPinned, false)
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+        XCTAssertTrue(HistoryStore(directoryURL: directory).items.isEmpty)
+    }
+}
+
+private final class RefusingMoveFileManager: FileManager, @unchecked Sendable {
+    override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
+    }
 }

@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     static let disableUpdaterEnvironmentKey = "BUFER_DISABLE_UPDATER"
+    static let maintenanceInterval: TimeInterval = 6 * 60 * 60
+    static let maintenanceTolerance: TimeInterval = 10 * 60
 
     let configStore: BuferConfigStore
     let historyStore: HistoryStore
@@ -54,6 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var updaterStartupID: UUID?
     private(set) var isTerminating = false
     private(set) var terminationTask: Task<Void, Never>?
+    private(set) var maintenanceTimer: Timer?
+    private(set) var maintenanceTask: Task<Void, Never>?
 
     override convenience init() {
         let configStore = BuferConfigStore()
@@ -126,19 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 clipboardMonitor?.suppressChangeCount(changeCount)
             }
         )
-        let panelController = ClipboardPanelController(
-            store: historyStore,
-            appearance: configStore.load().appearanceMode,
-            accessibilityChecker: accessibilityChecker,
-            urlOpener: urlOpener,
-            pasteDispatcher: dispatcher
-        )
-        closeRelay.controller = panelController
-
-        self.pasteDispatcher = dispatcher
-        self.panelController = panelController
-        self.historyViewModel = panelController.viewModel
-        self.settings = SettingsViewModel(
+        let settings = SettingsViewModel(
             configStore: configStore,
             historyStore: historyStore,
             monitor: clipboardMonitor,
@@ -148,6 +140,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             loginItem: loginItem,
             updates: updates
         )
+        let panelController = ClipboardPanelController(
+            store: historyStore,
+            appearance: configStore.load().appearanceMode,
+            accessibilityChecker: accessibilityChecker,
+            urlOpener: urlOpener,
+            pasteDispatcher: dispatcher,
+            configProvider: { settings.config }
+        )
+        closeRelay.controller = panelController
+
+        self.pasteDispatcher = dispatcher
+        self.panelController = panelController
+        self.historyViewModel = panelController.viewModel
+        self.settings = settings
         let popover = NSPopover()
         self.popover = popover
 
@@ -170,6 +176,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.showSettings()
         }
         scheduleUpdaterStartup()
+        runMaintenanceInBackground()
+        installMaintenanceTimer()
         if !settings.isTrackingPaused {
             clipboardMonitor.start()
         }
@@ -178,6 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         _ = notification
         cancelUpdaterStartup()
+        maintenanceTimer?.invalidate()
+        maintenanceTimer = nil
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
         clipboardMonitor.stop()
         hotkeyManager.removeEventHandler()
         if popover.isShown {
@@ -635,6 +647,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             confirmed = clearHistoryConfirmation()
         } else {
             let alert = makeClearHistoryAlert()
+            NSApp.activate()
+            alert.window.level = .modalPanel
             confirmed = alert.runModal() == .alertFirstButtonReturn
         }
         guard confirmed else { return }
@@ -670,6 +684,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let item = statusItem else { return }
         NSStatusBar.system.removeStatusItem(item)
         statusItem = nil
+    }
+
+    // MARK: - Maintenance
+
+    private func installMaintenanceTimer() {
+        maintenanceTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.maintenanceInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isTerminating else { return }
+                self.runMaintenanceInBackground()
+            }
+        }
+        timer.tolerance = Self.maintenanceTolerance
+        RunLoop.main.add(timer, forMode: .common)
+        maintenanceTimer = timer
+    }
+
+    private func runMaintenanceInBackground() {
+        maintenanceTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            guard let self, !self.isTerminating else { return }
+            _ = await self.runMaintenance()
+        }
+        maintenanceTask = task
+    }
+
+    /// Applies history retention and removes unreferenced blob files off the
+    /// main thread, then refreshes the panel on the main actor when needed.
+    @discardableResult
+    func runMaintenance() async -> Int {
+        let store = historyStore
+        let config = settings.config
+        let removed = await Task.detached(priority: .utility) { () -> Int in
+            let pruned = (try? store.applyRetention(config: config)) ?? 0
+            _ = store.cleanupOrphanBlobs()
+            return pruned
+        }.value
+        if removed > 0 {
+            historyViewModel.reloadItems()
+        }
+        return removed
     }
 
     // MARK: - Updater startup

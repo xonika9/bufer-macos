@@ -362,6 +362,90 @@ final class PasteDispatcherTests: XCTestCase {
         )
         XCTAssertEqual(AccessibilitySettingsLink.url.absoluteString, AccessibilitySettingsLink.urlString)
     }
+
+    func testSystemPasteboardWriterEmptyPayloadLeavesClipboardUntouched() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("keep me", forType: .string)
+        let changeCountBefore = pasteboard.changeCount
+        let writer = SystemPasteboardWriter(pasteboard: pasteboard)
+
+        XCTAssertNil(writer.write(PasteboardPayload()))
+        XCTAssertEqual(pasteboard.string(forType: .string), "keep me")
+        XCTAssertEqual(pasteboard.changeCount, changeCountBefore)
+    }
+
+    func testWriterRejectionReturnsFailedWithoutSuppressingChangeCountOrPosting() async {
+        let system = DispatcherSystem()
+        system.writer.returnsNil = true
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(system.writer.writtenPayloads.count, 1)
+        XCTAssertEqual(system.recorder.suppressedCounts, [])
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(system.activator.activationRequests.count, 0)
+    }
+
+    func testMissingBlobPayloadReturnsFailedAndKeepsExistingClipboard() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("existing clipboard", forType: .string)
+        let changeCountBefore = pasteboard.changeCount
+
+        let directory = try makeTestDirectory(prefix: "BuferMissingBlob")
+        defer { removeTestDirectory(directory) }
+        let store = HistoryStore(directoryURL: directory)
+        let item = try XCTUnwrap(
+            store.record(
+                snapshot: PasteboardSnapshot(imageData: makeTestPNG(width: 16, height: 16), imageIsPNG: true),
+                config: .default
+            )
+        )
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        try FileManager.default.removeItem(at: blobsDirectory)
+
+        let recorder = DispatchRecorder()
+        let trust = TrustStub()
+        let activator = ActivatorStub()
+        let poster = EventPosterStub()
+        let dispatcher = PasteDispatcher(
+            trustChecker: trust,
+            pasteboard: SystemPasteboardWriter(pasteboard: pasteboard),
+            payloadLoader: HistoryStorePastePayloadLoader(store: store),
+            activator: activator,
+            modifierChecker: ModifierStateStub(),
+            eventPoster: poster,
+            closePanel: { recorder.closedCount += 1 },
+            suppressChangeCount: { recorder.suppressedCounts.append($0) },
+            sleep: { _ in },
+            activationPollAttempts: 1,
+            modifierWaitAttempts: 1
+        )
+        let target = TargetApplication(
+            processIdentifier: 4_242,
+            bundleIdentifier: "com.example.App",
+            localizedName: "Example"
+        )
+
+        let outcome = await dispatcher.paste(item: item, target: target)
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(pasteboard.string(forType: .string), "existing clipboard")
+        XCTAssertEqual(pasteboard.changeCount, changeCountBefore)
+        XCTAssertEqual(recorder.suppressedCounts, [])
+        XCTAssertEqual(poster.postCount, 0)
+        XCTAssertEqual(recorder.closedCount, 0)
+    }
 }
 
 @MainActor
@@ -439,13 +523,17 @@ private final class TrustStub: AccessibilityTrustChecking {
 @MainActor
 private final class PasteboardWriterStub: PasteboardWriting {
     var changeCount = 10
+    var returnsNil = false
     private(set) var writtenPayloads: [PasteboardPayload] = []
     var onEvent: ((String) -> Void)?
 
-    func write(_ payload: PasteboardPayload) -> Int {
+    func write(_ payload: PasteboardPayload) -> Int? {
         writtenPayloads.append(payload)
-        changeCount += 1
         onEvent?("write")
+        if returnsNil {
+            return nil
+        }
+        changeCount += 1
         return changeCount
     }
 }

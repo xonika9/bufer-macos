@@ -47,6 +47,8 @@
 "entry.file.path" = "Path";
 "entry.file.unavailable" = "File unavailable";
 "entry.richText.badge" = "Formatted text";
+"entry.richText.title" = "Formatted text";
+"entry.preview.truncated" = "Showing first %@ of %@ characters";
 "entry.multiFileCount" = "%d files";
 "entry.multiFileMore" = "+%d more";
 "entry.imageTitle" = "Image (%d×%d)";

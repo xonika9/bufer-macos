@@ -187,7 +187,8 @@ final class HotkeyManager {
 
     @discardableResult
     func register(_ descriptor: HotkeyDescriptor) -> RegistrationState {
-        if case .registered(let current) = state, current == descriptor {
+        if activeRegistration?.descriptor == descriptor {
+            updateState(.registered(descriptor))
             return state
         }
         if !handlerInstalled {
@@ -252,14 +253,13 @@ final class HotkeyManager {
             return
         }
         let descriptor = active.descriptor
+        registrar.unregisterHotKey(id: active.id)
+        activeRegistration = nil
         let newID = makeNextID()
         let status = registrar.registerHotKey(descriptor: descriptor, id: newID)
         guard status == noErr else {
             updateState(mapFailure(status, descriptor: descriptor))
             return
-        }
-        if active.id != newID {
-            registrar.unregisterHotKey(id: active.id)
         }
         activeRegistration = (descriptor, newID)
 

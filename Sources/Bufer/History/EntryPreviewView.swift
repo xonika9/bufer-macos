@@ -3,6 +3,8 @@ import BuferCore
 import SwiftUI
 
 struct EntryPreviewView: View {
+    static let maxPreviewCharacters = 20_000
+
     let item: ClipboardItem
     let model: HistoryViewModel
 
@@ -33,8 +35,24 @@ struct EntryPreviewView: View {
 
     // MARK: - Text
 
+    static func displayText(for item: ClipboardItem) -> String {
+        if item.type == .text, item.plainText == nil {
+            return appLocalized("entry.richText.title", fallback: "Formatted text")
+        }
+        return item.plainText ?? item.title
+    }
+
+    static func previewDisplayText(for fullText: String) -> (text: String, isTruncated: Bool) {
+        if fullText.count <= maxPreviewCharacters {
+            return (fullText, false)
+        }
+        return (String(fullText.prefix(maxPreviewCharacters)), true)
+    }
+
     private var textPreview: some View {
-        let content = item.plainText ?? item.title
+        let fullContent = Self.displayText(for: item)
+        let preview = Self.previewDisplayText(for: fullContent)
+        let content = preview.text
         let isCodeLike = Self.looksCodeLike(content)
         return VStack(alignment: .leading, spacing: 10) {
             if item.richText != nil {
@@ -58,6 +76,21 @@ struct EntryPreviewView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if preview.isTruncated {
+                Text(
+                    String(
+                        format: appLocalized(
+                            "entry.preview.truncated",
+                            fallback: "Showing first %@ of %@ characters"
+                        ),
+                        String(Self.maxPreviewCharacters),
+                        String(fullContent.count)
+                    )
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(AppTheme.textFaint)
+                .accessibilityIdentifier("history.preview.truncated")
+            }
         }
         .padding(isCodeLike ? 12 : 2)
         .background {

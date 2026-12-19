@@ -65,7 +65,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         fileRevealer: any FileRevealing = SystemFileRevealer(),
         pasteDispatcher: PasteDispatcher? = nil,
         now: @escaping () -> Date = { Date() },
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        configProvider: @escaping () -> BuferConfig = { .default }
     ) {
         self.appearanceMode = appearance
 
@@ -84,7 +85,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             urlOpener: urlOpener,
             fileRevealer: fileRevealer,
             now: now,
-            calendar: calendar
+            calendar: calendar,
+            configProvider: configProvider
         )
         self.viewModel = model
         self.panelCloser = closer
@@ -128,6 +130,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     func hide(restoreFocus: Bool = false) {
         removeKeyMonitor()
         viewModel.dismissOverlays()
+        viewModel.releaseFullImageCache()
         panel.orderOut(nil)
         let targetApp = previousApplication
         previousApplication = nil
@@ -248,107 +251,104 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
 
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        let keyCode = event.keyCode
+        let handled = handlePanelKeyDown(
+            keyCode: event.keyCode,
+            modifiers: modifiers,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers
+        )
+        return handled ? nil : event
+    }
+
+    enum PanelCommand: Equatable {
+        case paste
+        case pasteWithoutFormatting
+        case copy
+        case togglePin
+        case openOrReveal
+        case delete
+    }
+
+    /// Shared keyboard router used both in normal mode and while the actions
+    /// menu is open. Returns `true` when the event was consumed.
+    func handlePanelKeyDown(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        charactersIgnoringModifiers: String? = nil
+    ) -> Bool {
         let isReturn = keyCode == 36 || keyCode == 76
         let isEscape = keyCode == 53
 
         if viewModel.isClearConfirmationPresented {
             if isEscape {
                 viewModel.cancelClearHistory()
-                return nil
-            }
-            if isReturn && modifiers.isEmpty {
+            } else if isReturn && modifiers.isEmpty {
                 _ = viewModel.confirmClearHistory()
-                return nil
             }
-            return nil
+            return true
         }
 
         if viewModel.isActionsMenuOpen {
             if isEscape || (keyCode == 40 && modifiers == .command) {
                 viewModel.isActionsMenuOpen = false
-                return nil
+                return true
             }
             if modifiers.isEmpty && keyCode == 126 {
                 viewModel.moveActionSelection(delta: -1)
-                return nil
+                return true
             }
             if modifiers.isEmpty && keyCode == 125 {
                 viewModel.moveActionSelection(delta: 1)
-                return nil
+                return true
             }
             if isReturn && modifiers.isEmpty {
                 Task { @MainActor in
                     _ = await viewModel.performSelectedMenuAction()
                 }
-                return nil
+                return true
             }
-            return event
+            if let command = actionCommand(
+                keyCode: keyCode,
+                modifiers: modifiers,
+                isReturn: isReturn
+            ) {
+                execute(command)
+                return true
+            }
+            return false
         }
 
         if modifiers.isEmpty && keyCode == 126 {
             viewModel.moveSelection(delta: -1)
-            return nil
+            return true
         }
         if modifiers.isEmpty && keyCode == 125 {
             viewModel.moveSelection(delta: 1)
-            return nil
-        }
-
-        if isReturn {
-            if modifiers == .shift {
-                Task { @MainActor in
-                    _ = await viewModel.performPasteWithoutFormatting()
-                }
-                return nil
-            }
-            if modifiers.isEmpty {
-                Task { @MainActor in
-                    _ = await viewModel.performPrimaryAction()
-                }
-                return nil
-            }
+            return true
         }
 
         if keyCode == 40 && modifiers == .command {
             viewModel.toggleActionsMenu()
-            return nil
+            return true
         }
 
-        if keyCode == 8 && modifiers == .command {
-            if let editor = panel.firstResponder as? NSTextView, editor.selectedRange().length > 0 {
-                return event
-            }
-            Task { @MainActor in
-                _ = await viewModel.performCopy()
-            }
-            return nil
-        }
-
-        if keyCode == 35 && modifiers == [.command, .shift] {
-            viewModel.performTogglePin()
-            return nil
-        }
-
-        if keyCode == 31 && modifiers == .command {
-            viewModel.performOpenOrReveal()
-            return nil
-        }
-
-        if keyCode == 7 && modifiers == .control {
-            viewModel.performDeleteSelected()
-            return nil
+        if let command = actionCommand(
+            keyCode: keyCode,
+            modifiers: modifiers,
+            isReturn: isReturn
+        ) {
+            execute(command)
+            return true
         }
 
         if modifiers == .command,
-           let characters = event.charactersIgnoringModifiers,
+           let characters = charactersIgnoringModifiers,
            characters.count == 1,
            let digit = Int(characters),
            (1...9).contains(digit) {
             Task { @MainActor in
                 _ = await viewModel.triggerItemAtOneBasedIndex(digit)
             }
-            return nil
+            return true
         }
 
         if isEscape {
@@ -357,9 +357,69 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             } else {
                 hide(restoreFocus: true)
             }
-            return nil
+            return true
         }
 
-        return event
+        return false
+    }
+
+    private func actionCommand(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        isReturn: Bool
+    ) -> PanelCommand? {
+        if isReturn {
+            if modifiers == .shift {
+                return .pasteWithoutFormatting
+            }
+            if modifiers.isEmpty {
+                return .paste
+            }
+            return nil
+        }
+        if keyCode == 8 && modifiers == .command {
+            if !viewModel.isActionsMenuOpen,
+               let editor = panel.firstResponder as? NSTextView,
+               editor.selectedRange().length > 0 {
+                return nil
+            }
+            return .copy
+        }
+        if keyCode == 35 && modifiers == [.command, .shift] {
+            return .togglePin
+        }
+        if keyCode == 31 && modifiers == .command {
+            return .openOrReveal
+        }
+        if keyCode == 7 && modifiers == .control {
+            return .delete
+        }
+        return nil
+    }
+
+    private func execute(_ command: PanelCommand) {
+        if viewModel.isActionsMenuOpen {
+            viewModel.isActionsMenuOpen = false
+        }
+        switch command {
+        case .paste:
+            Task { @MainActor in
+                _ = await viewModel.performPrimaryAction()
+            }
+        case .pasteWithoutFormatting:
+            Task { @MainActor in
+                _ = await viewModel.performPasteWithoutFormatting()
+            }
+        case .copy:
+            Task { @MainActor in
+                _ = await viewModel.performCopy()
+            }
+        case .togglePin:
+            viewModel.performTogglePin()
+        case .openOrReveal:
+            viewModel.performOpenOrReveal()
+        case .delete:
+            viewModel.performDeleteSelected()
+        }
     }
 }

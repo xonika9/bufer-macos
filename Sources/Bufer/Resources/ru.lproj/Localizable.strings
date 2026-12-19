@@ -47,6 +47,8 @@
 "entry.file.path" = "Путь";
 "entry.file.unavailable" = "Файл недоступен";
 "entry.richText.badge" = "Форматированный текст";
+"entry.richText.title" = "Форматированный текст";
+"entry.preview.truncated" = "Показаны первые %@ из %@ символов";
 "entry.multiFileCount" = "Файлов: %d";
 "entry.multiFileMore" = "Ещё %d";
 "entry.imageTitle" = "Изображение (%d×%d)";

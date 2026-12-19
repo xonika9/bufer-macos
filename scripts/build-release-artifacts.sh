@@ -11,6 +11,44 @@ require_strictly_increasing_version || exit 1
 
 notes=$(extract_release_notes) || exit 1
 
+validate_release_directory() {
+  local target=$release_dir
+  if [[ -L "$target" ]]; then
+    fail "Refusing to replace symlinked release directory: $target"
+  fi
+  if [[ -e "$target" && ! -d "$target" ]]; then
+    fail "Refusing to replace non-directory release path: $target"
+  fi
+  [[ -e "$target" ]] || return 0
+
+  local canonical_target=${target:A}
+  local canonical_home=${HOME:A}
+  local canonical_repo=${release_repo_root:A}
+  if [[ -z "$canonical_target" \
+    || "$canonical_target" == "/" \
+    || "$canonical_target" == "$canonical_home" \
+    || "$canonical_target" == "$canonical_repo" \
+    || "$canonical_repo" == "$canonical_target"/* ]]; then
+    fail "Refusing to replace protected directory: $target"
+  fi
+
+  local -a entries
+  entries=("$canonical_target"/*(DN))
+  local entry name
+  for entry in "${entries[@]}"; do
+    name=${entry:t}
+    if [[ "$name" == Bufer-*.dmg \
+      || "$name" == "appcast.xml" \
+      || "$name" == "SHA256SUMS" \
+      || "$name" == "RELEASE_NOTES.md" \
+      || "$name" == ".DS_Store" ]]; then
+      continue
+    fi
+    fail "Refusing to replace release directory containing unrelated entry '$name': $target"
+  done
+}
+validate_release_directory
+
 release_parent=${release_dir:h}
 install -d "$release_parent"
 

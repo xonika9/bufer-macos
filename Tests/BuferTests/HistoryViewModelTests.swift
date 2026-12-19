@@ -755,6 +755,168 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(HistoryFormatting.typeTitle(.link), appLocalized("type.link", fallback: "Link"))
     }
 
+    // MARK: - HTML-only entries, cache bounds, previews and panel shortcuts
+
+    @MainActor
+    func testHTMLOnlyEntryOmitsAndRejectsPasteWithoutFormatting() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+        let html = Data("<p>Only HTML</p>".utf8)
+        let item = try record(PasteboardSnapshot(htmlData: html), at: date(14, 0), in: harness.store)
+        XCTAssertEqual(item.type, .text)
+        XCTAssertNil(item.plainText)
+        viewModel.reloadItems()
+        viewModel.selectItem(item.id)
+
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .pasteWithoutFormatting }))
+        let outcome = await viewModel.performPasteWithoutFormatting()
+        XCTAssertNil(outcome)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertEqual(harness.poster.postCount, 0)
+    }
+
+    @MainActor
+    func testUnpinningExpiredItemUsesConfigProviderAndDeletesBlobs() throws {
+        let directory = try makeDirectory()
+        var sevenDayConfig = BuferConfig.default
+        sevenDayConfig.historyLimit = .items100
+        sevenDayConfig.retentionPeriod = .sevenDays
+        let harness = try makeHarness(
+            directory: directory,
+            configProvider: { sevenDayConfig }
+        )
+        let viewModel = harness.viewModel
+        let oldDate = dayDate(day: 10, hour: 12)
+        let image = try record(
+            PasteboardSnapshot(
+                imageData: makeTestPNG(width: 24, height: 24),
+                imageIsPNG: true,
+                pasteboardTypes: ["public.png"]
+            ),
+            at: oldDate,
+            in: harness.store
+        )
+        _ = try harness.store.togglePin(id: image.id, now: oldDate)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        XCTAssertTrue(viewModel.performTogglePin())
+
+        XCTAssertTrue(harness.store.items.isEmpty)
+        XCTAssertNotNil(image.image?.blobFilename)
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+    }
+
+    @MainActor
+    func testReloadPrunesStaleThumbnailAndFullImageCacheEntries() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        let first = try recordImage(width: 20, height: 20, source: nil, at: date(14, 0), in: harness.store)
+        let second = try recordImage(width: 24, height: 24, source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        XCTAssertNotNil(viewModel.thumbnailImage(for: first))
+        XCTAssertNotNil(viewModel.thumbnailImage(for: second))
+        XCTAssertNotNil(viewModel.fullImage(for: first))
+        XCTAssertNotNil(viewModel.fullImage(for: second))
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 2)
+        XCTAssertEqual(viewModel.cachedImageCount, 2)
+
+        _ = try harness.store.delete(id: second.id)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
+        XCTAssertEqual(viewModel.cachedImageCount, 1)
+
+        viewModel.releaseFullImageCache()
+        XCTAssertEqual(viewModel.cachedImageCount, 0)
+        XCTAssertNotNil(viewModel.fullImage(for: first))
+        XCTAssertEqual(viewModel.cachedImageCount, 1)
+    }
+
+    func testPreviewDisplayTextCapsLongTextAndKeepsShortText() {
+        let short = "short"
+        let shortResult = EntryPreviewView.previewDisplayText(for: short)
+        XCTAssertEqual(shortResult.text, short)
+        XCTAssertFalse(shortResult.isTruncated)
+
+        let long = String(repeating: "x", count: EntryPreviewView.maxPreviewCharacters + 100)
+        let longResult = EntryPreviewView.previewDisplayText(for: long)
+        XCTAssertEqual(longResult.text.count, EntryPreviewView.maxPreviewCharacters)
+        XCTAssertTrue(longResult.isTruncated)
+
+        let exact = String(repeating: "y", count: EntryPreviewView.maxPreviewCharacters)
+        let exactResult = EntryPreviewView.previewDisplayText(for: exact)
+        XCTAssertEqual(exactResult.text.count, EntryPreviewView.maxPreviewCharacters)
+        XCTAssertFalse(exactResult.isTruncated)
+    }
+
+    @MainActor
+    func testRTFOnlyItemUsesLocalizedFormattedTextTitle() {
+        let localizedTitle = appLocalized("entry.richText.title", fallback: "Formatted text")
+        XCTAssertEqual(
+            EntryPreviewView.displayText(
+                for: makeItem(type: .text, title: "Rich Text", plainText: nil)
+            ),
+            localizedTitle
+        )
+        XCTAssertEqual(
+            EntryPreviewView.displayText(
+                for: makeItem(type: .text, title: "", plainText: nil)
+            ),
+            localizedTitle
+        )
+    }
+
+    @MainActor
+    func testActionShortcutsExecuteWhileActionsMenuIsOpenAndCloseIt() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.date(15, 0) },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        let item = try recordText("Action target", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(item.id)
+
+        viewModel.toggleActionsMenu()
+        XCTAssertTrue(viewModel.isActionsMenuOpen)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 35, modifiers: [.command, .shift]))
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        let pinned = try XCTUnwrap(harness.store.items.first(where: { $0.id == item.id }))
+        XCTAssertTrue(pinned.isPinned)
+
+        viewModel.toggleActionsMenu()
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 7, modifiers: .control))
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertNil(harness.store.items.first(where: { $0.id == item.id }))
+
+        let link = try recordLink("https://example.com/menu", source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(link.id)
+        viewModel.toggleActionsMenu()
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 31, modifiers: .command))
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertEqual(
+            harness.urlOpener.openedURLs,
+            [try XCTUnwrap(URL(string: "https://example.com/menu"))]
+        )
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(
@@ -787,7 +949,8 @@ final class HistoryViewModelTests: XCTestCase {
     @MainActor
     private func makeHarness(
         directory: URL,
-        trustInitially: Bool = false
+        trustInitially: Bool = false,
+        configProvider: @escaping () -> BuferConfig = { .default }
     ) throws -> HistoryViewModelHarness {
         let store = HistoryStore(directoryURL: directory)
         let trust = FakeHistoryTrustChecker(isTrusted: trustInitially)
@@ -823,11 +986,13 @@ final class HistoryViewModelTests: XCTestCase {
             urlOpener: urlOpener,
             fileRevealer: fileRevealer,
             now: { now },
-            calendar: fixedCalendar()
+            calendar: fixedCalendar(),
+            configProvider: configProvider
         )
         return HistoryViewModelHarness(
             store: store,
             viewModel: viewModel,
+            dispatcher: dispatcher,
             writer: writer,
             trust: trust,
             activator: activator,
@@ -955,6 +1120,7 @@ final class HistoryViewModelTests: XCTestCase {
 private struct HistoryViewModelHarness {
     let store: HistoryStore
     let viewModel: HistoryViewModel
+    let dispatcher: PasteDispatcher
     let writer: RecordingPasteboardWriter
     let trust: FakeHistoryTrustChecker
     let activator: FakeHistoryActivator
@@ -979,7 +1145,7 @@ private final class RecordingPasteboardWriter: PasteboardWriting {
     private(set) var changeCount: Int = 0
 
     @discardableResult
-    func write(_ payload: PasteboardPayload) -> Int {
+    func write(_ payload: PasteboardPayload) -> Int? {
         payloads.append(payload)
         changeCount += 1
         return changeCount

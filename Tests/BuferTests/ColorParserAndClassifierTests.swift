@@ -279,6 +279,45 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertNil(plain.htmlData)
     }
 
+    func testOversizedTextPayloadsAreSkipped() {
+        XCTAssertEqual(BuferConstants.maxTextPayloadBytes, 2 * 1024 * 1024)
+        let oversizedText = String(repeating: "a", count: BuferConstants.maxTextPayloadBytes + 1)
+        XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(plainText: oversizedText)))
+
+        let oversizedRTF = Data(repeating: 0x20, count: BuferConstants.maxImagePayloadBytes + 1)
+        XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(rtfData: oversizedRTF)))
+
+        let oversizedHTML = Data(repeating: 0x20, count: BuferConstants.maxImagePayloadBytes + 1)
+        XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(htmlData: oversizedHTML)))
+
+        let boundaryText = String(repeating: "b", count: BuferConstants.maxTextPayloadBytes)
+        XCTAssertNotNil(ContentClassifier.classify(PasteboardSnapshot(plainText: boundaryText)))
+    }
+
+    func testRTFOnlySnapshotExtractsPlainTextForTitleAndMetrics() throws {
+        let rtf = Data("{\\rtf1\\ansi Hello from RTF}".utf8)
+        let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: rtf)))
+        XCTAssertEqual(result.type, .text)
+        XCTAssertEqual(result.rtfData, rtf)
+        let extracted = try XCTUnwrap(result.plainText)
+        XCTAssertTrue(extracted.contains("Hello from RTF"))
+        XCTAssertEqual(result.title, "Hello from RTF")
+        XCTAssertEqual(result.characterCount, extracted.count)
+        XCTAssertEqual(result.wordCount, ContentClassifier.wordCount(of: extracted))
+        XCTAssertEqual(result.contentHash, ContentClassifier.hashData(rtf))
+    }
+
+    func testHTMLOnlySnapshotHasEmptyTitleInsteadOfHardcodedRichText() throws {
+        let html = Data("<p>Hello</p>".utf8)
+        let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: html)))
+        XCTAssertEqual(result.type, .text)
+        XCTAssertNil(result.plainText)
+        XCTAssertEqual(result.title, "")
+        XCTAssertEqual(result.characterCount, 0)
+        XCTAssertEqual(result.wordCount, 0)
+        XCTAssertEqual(result.contentHash, ContentClassifier.hashData(html))
+    }
+
     func testColorClassificationStoresPayloadAndPlainText() throws {
         let result = try XCTUnwrap(
             ContentClassifier.classify(PasteboardSnapshot(plainText: "  rgb(255, 0, 0)  "))

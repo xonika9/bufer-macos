@@ -176,15 +176,30 @@ done
 
 # Sign inner-to-outer and never pass --deep: a deep sign of the outer bundle
 # would re-sign Sparkle's helpers and overwrite their hardened runtime flag.
-while IFS= read -r -d '' nested_bundle; do
-  codesign --force --sign - --timestamp=none --options runtime "$nested_bundle"
-done < <(find "$staged_sparkle/Versions/B/XPCServices" -mindepth 1 -maxdepth 1 -type d -name '*.xpc' -print0 2>/dev/null)
-if [[ -d "$staged_sparkle/Versions/B/Updater.app" ]]; then
-  codesign --force --sign - --timestamp=none --options runtime "$staged_sparkle/Versions/B/Updater.app"
-fi
-if [[ -f "$staged_sparkle/Versions/B/Autoupdate" ]]; then
-  codesign --force --sign - --timestamp=none --options runtime "$staged_sparkle/Versions/B/Autoupdate"
-fi
+sparkle_xpc_downloader="$staged_sparkle/Versions/B/XPCServices/Downloader.xpc"
+sparkle_xpc_installer="$staged_sparkle/Versions/B/XPCServices/Installer.xpc"
+sparkle_updater="$staged_sparkle/Versions/B/Updater.app"
+sparkle_autoupdate="$staged_sparkle/Versions/B/Autoupdate"
+[[ -d "$sparkle_xpc_downloader" ]] || {
+  print -u2 "Sparkle helper is missing: $sparkle_xpc_downloader"
+  exit 1
+}
+[[ -d "$sparkle_xpc_installer" ]] || {
+  print -u2 "Sparkle helper is missing: $sparkle_xpc_installer"
+  exit 1
+}
+[[ -d "$sparkle_updater" ]] || {
+  print -u2 "Sparkle helper is missing: $sparkle_updater"
+  exit 1
+}
+[[ -f "$sparkle_autoupdate" ]] || {
+  print -u2 "Sparkle helper is missing: $sparkle_autoupdate"
+  exit 1
+}
+codesign --force --sign - --timestamp=none --options runtime "$sparkle_xpc_downloader"
+codesign --force --sign - --timestamp=none --options runtime "$sparkle_xpc_installer"
+codesign --force --sign - --timestamp=none --options runtime "$sparkle_updater"
+codesign --force --sign - --timestamp=none --options runtime "$sparkle_autoupdate"
 codesign --force --sign - --timestamp=none "$staged_sparkle"
 
 codesign --force --sign - --timestamp=none "$staging_app"

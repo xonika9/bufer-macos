@@ -92,9 +92,16 @@ final class HistoryViewModel {
     @ObservationIgnored private let fileRevealer: any FileRevealing
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
+    @ObservationIgnored private let configProvider: () -> BuferConfig
 
     @ObservationIgnored private var thumbnailCache: [UUID: NSImage] = [:]
-    @ObservationIgnored private var fullImageCache: [UUID: NSImage] = [:]
+    @ObservationIgnored private let fullImageCache: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+    @ObservationIgnored private var fullImageCacheKeys: Set<UUID> = []
     @ObservationIgnored private var appIconCache: [String: NSImage] = [:]
     @ObservationIgnored private var suppressesFilterReload = false
 
@@ -105,7 +112,8 @@ final class HistoryViewModel {
         urlOpener: any URLOpening = SystemURLOpener(),
         fileRevealer: any FileRevealing = SystemFileRevealer(),
         now: @escaping () -> Date = { Date() },
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        configProvider: @escaping () -> BuferConfig = { .default }
     ) {
         self.store = store
         self.accessibilityChecker = accessibilityChecker
@@ -114,6 +122,7 @@ final class HistoryViewModel {
         self.fileRevealer = fileRevealer
         self.now = now
         self.calendar = calendar
+        self.configProvider = configProvider
         self.isAccessibilityGranted = accessibilityChecker.isTrusted
         self.targetAppName = nil
         self.targetApplication = nil
@@ -167,7 +176,7 @@ final class HistoryViewModel {
             )
         ]
 
-        if supportsPlainTextPaste(item.type) {
+        if supportsPlainTextPaste(item) {
             actions.append(
                 HistoryActionItem(
                     kind: .pasteWithoutFormatting,
@@ -242,6 +251,12 @@ final class HistoryViewModel {
 
     func reloadItems() {
         let allItems = store.items
+        let validIDs = Set(allItems.map(\.id))
+        thumbnailCache = thumbnailCache.filter { validIDs.contains($0.key) }
+        for id in fullImageCacheKeys where !validIDs.contains(id) {
+            fullImageCache.removeObject(forKey: id as NSUUID)
+        }
+        fullImageCacheKeys.formIntersection(validIDs)
         totalItemCount = allItems.count
         sections = HistoryQuery.sections(
             from: allItems,
@@ -340,14 +355,28 @@ final class HistoryViewModel {
     }
 
     func fullImage(for item: ClipboardItem) -> NSImage? {
-        if let cached = fullImageCache[item.id] {
+        let key = item.id as NSUUID
+        if let cached = fullImageCache.object(forKey: key) {
             return cached
         }
         guard let data = store.readImageData(for: item), let image = NSImage(data: data) else {
             return nil
         }
-        fullImageCache[item.id] = image
+        fullImageCache.setObject(image, forKey: key, cost: Self.decodedByteCost(of: image))
+        fullImageCacheKeys.insert(item.id)
         return image
+    }
+
+    func releaseFullImageCache() {
+        fullImageCache.removeAllObjects()
+        fullImageCacheKeys.removeAll()
+    }
+
+    private static func decodedByteCost(of image: NSImage) -> Int {
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return max(1, cgImage.width * cgImage.height * 4)
+        }
+        return max(1, Int(image.size.width * image.size.height * 4))
     }
 
     func fileIcon(for item: ClipboardItem) -> NSImage? {
@@ -379,7 +408,7 @@ final class HistoryViewModel {
 
     func clearCaches() {
         thumbnailCache.removeAll()
-        fullImageCache.removeAll()
+        releaseFullImageCache()
         appIconCache.removeAll()
     }
 
@@ -388,7 +417,7 @@ final class HistoryViewModel {
     }
 
     var cachedImageCount: Int {
-        fullImageCache.count
+        fullImageCacheKeys.filter { fullImageCache.object(forKey: $0 as NSUUID) != nil }.count
     }
 
     var cachedAppIconCount: Int {
@@ -482,7 +511,7 @@ final class HistoryViewModel {
 
     @discardableResult
     func performPasteWithoutFormatting() async -> PasteOutcome? {
-        guard let item = selectedItem, supportsPlainTextPaste(item.type) else {
+        guard let item = selectedItem, supportsPlainTextPaste(item) else {
             return nil
         }
         isActionsMenuOpen = false
@@ -505,7 +534,7 @@ final class HistoryViewModel {
         }
         isActionsMenuOpen = false
         do {
-            _ = try store.togglePin(id: item.id, now: now())
+            _ = try store.togglePin(id: item.id, config: configProvider(), now: now())
         } catch {
             return false
         }
@@ -614,8 +643,11 @@ final class HistoryViewModel {
 
     // MARK: - Helpers
 
-    private func supportsPlainTextPaste(_ type: ClipboardItemType) -> Bool {
-        switch type {
+    private func supportsPlainTextPaste(_ item: ClipboardItem) -> Bool {
+        guard item.plainText?.isEmpty == false else {
+            return false
+        }
+        switch item.type {
         case .text, .link, .color:
             return true
         case .image, .file:

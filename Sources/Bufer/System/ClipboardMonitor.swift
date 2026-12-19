@@ -8,14 +8,25 @@ enum PasteboardAccessState: Equatable, Sendable {
     case denied
 }
 
+enum PasteboardReadOutcome: Equatable, Sendable {
+    case noItems
+    case ignored
+    case snapshot(PasteboardSnapshot)
+    case changeCountMismatch
+}
+
 @MainActor
 protocol PasteboardReading: AnyObject {
     var changeCount: Int { get }
     var accessBehavior: NSPasteboard.AccessBehavior { get }
-    /// Returns the pasteboard types for every item without reading payload data.
-    func itemTypes() -> [[String]]
-    /// Reads the current pasteboard payload into an immutable snapshot.
-    func readSnapshot(sourceApp: ClipboardSourceApp?) -> PasteboardSnapshot
+    /// Grabs the pasteboard items once, validates `expectedChangeCount` before
+    /// and after reading, and invokes `shouldIgnore` with the types of that exact
+    /// item snapshot before any payload bytes are read.
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool
+    ) -> PasteboardReadOutcome
 }
 
 @MainActor
@@ -39,20 +50,36 @@ final class SystemPasteboardReader: PasteboardReading {
         pasteboard.accessBehavior
     }
 
-    func itemTypes() -> [[String]] {
-        guard let items = pasteboard.pasteboardItems else {
-            return []
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool
+    ) -> PasteboardReadOutcome {
+        guard pasteboard.changeCount == expectedChangeCount else {
+            return .changeCountMismatch
         }
-        return items.map { item in
+        guard let items = pasteboard.pasteboardItems, !items.isEmpty else {
+            return pasteboard.changeCount == expectedChangeCount ? .noItems : .changeCountMismatch
+        }
+
+        let flattenedTypes = items.flatMap { item in
             item.types.map(\.rawValue)
         }
-    }
-
-    func readSnapshot(sourceApp: ClipboardSourceApp?) -> PasteboardSnapshot {
-        guard let items = pasteboard.pasteboardItems else {
-            return PasteboardSnapshot(sourceApp: sourceApp, pasteboardTypes: [])
+        if shouldIgnore(flattenedTypes) {
+            return pasteboard.changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
         }
 
+        let snapshot = Self.extractSnapshot(from: items, sourceApp: sourceApp)
+        guard pasteboard.changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        return .snapshot(snapshot)
+    }
+
+    private static func extractSnapshot(
+        from items: [NSPasteboardItem],
+        sourceApp: ClipboardSourceApp?
+    ) -> PasteboardSnapshot {
         var plainText: String?
         var rtfData: Data?
         var htmlData: Data?
@@ -144,6 +171,7 @@ final class ClipboardMonitor {
     private let reader: any PasteboardReading
     private let frontmostAppProvider: any FrontmostAppProviding
     private let store: HistoryStore
+    private let recordCapture: @Sendable (PasteboardSnapshot, BuferConfig, UInt64) -> Void
 
     var config: BuferConfig
     var onItemsChanged: (() -> Void)?
@@ -168,12 +196,20 @@ final class ClipboardMonitor {
         reader: any PasteboardReading = SystemPasteboardReader(),
         frontmostAppProvider: any FrontmostAppProviding = SystemFrontmostAppProvider(),
         store: HistoryStore,
-        config: BuferConfig = .default
+        config: BuferConfig = .default,
+        recordCapture: (@Sendable (PasteboardSnapshot, BuferConfig, UInt64) -> Void)? = nil
     ) {
         self.reader = reader
         self.frontmostAppProvider = frontmostAppProvider
         self.store = store
         self.config = config
+        self.recordCapture = recordCapture ?? { snapshot, config, generation in
+            _ = try? store.record(
+                snapshot: snapshot,
+                config: config,
+                expectedClearGeneration: generation
+            )
+        }
     }
 
     func start() {
@@ -270,36 +306,38 @@ final class ClipboardMonitor {
         pollingTimer = timer
     }
 
-    private func readCaptureCandidate() -> (snapshot: PasteboardSnapshot?, hadItems: Bool) {
-        let allItemTypes = reader.itemTypes()
-        let flattenedTypes = allItemTypes.flatMap { $0 }
+    private func readCaptureCandidate(expectedChangeCount: Int) -> PasteboardReadOutcome {
         let sourceApp = frontmostAppProvider.frontmostApp
-
-        if PrivacyFilter.shouldIgnore(
-            pasteboardTypes: flattenedTypes,
-            sourceApp: sourceApp,
-            config: config
-        ) {
-            return (nil, !allItemTypes.isEmpty)
+        let config = config
+        return reader.readOutcome(
+            expectedChangeCount: expectedChangeCount,
+            sourceApp: sourceApp
+        ) { pasteboardTypes in
+            PrivacyFilter.shouldIgnore(
+                pasteboardTypes: pasteboardTypes,
+                sourceApp: sourceApp,
+                config: config
+            )
         }
-
-        return (reader.readSnapshot(sourceApp: sourceApp), !allItemTypes.isEmpty)
     }
 
     private func handleDefaultAccessBehavior(at currentChangeCount: Int) {
-        let candidate = readCaptureCandidate()
-        lastChangeCount = currentChangeCount
-        guard let snapshot = candidate.snapshot else {
+        let outcome = readCaptureCandidate(expectedChangeCount: currentChangeCount)
+        switch outcome {
+        case .changeCountMismatch:
+            // A newer copy landed mid-read; leave lastChangeCount alone so the
+            // next poll inspects the latest pasteboard content cleanly.
             return
-        }
-
-        if snapshot.hasReadablePayload {
-            accessState = .allowed
-            submitCapture(snapshot)
+        case .noItems, .ignored:
+            lastChangeCount = currentChangeCount
             return
-        }
-
-        if candidate.hadItems {
+        case .snapshot(let snapshot):
+            lastChangeCount = currentChangeCount
+            if snapshot.hasReadablePayload {
+                accessState = .allowed
+                submitCapture(snapshot)
+                return
+            }
             switch reader.accessBehavior {
             case .ask:
                 accessState = .requiresApproval
@@ -312,20 +350,28 @@ final class ClipboardMonitor {
     }
 
     private func captureIfAllowed(at currentChangeCount: Int) {
-        let candidate = readCaptureCandidate()
-        lastChangeCount = currentChangeCount
-        guard let snapshot = candidate.snapshot, snapshot.hasReadablePayload else {
+        let outcome = readCaptureCandidate(expectedChangeCount: currentChangeCount)
+        switch outcome {
+        case .changeCountMismatch:
             return
+        case .noItems, .ignored:
+            lastChangeCount = currentChangeCount
+        case .snapshot(let snapshot):
+            lastChangeCount = currentChangeCount
+            guard snapshot.hasReadablePayload else {
+                return
+            }
+            submitCapture(snapshot)
         }
-        submitCapture(snapshot)
     }
 
     private func submitCapture(_ snapshot: PasteboardSnapshot) {
         let captureID = UUID()
-        let store = store
+        let generation = store.currentClearGeneration()
         let config = config
+        let recordCapture = recordCapture
         let task = Task.detached(priority: .utility) { [weak self] in
-            _ = try? store.record(snapshot: snapshot, config: config)
+            recordCapture(snapshot, config, generation)
             await self?.finishCapture(id: captureID)
         }
         pendingCaptures[captureID] = task

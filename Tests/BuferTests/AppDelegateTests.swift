@@ -502,6 +502,63 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertFalse(delegate.popover.isShown)
     }
 
+    func testLaunchMaintenanceAppliesRetentionReloadsModelAndCleansOrphans() async throws {
+        var config = BuferConfig.default
+        config.historyLimit = .items100
+        config.retentionPeriod = .sevenDays
+        let context = try makeContext(initialConfig: config)
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+        let oldDate = Date().addingTimeInterval(-10 * 24 * 60 * 60)
+        let oldUnpinned = try XCTUnwrap(
+            try context.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "old unpinned"),
+                config: .default,
+                now: oldDate
+            )
+        )
+        let oldPinned = try XCTUnwrap(
+            try context.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "old pinned"),
+                config: .default,
+                now: oldDate.addingTimeInterval(1)
+            )
+        )
+        _ = try context.historyStore.togglePin(id: oldPinned.id, now: oldDate.addingTimeInterval(2))
+        let fresh = try XCTUnwrap(
+            try context.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "fresh"),
+                config: .default,
+                now: Date()
+            )
+        )
+        let blobsDirectory = context.directory
+            .appendingPathComponent("history", isDirectory: true)
+            .appendingPathComponent("blobs", isDirectory: true)
+        let orphan = blobsDirectory.appendingPathComponent("orphan.png")
+        try Data("orphan".utf8).write(to: orphan)
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 0)
+
+        delegate.applicationDidFinishLaunching(
+            Notification(name: NSApplication.didFinishLaunchingNotification)
+        )
+        XCTAssertNotNil(delegate.maintenanceTimer)
+        XCTAssertEqual(delegate.maintenanceTimer?.timeInterval, AppDelegate.maintenanceInterval)
+        XCTAssertEqual(delegate.maintenanceTimer?.tolerance, AppDelegate.maintenanceTolerance)
+        await delegate.maintenanceTask?.value
+
+        XCTAssertNil(context.historyStore.items.first(where: { $0.id == oldUnpinned.id }))
+        XCTAssertNotNil(context.historyStore.items.first(where: { $0.id == oldPinned.id }))
+        XCTAssertNotNil(context.historyStore.items.first(where: { $0.id == fresh.id }))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 2)
+
+        delegate.applicationWillTerminate(
+            Notification(name: NSApplication.willTerminateNotification)
+        )
+        XCTAssertNil(delegate.maintenanceTimer)
+    }
+
     // MARK: - Helpers
 
     private static func validUpdaterInfo() -> [String: Any] {
@@ -667,16 +724,26 @@ private final class AppDelegatePasteboardReader: PasteboardReading {
     var snapshot = PasteboardSnapshot()
     var itemTypesValue: [[String]] = [["public.utf8-plain-text"]]
 
-    func itemTypes() -> [[String]] {
-        itemTypesValue
-    }
-
-    func readSnapshot(sourceApp: ClipboardSourceApp?) -> PasteboardSnapshot {
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool
+    ) -> PasteboardReadOutcome {
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        let flattenedTypes = itemTypesValue.flatMap { $0 }
+        if shouldIgnore(flattenedTypes) {
+            return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
+        }
         var result = snapshot
         if result.sourceApp == nil {
             result.sourceApp = sourceApp
         }
-        return result
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        return .snapshot(result)
     }
 }
 

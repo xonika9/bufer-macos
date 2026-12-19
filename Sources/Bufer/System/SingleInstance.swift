@@ -136,9 +136,14 @@ enum InstanceIdentity {
     }
 
     static func activationNotificationName(
-        bundleIdentifier: String
+        bundleIdentifier: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Notification.Name {
-        Notification.Name("\(bundleIdentifier).activateRunningInstance")
+        let supportPath = BuferConstants.supportDirectoryURL(environment: environment)
+            .standardizedFileURL.path
+        let digest = ContentClassifier.hashString(supportPath)
+        let suffix = String(digest.prefix(16))
+        return Notification.Name("\(bundleIdentifier).activateRunningInstance.\(suffix)")
     }
 }
 
@@ -252,13 +257,20 @@ final class SingleInstanceGate {
         }
     }
 
-    convenience init(bundleIdentifier: String) {
+    convenience init(
+        bundleIdentifier: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
         let name = InstanceIdentity.activationNotificationName(
-            bundleIdentifier: bundleIdentifier
+            bundleIdentifier: bundleIdentifier,
+            environment: environment
         )
         self.init(
             lock: InstanceLock(
-                url: InstanceIdentity.lockURL(bundleIdentifier: bundleIdentifier)
+                url: InstanceIdentity.lockURL(
+                    bundleIdentifier: bundleIdentifier,
+                    environment: environment
+                )
             ),
             channel: DistributedActivationChannel(name: name)
         )

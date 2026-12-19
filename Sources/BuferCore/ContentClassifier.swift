@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -336,9 +337,15 @@ public enum ContentClassifier {
     // MARK: - Text
 
     private static func classifyText(_ snapshot: PasteboardSnapshot) -> ClassifiedContent? {
-        let rtfData = snapshot.rtfData.flatMap { $0.isEmpty ? nil : $0 }
-        let htmlData = snapshot.htmlData.flatMap { $0.isEmpty ? nil : $0 }
-        let plainText = snapshot.plainText
+        let rtfData = snapshot.rtfData.flatMap { data in
+            data.isEmpty || data.count > BuferConstants.maxImagePayloadBytes ? nil : data
+        }
+        let htmlData = snapshot.htmlData.flatMap { data in
+            data.isEmpty || data.count > BuferConstants.maxImagePayloadBytes ? nil : data
+        }
+        let plainText = snapshot.plainText.flatMap { text in
+            text.utf8.count > BuferConstants.maxTextPayloadBytes ? nil : text
+        }
 
         let hasPlainText = !(plainText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
         guard hasPlainText || rtfData != nil || htmlData != nil else {
@@ -356,8 +363,14 @@ public enum ContentClassifier {
             return nil
         }
 
-        let resolvedText = hasPlainText ? plainText : nil
-        let title = makeTitle(from: resolvedText, rtfData: rtfData, htmlData: htmlData)
+        var resolvedText = hasPlainText ? plainText : nil
+        if resolvedText == nil,
+           let rtfData,
+           let extracted = NSAttributedString(rtf: rtfData, documentAttributes: nil)?.string,
+           !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedText = extracted
+        }
+        let title = makeTitle(from: resolvedText)
         let characterCount = resolvedText?.count ?? 0
         let words = resolvedText.map { wordCount(of: $0) } ?? 0
 
@@ -374,7 +387,7 @@ public enum ContentClassifier {
         )
     }
 
-    private static func makeTitle(from text: String?, rtfData: Data?, htmlData: Data?) -> String {
+    private static func makeTitle(from text: String?) -> String {
         if let text {
             for line in text.components(separatedBy: .newlines) {
                 let trimmedLine = line.trimmingCharacters(in: .whitespaces)
@@ -382,9 +395,6 @@ public enum ContentClassifier {
                     return String(trimmedLine.prefix(200))
                 }
             }
-        }
-        if rtfData != nil || htmlData != nil {
-            return "Rich Text"
         }
         return ""
     }

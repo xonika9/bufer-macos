@@ -38,6 +38,8 @@ Accessibility permission is needed only for automatic pasting. Without it Bufer 
 
 Keep Bufer in Applications: updates cannot be installed from a mounted disk image or a quarantined copy, and "Launch at Login" only works for a copy in Applications.
 
+Because the ad-hoc signature hash changes on every update, auto-paste may fall back to Copy after updating through Sparkle. If that happens, remove Bufer from System Settings → Privacy & Security → Accessibility and add it again. Settings and history are preserved.
+
 ## Usage
 
 The Bufer icon appears in the menu bar. Left-clicking opens the Settings popover anchored under the icon; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Settings…" (`⌘,`), "Clear History…" and "Quit Bufer" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol.

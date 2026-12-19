@@ -171,10 +171,44 @@ final class InstanceIdentityTests: XCTestCase {
         XCTAssertEqual(first, root.appendingPathComponent("dev.gotacat.Bufer.instance.lock"))
         XCTAssertNotEqual(first, other)
         XCTAssertEqual(InstanceIdentity.fallbackBundleIdentifier, "dev.gotacat.Bufer")
-        XCTAssertEqual(
-            InstanceIdentity.activationNotificationName(bundleIdentifier: "dev.gotacat.Bufer"),
-            Notification.Name("dev.gotacat.Bufer.activateRunningInstance")
+        let notificationName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer"
         )
+        let prefix = "dev.gotacat.Bufer.activateRunningInstance."
+        XCTAssertTrue(notificationName.rawValue.hasPrefix(prefix))
+        let suffix = String(notificationName.rawValue.dropFirst(prefix.count))
+        XCTAssertEqual(suffix.count, 16)
+        XCTAssertTrue(suffix.allSatisfy { $0.isHexDigit })
+    }
+
+    func testActivationNotificationNameIsScopedToDataDirectory() throws {
+        let firstRoot = try makeTestDirectory(prefix: "BuferIdentityA")
+        let secondRoot = try makeTestDirectory(prefix: "BuferIdentityB")
+        defer {
+            removeTestDirectory(firstRoot)
+            removeTestDirectory(secondRoot)
+        }
+        let environmentA = [BuferConstants.dataDirectoryEnvironmentKey: firstRoot.path]
+        let environmentAEquivalent = [
+            BuferConstants.dataDirectoryEnvironmentKey: firstRoot.standardizedFileURL.path
+        ]
+        let environmentB = [BuferConstants.dataDirectoryEnvironmentKey: secondRoot.path]
+
+        let nameA = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: environmentA
+        )
+        let nameAEquivalent = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: environmentAEquivalent
+        )
+        let nameB = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: environmentB
+        )
+
+        XCTAssertEqual(nameA, nameAEquivalent)
+        XCTAssertNotEqual(nameA, nameB)
     }
 }
 

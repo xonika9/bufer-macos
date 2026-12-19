@@ -139,12 +139,15 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(spy.registerRequests.count, 2)
         let newID = spy.registerRequests[1].id
         XCTAssertNotEqual(newID, oldID)
-        XCTAssertEqual(spy.events, ["register:\(oldID)", "register:\(newID)", "unregister:\(oldID)"])
+        XCTAssertEqual(spy.events, ["register:\(oldID)", "unregister:\(oldID)", "register:\(newID)"])
+        let unregisterIndex = try XCTUnwrap(spy.events.firstIndex(of: "unregister:\(oldID)"))
+        let reRegisterIndex = try XCTUnwrap(spy.events.firstIndex(of: "register:\(newID)"))
+        XCTAssertLessThan(unregisterIndex, reRegisterIndex)
         XCTAssertEqual(spy.activeIDs, [newID])
         XCTAssertEqual(manager.state, .registered(.default))
     }
 
-    func testWakeFailureKeepsPreviousWorkingShortcut() throws {
+    func testWakeFailureClearsActiveRegistration() throws {
         let spy = HotkeyRegistrarSpy()
         let manager = makeManager(registrar: spy)
         manager.register(.default)
@@ -153,8 +156,33 @@ final class HotkeyManagerTests: XCTestCase {
         spy.registerStatuses = [OSStatus(-9878)]
         manager.handleWake()
         XCTAssertEqual(manager.state, .conflict(.default))
-        XCTAssertEqual(spy.activeIDs, [oldID])
-        XCTAssertEqual(spy.unregisterRequests, [])
+        XCTAssertNil(manager.activeDescriptor)
+        XCTAssertTrue(spy.activeIDs.isEmpty)
+        XCTAssertEqual(spy.unregisterRequests, [oldID])
+    }
+
+    func testConflictOnOtherComboThenResetRestoresDefaultWithoutNewRegistration() throws {
+        let spy = HotkeyRegistrarSpy()
+        let manager = makeManager(registrar: spy)
+        manager.register(.default)
+        let defaultID = try XCTUnwrap(spy.registerRequests.first?.id)
+        let custom = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x03,
+                carbonModifiers: HotkeyDescriptor.commandKey | HotkeyDescriptor.optionKey
+            )
+        )
+
+        spy.registerStatuses = [OSStatus(-9878)]
+        XCTAssertEqual(manager.register(custom), .conflict(custom))
+        XCTAssertEqual(spy.registerRequests.count, 2)
+        XCTAssertEqual(spy.activeIDs, [defaultID])
+
+        XCTAssertEqual(manager.resetToDefault(), .registered(.default))
+        XCTAssertEqual(manager.state, .registered(.default))
+        XCTAssertEqual(spy.registerRequests.count, 2)
+        XCTAssertEqual(spy.activeIDs, [defaultID])
+        XCTAssertEqual(manager.activeDescriptor, .default)
     }
 
     func testResetToDefaultRestoresDescriptorAndSkipsWhenAlreadyDefault() throws {

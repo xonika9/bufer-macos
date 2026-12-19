@@ -62,6 +62,9 @@ struct EntryRowView: View {
             let format = appLocalized("entry.imageTitle", fallback: "Image (%d×%d)")
             return String(format: format, image.width, image.height)
         }
+        if item.type == .text, item.plainText == nil {
+            return appLocalized("entry.richText.title", fallback: "Formatted text")
+        }
         return item.title
     }
 

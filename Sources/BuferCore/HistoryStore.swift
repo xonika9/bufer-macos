@@ -1,8 +1,14 @@
+import Darwin
 import Foundation
 
 private struct HistoryManifest: Codable {
     var schemaVersion: Int
     var items: [ClipboardItem]
+}
+
+public enum HistoryStoreError: Error, Equatable, Sendable {
+    case manifestTooLarge
+    case unreadableHistoryPreserved
 }
 
 public final class HistoryStore: @unchecked Sendable {
@@ -14,6 +20,8 @@ public final class HistoryStore: @unchecked Sendable {
     private let fileManager: FileManager
     private let lock = NSLock()
     private var storedItems: [ClipboardItem]
+    private var clearGeneration: UInt64 = 0
+    private var hasUnreadableManifest = false
 
     public init(
         directoryURL: URL = BuferConstants.supportDirectoryURL(),
@@ -35,7 +43,13 @@ public final class HistoryStore: @unchecked Sendable {
         ) {
             close(descriptor)
         }
-        self.storedItems = Self.loadItems(from: historyFileURL)
+        let loadResult = Self.loadItems(
+            from: historyFileURL,
+            in: directoryURL,
+            fileManager: fileManager
+        )
+        self.storedItems = loadResult.items
+        self.hasUnreadableManifest = loadResult.hasUnreadableManifest
     }
 
     public var items: [ClipboardItem] {
@@ -44,6 +58,10 @@ public final class HistoryStore: @unchecked Sendable {
 
     public var itemCount: Int {
         lock.withLock { storedItems.count }
+    }
+
+    public func currentClearGeneration() -> UInt64 {
+        lock.withLock { clearGeneration }
     }
 
     @discardableResult
@@ -57,12 +75,14 @@ public final class HistoryStore: @unchecked Sendable {
     // MARK: - Recording
 
     /// Records a pasteboard snapshot, deduplicating by content hash.
-    /// Returns the stored item, or `nil` when the snapshot is not classifiable or an image exceeds 25 MB.
+    /// Returns the stored item, or `nil` when the snapshot is not classifiable, an image exceeds 25 MB,
+    /// or an in-flight capture predates a Clear History request.
     @discardableResult
     public func record(
         snapshot: PasteboardSnapshot,
         config: BuferConfig = .default,
-        now: Date = Date()
+        now: Date = Date(),
+        expectedClearGeneration: UInt64? = nil
     ) throws -> ClipboardItem? {
         guard let classified = ContentClassifier.classify(snapshot) else {
             return nil
@@ -71,23 +91,70 @@ public final class HistoryStore: @unchecked Sendable {
             return nil
         }
 
-        return try lock.withLock {
+        return try lock.withLock { () -> ClipboardItem? in
+            if let expected = expectedClearGeneration, expected != clearGeneration {
+                return nil
+            }
             let previousItems = storedItems
 
             if let index = storedItems.firstIndex(where: {
                 $0.contentHash == classified.contentHash && $0.type == classified.type
             }) {
-                var existing = storedItems.remove(at: index)
+                let previousRichText = storedItems[index].richText
+                var existing = storedItems[index]
                 existing.timesCopied += 1
                 existing.lastCopiedAt = now
                 if let newSource = classified.sourceApp {
                     existing.sourceApp = newSource
                 }
-                storedItems.insert(existing, at: 0)
-                let removed = pruneLocked(config: config, now: now)
-                try persistOrRollbackLocked(previousItems: previousItems)
-                deleteBlobsLocked(for: removed)
-                return storedItems.first(where: { $0.id == existing.id }) ?? existing
+                var newlyWrittenBlobs: [String] = []
+                do {
+                    if classified.rtfData != nil || classified.htmlData != nil {
+                        var rtfFilename: String?
+                        var htmlFilename: String?
+                        if let rtfData = classified.rtfData {
+                            let filename = "\(UUID().uuidString).rtf"
+                            try writeBlobLocked(rtfData, named: filename, written: &newlyWrittenBlobs)
+                            rtfFilename = filename
+                        }
+                        if let htmlData = classified.htmlData {
+                            let filename = "\(UUID().uuidString).html"
+                            try writeBlobLocked(htmlData, named: filename, written: &newlyWrittenBlobs)
+                            htmlFilename = filename
+                        }
+                        existing.richText = RichTextPayloadReference(
+                            rtfBlobFilename: rtfFilename,
+                            htmlBlobFilename: htmlFilename
+                        )
+                    }
+
+                    storedItems.remove(at: index)
+                    storedItems.insert(existing, at: 0)
+                    let removed = pruneLocked(config: config, now: now)
+                    try persistOrRollbackLocked(previousItems: previousItems)
+                    deleteBlobsLocked(for: removed)
+
+                    if let previousRichText, previousRichText != existing.richText {
+                        let referenced = referencedBlobNamesLocked()
+                        var oldNames: Set<String> = []
+                        if let rtf = previousRichText.rtfBlobFilename {
+                            oldNames.insert(rtf)
+                        }
+                        if let html = previousRichText.htmlBlobFilename {
+                            oldNames.insert(html)
+                        }
+                        for name in oldNames where !referenced.contains(name) {
+                            _ = BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL)
+                        }
+                    }
+                    return storedItems.first(where: { $0.id == existing.id }) ?? existing
+                } catch {
+                    storedItems = previousItems
+                    for name in newlyWrittenBlobs {
+                        _ = BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL)
+                    }
+                    throw error
+                }
             }
 
             let itemID = UUID()
@@ -176,21 +243,32 @@ public final class HistoryStore: @unchecked Sendable {
     // MARK: - Mutation
 
     @discardableResult
-    public func togglePin(id: UUID, now: Date = Date()) throws -> ClipboardItem? {
+    public func togglePin(
+        id: UUID,
+        config: BuferConfig? = nil,
+        now: Date = Date()
+    ) throws -> ClipboardItem? {
         try lock.withLock {
             guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
                 return nil
             }
             let previousItems = storedItems
+            var didUnpin = false
             if storedItems[index].isPinned {
                 storedItems[index].isPinned = false
                 storedItems[index].pinnedAt = nil
+                didUnpin = true
             } else {
                 storedItems[index].isPinned = true
                 storedItems[index].pinnedAt = now
             }
             let updated = storedItems[index]
+            var removed: [ClipboardItem] = []
+            if didUnpin, let config {
+                removed = pruneLocked(config: config, now: now)
+            }
             try persistOrRollbackLocked(previousItems: previousItems)
+            deleteBlobsLocked(for: removed)
             return updated
         }
     }
@@ -213,6 +291,7 @@ public final class HistoryStore: @unchecked Sendable {
     @discardableResult
     public func clearUnpinned() throws -> Int {
         try lock.withLock {
+            clearGeneration &+= 1
             let previousItems = storedItems
             let removed = storedItems.filter { !$0.isPinned }
             guard !removed.isEmpty else {
@@ -340,6 +419,9 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     private func persistLocked() throws {
+        if hasUnreadableManifest {
+            throw HistoryStoreError.unreadableHistoryPreserved
+        }
         let manifest = HistoryManifest(
             schemaVersion: Self.currentSchemaVersion,
             items: storedItems
@@ -347,6 +429,9 @@ public final class HistoryStore: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(manifest)
+        guard data.count <= BuferConstants.maxHistoryManifestBytes else {
+            throw HistoryStoreError.manifestTooLarge
+        }
         try BuferPrivateStorage.writeAtomically(data, to: historyFileURL, fileManager: fileManager)
     }
 
@@ -419,20 +504,83 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    private static func loadItems(from historyFileURL: URL) -> [ClipboardItem] {
+    private static func loadItems(
+        from historyFileURL: URL,
+        in directoryURL: URL,
+        fileManager: FileManager
+    ) -> (items: [ClipboardItem], hasUnreadableManifest: Bool) {
+        var fileStat = stat()
+        if lstat(historyFileURL.path, &fileStat) != 0 {
+            let code = errno
+            if code == ENOENT || code == ENOTDIR {
+                return ([], false)
+            }
+            return preserveCorruptManifest(
+                at: historyFileURL,
+                in: directoryURL,
+                fileManager: fileManager
+            )
+        }
         guard let data = BuferPrivateStorage.readRegularFileIfExists(
             at: historyFileURL,
             maxBytes: BuferConstants.maxHistoryManifestBytes
         ) else {
-            return []
+            return preserveCorruptManifest(
+                at: historyFileURL,
+                in: directoryURL,
+                fileManager: fileManager
+            )
         }
         let decoder = JSONDecoder()
         if let manifest = try? decoder.decode(HistoryManifest.self, from: data) {
-            return manifest.items
+            return (manifest.items, false)
         }
         if let items = try? decoder.decode([ClipboardItem].self, from: data) {
-            return items
+            return (items, false)
         }
-        return []
+        return preserveCorruptManifest(
+            at: historyFileURL,
+            in: directoryURL,
+            fileManager: fileManager
+        )
+    }
+
+    private static func preserveCorruptManifest(
+        at historyFileURL: URL,
+        in directoryURL: URL,
+        fileManager: FileManager
+    ) -> (items: [ClipboardItem], hasUnreadableManifest: Bool) {
+        let timestamp = Int(Date().timeIntervalSince1970)
+        var backupURL = directoryURL.appendingPathComponent(
+            "history.corrupt-\(timestamp).json",
+            isDirectory: false
+        )
+        var suffix = 1
+        while entryExists(atPath: backupURL.path) {
+            backupURL = directoryURL.appendingPathComponent(
+                "history.corrupt-\(timestamp)-\(suffix).json",
+                isDirectory: false
+            )
+            suffix += 1
+        }
+        do {
+            try fileManager.moveItem(at: historyFileURL, to: backupURL)
+            var backupStat = stat()
+            if lstat(backupURL.path, &backupStat) == 0,
+               (backupStat.st_mode & S_IFMT) == S_IFREG {
+                try? fileManager.setAttributes(
+                    [.posixPermissions: 0o600],
+                    ofItemAtPath: backupURL.path
+                )
+            }
+            return ([], false)
+        } catch {
+            return ([], true)
+        }
+    }
+
+    private static func entryExists(atPath path: String) -> Bool {
+        var entryStat = stat()
+        return lstat(path, &entryStat) == 0
     }
 }

@@ -86,9 +86,10 @@ final class HistoryStorePastePayloadLoader: PastePayloadLoading {
 @MainActor
 protocol PasteboardWriting: AnyObject {
     var changeCount: Int { get }
-    /// Writes the payload to the pasteboard and returns the resulting change count.
+    /// Writes the payload to the pasteboard and returns the resulting change count,
+    /// or `nil` when there was nothing valid to write or the pasteboard rejected it.
     @discardableResult
-    func write(_ payload: PasteboardPayload) -> Int
+    func write(_ payload: PasteboardPayload) -> Int?
 }
 
 @MainActor
@@ -104,9 +105,7 @@ final class SystemPasteboardWriter: PasteboardWriting {
     }
 
     @discardableResult
-    func write(_ payload: PasteboardPayload) -> Int {
-        pasteboard.clearContents()
-
+    func write(_ payload: PasteboardPayload) -> Int? {
         var items: [NSPasteboardItem] = []
         let mainItem = NSPasteboardItem()
         var hasMainItem = false
@@ -141,8 +140,12 @@ final class SystemPasteboardWriter: PasteboardWriting {
             items.append(item)
         }
 
-        if !items.isEmpty {
-            pasteboard.writeObjects(items)
+        guard !items.isEmpty else {
+            return nil
+        }
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects(items) else {
+            return nil
         }
         return pasteboard.changeCount
     }
@@ -287,6 +290,7 @@ enum PasteOutcome: Equatable, Sendable {
     case pasted
     case copiedOnly
     case cancelled
+    case failed
 }
 
 @MainActor
@@ -351,7 +355,9 @@ final class PasteDispatcher {
     ) async -> PasteOutcome {
         let fullPayload = payloadLoader.loadPayload(for: item)
         let payload = plainTextOnly ? fullPayload.plainTextOnlyVariant() : fullPayload
-        let writtenChangeCount = pasteboard.write(payload)
+        guard let writtenChangeCount = pasteboard.write(payload) else {
+            return .failed
+        }
         suppressChangeCount(writtenChangeCount)
 
         guard mode == .paste else {
