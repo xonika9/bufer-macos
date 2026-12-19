@@ -628,6 +628,224 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(openCount, 1)
     }
 
+    @MainActor
+    func testAddExcludedAppAtURLAcceptsValidBundleAndRejectsBundlelessApp() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(directory: directory)
+        defer { sut.monitor.stop() }
+        let initialCount = sut.model.excludedApps.count
+
+        let validAppURL = directory.appendingPathComponent("SampleBank.app", isDirectory: true)
+        let contentsURL = validAppURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+        let validPlist: [String: Any] = [
+            "CFBundleIdentifier": "com.example.SampleBank",
+            "CFBundleDisplayName": "Sample Bank",
+            "CFBundleName": "SampleBank"
+        ]
+        let validPlistData = try PropertyListSerialization.data(
+            fromPropertyList: validPlist,
+            format: .xml,
+            options: 0
+        )
+        try validPlistData.write(to: contentsURL.appendingPathComponent("Info.plist"))
+
+        XCTAssertTrue(sut.model.addExcludedApp(at: validAppURL))
+        XCTAssertEqual(sut.model.excludedApps.count, initialCount + 1)
+        XCTAssertEqual(
+            sut.model.excludedApps.last,
+            ExcludedApp(bundleIdentifier: "com.example.SampleBank", displayName: "Sample Bank")
+        )
+        XCTAssertNil(sut.model.excludedAppErrorMessage)
+
+        let bundlelessAppURL = directory.appendingPathComponent("NoBundleID.app", isDirectory: true)
+        let bundlelessContents = bundlelessAppURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundlelessContents, withIntermediateDirectories: true)
+        let missingIDPlistData = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleName": "NoBundleID"],
+            format: .xml,
+            options: 0
+        )
+        try missingIDPlistData.write(to: bundlelessContents.appendingPathComponent("Info.plist"))
+
+        XCTAssertFalse(sut.model.addExcludedApp(at: bundlelessAppURL))
+        XCTAssertEqual(sut.model.excludedApps.count, initialCount + 1)
+        let missingError = try XCTUnwrap(sut.model.excludedAppErrorMessage)
+        XCTAssertFalse(missingError.isEmpty)
+        XCTAssertFalse(missingError.contains(directory.path))
+        XCTAssertFalse(missingError.contains("NoBundleID"))
+
+        let plainFileURL = directory.appendingPathComponent("ScriptTool.app", isDirectory: false)
+        try Data("#!/bin/sh\n".utf8).write(to: plainFileURL)
+        XCTAssertFalse(sut.model.addExcludedApp(at: plainFileURL))
+        XCTAssertEqual(sut.model.excludedApps.count, initialCount + 1)
+        XCTAssertNotNil(sut.model.excludedAppErrorMessage)
+    }
+
+    @MainActor
+    func testRefreshStatusUpdatesAccessibilityPasteboardLoginItemAndUnpinnedCount() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(
+            directory: directory,
+            accessBehavior: .alwaysAllow,
+            trustInitially: false,
+            loginStatus: .disabled,
+            startMonitor: true
+        )
+        defer { sut.monitor.stop() }
+
+        XCTAssertFalse(sut.model.isAccessibilityGranted)
+        XCTAssertEqual(sut.model.pasteboardAccessState, .allowed)
+        XCTAssertEqual(sut.model.loginItemStatus, .disabled)
+        XCTAssertEqual(sut.model.unpinnedItemCount, 0)
+
+        sut.trust.trusted = true
+        sut.reader.accessBehavior = .alwaysDeny
+        sut.reader.changeCount = 1
+        sut.monitor.pollOnce()
+        sut.loginService.status = .requiresApproval
+        try sut.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned entry"),
+            config: .default
+        )
+
+        sut.model.refreshStatus()
+
+        XCTAssertTrue(sut.model.isAccessibilityGranted)
+        XCTAssertEqual(sut.model.pasteboardAccessState, .denied)
+        XCTAssertEqual(sut.model.loginItemStatus, .requiresApproval)
+        XCTAssertEqual(sut.model.unpinnedItemCount, 1)
+    }
+
+    @MainActor
+    func testOpenPasteboardSettingsInvokesURLOpener() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(directory: directory)
+        defer { sut.monitor.stop() }
+        XCTAssertTrue(sut.opener.openedURLs.isEmpty)
+
+        sut.model.openPasteboardSettings()
+
+        XCTAssertEqual(sut.opener.openedURLs, [PasteboardSettingsLink.url])
+        XCTAssertEqual(
+            sut.opener.openedURLs.first?.absoluteString,
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard"
+        )
+    }
+
+    @MainActor
+    func testDegradedConfigDistinguishesCorruptPreservedVsUnreadableAndRestoresDefaults() throws {
+        let directory = try makeDirectory()
+        let corruptConfigDir = directory.appendingPathComponent("corrupt-config", isDirectory: true)
+        try FileManager.default.createDirectory(at: corruptConfigDir, withIntermediateDirectories: true)
+        let corruptConfigURL = corruptConfigDir.appendingPathComponent("config.json")
+        try Data("{corrupt json".utf8).write(to: corruptConfigURL)
+
+        let corruptSUT = try makeSUT(
+            directory: directory.appendingPathComponent("corrupt-run", isDirectory: true),
+            configStore: BuferConfigStore(fileURL: corruptConfigURL)
+        )
+        defer { corruptSUT.monitor.stop() }
+
+        XCTAssertEqual(corruptSUT.model.configLoadStatus, .corruptPreserved)
+        XCTAssertTrue(corruptSUT.model.hasUnreadableConfig)
+        XCTAssertTrue(corruptSUT.model.isTrackingPaused)
+        XCTAssertFalse(corruptSUT.model.fetchLinkPreviews)
+        XCTAssertTrue(corruptSUT.monitor.isPaused)
+        let corruptMessage = try XCTUnwrap(corruptSUT.model.configErrorMessage)
+        XCTAssertFalse(corruptMessage.isEmpty)
+
+        var trackingChanges: [Bool] = []
+        var previewChanges: [Bool] = []
+        corruptSUT.model.onTrackingPausedChanged = { trackingChanges.append($0) }
+        corruptSUT.model.onFetchLinkPreviewsChanged = { previewChanges.append($0) }
+
+        XCTAssertTrue(corruptSUT.model.restoreDefaultConfig())
+        XCTAssertEqual(corruptSUT.model.config, .default)
+        XCTAssertEqual(corruptSUT.configStore.load(), .default)
+        XCTAssertEqual(corruptSUT.model.configLoadStatus, .loaded)
+        XCTAssertFalse(corruptSUT.model.hasUnreadableConfig)
+        XCTAssertNil(corruptSUT.model.configErrorMessage)
+        XCTAssertFalse(corruptSUT.model.isTrackingPaused)
+        XCTAssertFalse(corruptSUT.monitor.isPaused)
+        XCTAssertTrue(corruptSUT.monitor.isRunning)
+        XCTAssertTrue(corruptSUT.model.fetchLinkPreviews)
+        XCTAssertEqual(trackingChanges, [false])
+        XCTAssertEqual(previewChanges, [true])
+
+        // Verify .unreadable status produces distinct copy and degraded HistoryStore is surfaced
+        let unreadableConfigDir = directory.appendingPathComponent("unreadable-config", isDirectory: true)
+        try FileManager.default.createDirectory(at: unreadableConfigDir, withIntermediateDirectories: true)
+        let unreadableConfigURL = unreadableConfigDir.appendingPathComponent("config.json")
+        try Data("{corrupt json".utf8).write(to: unreadableConfigURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500],
+            ofItemAtPath: unreadableConfigDir.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: unreadableConfigDir.path
+            )
+        }
+        let unreadableStore = BuferConfigStore(fileURL: unreadableConfigURL)
+        let historyBlocker = directory.appendingPathComponent("history-blocker", isDirectory: false)
+        try Data("not a directory".utf8).write(to: historyBlocker)
+        let degradedHistoryStore = HistoryStore(directoryURL: historyBlocker)
+        XCTAssertTrue(degradedHistoryStore.isStorageDegraded)
+
+        let unreadableSUT = try makeSUT(
+            directory: directory.appendingPathComponent("unreadable-run", isDirectory: true),
+            configStore: unreadableStore,
+            historyStore: degradedHistoryStore
+        )
+        defer { unreadableSUT.monitor.stop() }
+
+        XCTAssertEqual(unreadableSUT.model.configLoadStatus, .unreadable)
+        XCTAssertTrue(unreadableSUT.model.hasUnreadableConfig)
+        XCTAssertTrue(unreadableSUT.model.hasDegradedHistoryStorage)
+        let unreadableMessage = try XCTUnwrap(unreadableSUT.model.configErrorMessage)
+        XCTAssertNotEqual(unreadableMessage, corruptMessage)
+        XCTAssertFalse(unreadableMessage.contains(directory.path))
+    }
+
+    @MainActor
+    func testUnpinnedItemCountTracksPinnedRetentionAndClear() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(directory: directory)
+        defer { sut.monitor.stop() }
+        XCTAssertEqual(sut.model.unpinnedItemCount, 0)
+
+        let now = Date()
+        let pinned = try XCTUnwrap(
+            try sut.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "pinned"),
+                config: .default,
+                now: now
+            )
+        )
+        _ = try sut.historyStore.togglePin(id: pinned.id, now: now)
+        sut.model.refreshHistoryStatus()
+        XCTAssertEqual(sut.model.unpinnedItemCount, 0)
+
+        try sut.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned-1"),
+            config: .default,
+            now: now.addingTimeInterval(1)
+        )
+        try sut.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned-2"),
+            config: .default,
+            now: now.addingTimeInterval(2)
+        )
+        sut.model.refreshHistoryStatus()
+        XCTAssertEqual(sut.model.unpinnedItemCount, 2)
+
+        XCTAssertEqual(sut.model.clearUnpinnedHistory(), 2)
+        XCTAssertEqual(sut.model.unpinnedItemCount, 0)
+        XCTAssertEqual(sut.historyStore.itemCount, 1)
+    }
+
     // MARK: - Helpers
 
     @MainActor
@@ -640,6 +858,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         directory: URL,
         initialConfig: BuferConfig? = nil,
         configStore: BuferConfigStore? = nil,
+        historyStore: HistoryStore? = nil,
         accessBehavior: NSPasteboard.AccessBehavior = .alwaysAllow,
         trustInitially: Bool = true,
         loginStatus: LoginItemController.Status = .disabled,
@@ -654,14 +873,14 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             try store.save(initialConfig)
         }
 
-        let historyStore = HistoryStore(directoryURL: historyDirectory)
+        let resolvedHistoryStore = historyStore ?? HistoryStore(directoryURL: historyDirectory)
         let reader = TestPasteboardReader()
         reader.accessBehavior = accessBehavior
         let appProvider = TestFrontmostAppProvider()
         let monitor = ClipboardMonitor(
             reader: reader,
             frontmostAppProvider: appProvider,
-            store: historyStore,
+            store: resolvedHistoryStore,
             config: .default
         )
         if startMonitor {
@@ -688,7 +907,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
 
         let model = SettingsViewModel(
             configStore: store,
-            historyStore: historyStore,
+            historyStore: resolvedHistoryStore,
             monitor: monitor,
             hotkeyManager: hotkeyManager,
             accessibilityChecker: trust,
@@ -700,7 +919,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         return SettingsSUT(
             model: model,
             monitor: monitor,
-            historyStore: historyStore,
+            historyStore: resolvedHistoryStore,
             configStore: store,
             hotkeyManager: hotkeyManager,
             registrar: registrar,

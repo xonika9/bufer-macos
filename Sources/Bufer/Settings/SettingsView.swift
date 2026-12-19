@@ -1,10 +1,10 @@
 import AppKit
 import BuferCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SettingsView: View {
     let model: SettingsViewModel
+    var onAddExcludedApp: () -> Void = {}
     var onQuit: () -> Void = {}
 
     @State private var isConfirmingClearHistory = false
@@ -21,6 +21,9 @@ struct SettingsView: View {
                             .id("settings.scrollTop")
                         if let message = model.configErrorMessage {
                             configErrorBanner(message)
+                        }
+                        if model.hasDegradedHistoryStorage {
+                            historyStorageDegradedBanner
                         }
                         if model.pasteboardAccessNeedsAttention {
                             pasteboardAccessBanner
@@ -51,6 +54,17 @@ struct SettingsView: View {
         )
         .background(AppTheme.window)
         .preferredColorScheme(model.appearance.preferredColorScheme)
+        .onAppear {
+            isConfirmingClearHistory = false
+        }
+        .onDisappear {
+            isConfirmingClearHistory = false
+        }
+        .onChange(of: model.unpinnedItemCount) { _, count in
+            if count == 0 {
+                isConfirmingClearHistory = false
+            }
+        }
     }
 
     // MARK: - Header
@@ -75,7 +89,7 @@ struct SettingsView: View {
                     .accessibilityLabel(Text(text("settings.openHistory", "Open History")))
 
                     Button {
-                        model.refreshPermissions()
+                        model.refreshStatus()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 13, weight: .medium))
@@ -94,14 +108,57 @@ struct SettingsView: View {
     // MARK: - Banners
 
     private func configErrorBanner(_ message: String) -> some View {
-        Text(message)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(AppTheme.danger)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AppTheme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if model.hasUnreadableConfig {
+                Button(text("settings.config.restoreDefaults", "Restore Defaults")) {
+                    _ = model.restoreDefaultConfig()
+                }
+                .buttonStyle(PopoverSecondaryButtonStyle())
+                .accessibilityIdentifier("settings.restoreDefaultConfig")
+                .accessibilityLabel(Text(text(
+                    "settings.config.restoreDefaults",
+                    "Restore Defaults"
+                )))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var historyStorageDegradedBanner: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.danger)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text("settings.storage.degradedTitle", "History Storage Unavailable"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.danger)
+
+                Text(text(
+                    "settings.storage.degradedDetail",
+                    "Couldn't read or write the history file. Existing data was preserved and new changes aren't being saved."
+                ))
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textSoft)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("settings.historyStorageDegradedBanner")
     }
 
     private var pasteboardAccessBanner: some View {
@@ -111,15 +168,30 @@ struct SettingsView: View {
                 .foregroundStyle(AppTheme.warning)
                 .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(text("settings.pasteboard.title", "Pasteboard Access"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AppTheme.warning)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text("settings.pasteboard.title", "Pasteboard Access"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.warning)
 
-                Text(pasteboardAccessDetail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(AppTheme.textSoft)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text(pasteboardAccessDetail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button(text("settings.pasteboard.openSettings", "Open Access Settings")) {
+                    model.openPasteboardSettings()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AppTheme.accent)
+                .pointerStyle(.link)
+                .accessibilityIdentifier("settings.pasteboardSettings")
+                .accessibilityLabel(Text(text(
+                    "settings.pasteboard.openSettings",
+                    "Open Access Settings"
+                )))
             }
 
             Spacer(minLength: 4)
@@ -386,7 +458,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var clearHistoryRow: some View {
-        if isConfirmingClearHistory {
+        if isConfirmingClearHistory && model.unpinnedItemCount > 0 {
             VStack(alignment: .leading, spacing: 6) {
                 Text(text("confirm.clearHistory.title", "Clear history?"))
                     .font(.system(size: 11, weight: .semibold))
@@ -446,6 +518,7 @@ struct SettingsView: View {
                     isConfirmingClearHistory = true
                 }
                 .buttonStyle(PopoverSecondaryButtonStyle())
+                .disabled(model.unpinnedItemCount == 0)
                 .accessibilityIdentifier("settings.clearHistory")
                 .accessibilityLabel(Text(text("menuBar.menu.clearHistory", "Clear History…")))
             }
@@ -469,12 +542,19 @@ struct SettingsView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 9)
                 } else {
-                    ForEach(Array(model.excludedApps.enumerated()), id: \.element.id) { index, app in
-                        if index > 0 {
-                            cardDivider
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(model.excludedApps.enumerated()), id: \.element.id) { index, app in
+                                if index > 0 {
+                                    cardDivider
+                                }
+                                excludedAppRow(app)
+                            }
                         }
-                        excludedAppRow(app)
                     }
+                    .defaultScrollAnchor(.top)
+                    .scrollIndicators(.automatic)
+                    .frame(maxHeight: 168)
                 }
 
                 cardDivider
@@ -491,7 +571,7 @@ struct SettingsView: View {
 
                 HStack(spacing: 6) {
                     Button(text("settings.excluded.add", "Add…")) {
-                        presentExcludedAppPicker()
+                        onAddExcludedApp()
                     }
                     .buttonStyle(PopoverSecondaryButtonStyle())
                     .accessibilityIdentifier("settings.addExcludedApp")
@@ -525,6 +605,8 @@ struct SettingsView: View {
 
     private func excludedAppRow(_ app: ExcludedApp) -> some View {
         HStack(spacing: 8) {
+            excludedAppIcon(for: app)
+
             VStack(alignment: .leading, spacing: 1) {
                 Text(app.displayName)
                     .font(.system(size: 12, weight: .medium))
@@ -560,26 +642,21 @@ struct SettingsView: View {
         .padding(.vertical, 6)
     }
 
-    private func presentExcludedAppPicker() {
-        let panel = NSOpenPanel()
-        panel.title = text("settings.excluded.addPanelTitle", "Choose an Application")
-        panel.prompt = text("settings.excluded.addPanelPrompt", "Add")
-        panel.allowedContentTypes = [.application]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        if FileManager.default.fileExists(atPath: "/Applications") {
-            panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+    @ViewBuilder
+    private func excludedAppIcon(for app: ExcludedApp) -> some View {
+        if let icon = model.appIcon(for: app.bundleIdentifier) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 16, height: 16)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: "app")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.textFaint)
+                .frame(width: 16, height: 16)
+                .accessibilityHidden(true)
         }
-        guard panel.runModal() == .OK, let url = panel.url else {
-            return
-        }
-        let bundle = Bundle(url: url)
-        let identifier = bundle?.bundleIdentifier ?? url.deletingPathExtension().lastPathComponent
-        let displayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-            ?? url.deletingPathExtension().lastPathComponent
-        model.addExcludedApp(bundleIdentifier: identifier, displayName: displayName)
     }
 
     // MARK: - Appearance and System

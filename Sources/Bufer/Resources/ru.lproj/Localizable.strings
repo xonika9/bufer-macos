@@ -165,6 +165,7 @@
 "settings.excluded.addPanelTitle" = "Выберите приложение";
 "settings.excluded.addPanelPrompt" = "Добавить";
 "settings.excluded.duplicate" = "Это приложение уже в списке.";
+"settings.excluded.missingBundleIdentifier" = "Не удалось определить идентификатор этого приложения.";
 
 "settings.permissions.section" = "Доступы";
 "settings.accessibility.title" = "Универсальный доступ";
@@ -195,6 +196,8 @@
 "settings.storage.retention.forever" = "Бессрочно";
 "settings.storage.footer" = "Закреплённые записи не удаляются. Изображения сохраняются, если меньше 25 МБ.";
 "settings.storage.imageLimitNote" = "Максимальный размер изображения — 25 МБ.";
+"settings.storage.degradedTitle" = "Хранилище истории недоступно";
+"settings.storage.degradedDetail" = "Не удалось прочитать или записать файл истории. Существующие данные сохранены, новые изменения не записываются.";
 
 "settings.appearance.section" = "Оформление";
 "settings.appearance.system" = "Системное";
@@ -278,5 +281,7 @@
 "update.installed.version" = "Установлена версия %@";
 "update.installed.versionWithBuild" = "Установлена версия %@ (%@)";
 "status.storageError" = "Не удалось сохранить изменения истории.";
-"settings.config.corruptError" = "Не удалось прочитать файл настроек. Отслеживание приостановлено до сохранения настроек.";
+"settings.config.corruptError" = "Файл настроек был повреждён, его копия сохранена рядом. Отслеживание и превью ссылок приостановлены до сброса или сохранения настроек.";
+"settings.config.unreadableError" = "Не удалось прочитать папку или файл настроек. Отслеживание и превью ссылок приостановлены, пока не исправлены права доступа.";
+"settings.config.restoreDefaults" = "Восстановить по умолчанию";
 "settings.history.clearError" = "Не удалось очистить историю.";

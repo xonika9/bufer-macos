@@ -65,6 +65,14 @@ public final class HistoryStore: @unchecked Sendable {
         lock.withLock { storedItems.count }
     }
 
+    public var unpinnedItemCount: Int {
+        lock.withLock { storedItems.count(where: { !$0.isPinned }) }
+    }
+
+    public var isStorageDegraded: Bool {
+        lock.withLock { hasUnreadableManifest }
+    }
+
     public func currentClearGeneration() -> UInt64 {
         lock.withLock { clearGeneration }
     }

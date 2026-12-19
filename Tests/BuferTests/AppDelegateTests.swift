@@ -121,9 +121,11 @@ final class AppDelegateTests: XCTestCase {
         let delegate = context.delegate
 
         let alert = delegate.makeClearHistoryAlert()
+        XCTAssertEqual(alert.alertStyle, .warning)
         XCTAssertEqual(alert.messageText, "Clear all unpinned entries?")
         XCTAssertEqual(alert.informativeText, "Pinned entries stay safe.")
         XCTAssertEqual(alert.buttons.map(\.title), ["Clear", "Cancel"])
+        XCTAssertEqual(alert.buttons.first?.hasDestructiveAction, true)
 
         let pinned = try XCTUnwrap(
             try context.historyStore.record(
@@ -151,6 +153,109 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(context.confirmationBox.confirmCount, 2)
         XCTAssertEqual(context.historyStore.items.map(\.id), [pinned.id])
         XCTAssertEqual(delegate.historyViewModel.totalItemCount, 1)
+    }
+
+    func testContextClearHistoryFailureOpensSettingsPopover() throws {
+        let context = try makeContext()
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned"),
+            config: .default
+        )
+        let historyDirectory = context.directory.appendingPathComponent("history", isDirectory: true)
+        try FileManager.default.removeItem(at: historyDirectory)
+        try Data("not a directory".utf8).write(to: historyDirectory)
+
+        XCTAssertNil(delegate.popover.contentViewController)
+        context.confirmationBox.result = true
+        delegate.contextClearHistory()
+
+        XCTAssertNotNil(delegate.settings.configErrorMessage)
+        XCTAssertNotNil(delegate.popover.contentViewController)
+        XCTAssertEqual(context.historyStore.itemCount, 1)
+    }
+
+    func testPresentExcludedAppPickerPreservesPopoverBehaviorAndRejectsBundlelessApp() throws {
+        let pickerBox = AppDelegateExcludedAppPickerBox()
+        let context = try makeContext(excludedAppPicker: pickerBox)
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        XCTAssertEqual(delegate.popover.behavior, .transient)
+
+        let validAppURL = context.directory.appendingPathComponent("Vault.app", isDirectory: true)
+        let validContents = validAppURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: validContents, withIntermediateDirectories: true)
+        let validPlist = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "CFBundleIdentifier": "com.example.Vault",
+                "CFBundleDisplayName": "Vault"
+            ],
+            format: .xml,
+            options: 0
+        )
+        try validPlist.write(to: validContents.appendingPathComponent("Info.plist"))
+
+        var observedBehaviorDuringPick: NSPopover.Behavior?
+        pickerBox.handler = { [weak delegate] in
+            observedBehaviorDuringPick = delegate?.popover.behavior
+            return validAppURL
+        }
+
+        XCTAssertTrue(delegate.presentExcludedAppPicker())
+        XCTAssertEqual(observedBehaviorDuringPick, .applicationDefined)
+        XCTAssertEqual(delegate.popover.behavior, .transient)
+        XCTAssertTrue(
+            delegate.settings.excludedApps.contains(
+                ExcludedApp(bundleIdentifier: "com.example.Vault", displayName: "Vault")
+            )
+        )
+
+        let bundlelessURL = context.directory.appendingPathComponent("NoID.app", isDirectory: false)
+        try Data("plain".utf8).write(to: bundlelessURL)
+        observedBehaviorDuringPick = nil
+        pickerBox.handler = { [weak delegate] in
+            observedBehaviorDuringPick = delegate?.popover.behavior
+            return bundlelessURL
+        }
+
+        let countBeforeReject = delegate.settings.excludedApps.count
+        XCTAssertFalse(delegate.presentExcludedAppPicker())
+        XCTAssertEqual(observedBehaviorDuringPick, .applicationDefined)
+        XCTAssertEqual(delegate.popover.behavior, .transient)
+        XCTAssertEqual(delegate.settings.excludedApps.count, countBeforeReject)
+        XCTAssertNotNil(delegate.settings.excludedAppErrorMessage)
+
+        observedBehaviorDuringPick = nil
+        pickerBox.handler = { [weak delegate] in
+            observedBehaviorDuringPick = delegate?.popover.behavior
+            return nil
+        }
+
+        XCTAssertFalse(delegate.presentExcludedAppPicker())
+        XCTAssertEqual(observedBehaviorDuringPick, .applicationDefined)
+        XCTAssertEqual(delegate.popover.behavior, .transient)
+    }
+
+    func testPopoverWillShowRefreshesAccessibilityLoginItemAndUnpinnedCount() throws {
+        let context = try makeContext()
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        context.trust.trusted = false
+        context.loginService.status = .requiresApproval
+        try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned"),
+            config: .default
+        )
+
+        delegate.popoverWillShow(Notification(name: NSPopover.willShowNotification))
+
+        XCTAssertFalse(delegate.settings.isAccessibilityGranted)
+        XCTAssertEqual(delegate.settings.loginItemStatus, .requiresApproval)
+        XCTAssertEqual(delegate.settings.unpinnedItemCount, 1)
     }
 
     // MARK: - Status item appearance
@@ -638,7 +743,8 @@ final class AppDelegateTests: XCTestCase {
 
     private func makeContext(
         initialConfig: BuferConfig = .default,
-        environment: [String: String] = [:]
+        environment: [String: String] = [:],
+        excludedAppPicker: AppDelegateExcludedAppPickerBox? = nil
     ) throws -> AppDelegateTestContext {
         _ = NSApplication.shared
         let directory = try makeTestDirectory(prefix: "BuferAppDelegateTests")
@@ -683,6 +789,10 @@ final class AppDelegateTests: XCTestCase {
         let terminationRecorder = AppDelegateTerminationRecorder()
         let confirmationBox = AppDelegateConfirmationBox()
 
+        let pickerClosure: (@MainActor () -> URL?)? = excludedAppPicker.map { box in
+            { @MainActor in box.pick() }
+        }
+
         let delegate = AppDelegate(
             configStore: configStore,
             historyStore: historyStore,
@@ -707,7 +817,8 @@ final class AppDelegateTests: XCTestCase {
             },
             clearHistoryConfirmation: { [confirmationBox] in
                 confirmationBox.confirm()
-            }
+            },
+            excludedAppPicker: pickerClosure
         )
 
         return AppDelegateTestContext(
@@ -722,6 +833,7 @@ final class AppDelegateTests: XCTestCase {
             provider: provider,
             trust: trust,
             opener: opener,
+            loginService: loginService,
             loginItem: loginItem,
             updates: updates,
             gate: gate,
@@ -775,6 +887,7 @@ private struct AppDelegateTestContext {
     let provider: TestFrontmostAppProvider
     let trust: TestAccessibilityTrustChecker
     let opener: TestURLOpener
+    let loginService: AppDelegateLoginItemServiceStub
     let loginItem: LoginItemController
     let updates: UpdateViewModel
     let gate: SingleInstanceGate
@@ -913,6 +1026,15 @@ private final class AppDelegateConfirmationBox {
     func confirm() -> Bool {
         confirmCount += 1
         return result
+    }
+}
+
+@MainActor
+private final class AppDelegateExcludedAppPickerBox {
+    var handler: (@MainActor () -> URL?)?
+
+    func pick() -> URL? {
+        handler?()
     }
 }
 
