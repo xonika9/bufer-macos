@@ -55,6 +55,7 @@ protocol FrontmostAppProviding: AnyObject {
 @MainActor
 final class SystemPasteboardReader: PasteboardReading {
     private static let sourceBundlePasteboardTypeLowercased = "org.nspasteboard.source"
+    static let maxMainActorRTFFallbackBytes = 512 * 1024
 
     private let pasteboard: NSPasteboard
 
@@ -182,7 +183,7 @@ final class SystemPasteboardReader: PasteboardReading {
         return ClipboardSourceApp(bundleIdentifier: fallbackBundleIdentifier, name: resolvedName)
     }
 
-    private static func extractSnapshot(
+    static func extractSnapshot(
         from items: [NSPasteboardItem],
         sourceApp: ClipboardSourceApp?
     ) -> PasteboardSnapshot {
@@ -200,6 +201,15 @@ final class SystemPasteboardReader: PasteboardReading {
             let types = Set(item.types)
             for type in item.types where seenTypes.insert(type.rawValue).inserted {
                 allTypes.append(type.rawValue)
+            }
+
+            var itemHasValidFileURL = false
+            if types.contains(.fileURL),
+               let value = item.string(forType: .fileURL),
+               let url = URL(string: value) {
+                let resolvedURL = ((url as NSURL).filePathURL ?? url).standardizedFileURL
+                fileURLs.append(resolvedURL)
+                itemHasValidFileURL = resolvedURL.isFileURL
             }
 
             if plainText == nil, types.contains(.string),
@@ -223,24 +233,19 @@ final class SystemPasteboardReader: PasteboardReading {
                    let data = item.data(forType: .png), !data.isEmpty {
                     imageData = data
                     imageIsPNG = true
-                } else if types.contains(.tiff),
+                } else if !itemHasValidFileURL,
+                          types.contains(.tiff),
                           let data = item.data(forType: .tiff), !data.isEmpty {
                     imageData = data
                     imageIsPNG = false
                 }
-            }
-            if types.contains(.fileURL),
-               let value = item.string(forType: .fileURL),
-               let url = URL(string: value) {
-                let resolvedURL = ((url as NSURL).filePathURL ?? url).standardizedFileURL
-                fileURLs.append(resolvedURL)
             }
         }
 
         let rtfPlainTextFallback: String?
         if plainText == nil,
            let rtfData,
-           rtfData.count <= BuferConstants.maxImagePayloadBytes,
+           rtfData.count <= Self.maxMainActorRTFFallbackBytes,
            let extracted = NSAttributedString(rtf: rtfData, documentAttributes: nil)?.string,
            extracted.utf8.count <= BuferConstants.maxTextPayloadBytes,
            !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -291,12 +296,14 @@ final class ClipboardMonitor {
     private let reader: any PasteboardReading
     private let frontmostAppProvider: any FrontmostAppProviding
     private let store: HistoryStore
-    private let recordCapture: @Sendable (PasteboardSnapshot, BuferConfig, UInt64) -> Void
+    private let now: () -> Date
+    private let recordCapture: @Sendable (PasteboardSnapshot, BuferConfig, Date, UInt64) throws -> Bool
     private let workspaceNotificationCenter: NotificationCenter
 
     var config: BuferConfig
     var onItemsChanged: (() -> Void)?
     var onAccessStateChanged: ((PasteboardAccessState) -> Void)?
+    var onRecordError: ((any Error) -> Void)?
 
     private(set) var lastChangeCount: Int = 0
     private(set) var accessState: PasteboardAccessState = .allowed {
@@ -321,23 +328,28 @@ final class ClipboardMonitor {
         store: HistoryStore,
         config: BuferConfig = .default,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        recordCapture: (@Sendable (PasteboardSnapshot, BuferConfig, UInt64) -> Void)? = nil
+        now: @escaping () -> Date = { Date() },
+        recordCapture: (@Sendable (PasteboardSnapshot, BuferConfig, Date, UInt64) throws -> Bool)? = nil
     ) {
         self.reader = reader
         self.frontmostAppProvider = frontmostAppProvider
         self.store = store
         self.config = config
         self.workspaceNotificationCenter = workspaceNotificationCenter
-        self.recordCapture = recordCapture ?? { snapshot, config, generation in
-            _ = try? store.record(
+        self.now = now
+        self.recordCapture = recordCapture ?? { snapshot, config, capturedAt, generation in
+            try store.record(
                 snapshot: snapshot,
                 config: config,
+                now: capturedAt,
                 expectedClearGeneration: generation
-            )
+            ) != nil
         }
     }
 
     isolated deinit {
+        pollingTimer?.invalidate()
+        pollingTimer = nil
         if let observer = deactivateObserver {
             workspaceNotificationCenter.removeObserver(observer)
             deactivateObserver = nil
@@ -369,18 +381,17 @@ final class ClipboardMonitor {
         installTimer()
         installDeactivateObserver()
         isRunning = true
+        refreshAccessState()
     }
 
     func refreshAccessState() {
         switch reader.accessBehavior {
-        case .alwaysAllow:
+        case .alwaysAllow, .default:
             accessState = .allowed
         case .ask:
             accessState = .requiresApproval
         case .alwaysDeny:
             accessState = .denied
-        case .default:
-            break
         @unknown default:
             break
         }
@@ -444,7 +455,7 @@ final class ClipboardMonitor {
     private func installTimer() {
         pollingTimer?.invalidate()
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.pollOnce()
             }
         }
@@ -560,25 +571,38 @@ final class ClipboardMonitor {
 
     private func submitCapture(_ snapshot: PasteboardSnapshot) {
         let captureID = UUID()
+        let capturedAt = now()
         let generation = store.currentClearGeneration()
         let config = config
         let recordCapture = recordCapture
         let previousTask = lastCaptureTask
         let task = Task.detached(priority: .utility) { [weak self] in
             await previousTask?.value
-            recordCapture(snapshot, config, generation)
-            await self?.finishCapture(id: captureID)
+            let outcome: Result<Bool, any Error>
+            do {
+                outcome = .success(try recordCapture(snapshot, config, capturedAt, generation))
+            } catch {
+                outcome = .failure(error)
+            }
+            await self?.finishCapture(id: captureID, outcome: outcome)
         }
         lastCaptureTask = task
         pendingCaptures[captureID] = task
     }
 
-    private func finishCapture(id: UUID) {
+    private func finishCapture(id: UUID, outcome: Result<Bool, any Error>) {
         pendingCaptures.removeValue(forKey: id)
         if pendingCaptures.isEmpty {
             lastCaptureTask = nil
         }
-        onItemsChanged?()
+        switch outcome {
+        case .success(true):
+            onItemsChanged?()
+        case .success(false):
+            break
+        case .failure(let error):
+            onRecordError?(error)
+        }
     }
 }
 
