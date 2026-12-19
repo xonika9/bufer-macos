@@ -1,4 +1,3 @@
-import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -6,6 +5,7 @@ import ImageIO
 public struct PasteboardSnapshot: Sendable, Equatable {
     public var plainText: String?
     public var rtfData: Data?
+    public var rtfPlainTextFallback: String?
     public var htmlData: Data?
     public var urlString: String?
     public var imageData: Data?
@@ -17,6 +17,7 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     public init(
         plainText: String? = nil,
         rtfData: Data? = nil,
+        rtfPlainTextFallback: String? = nil,
         htmlData: Data? = nil,
         urlString: String? = nil,
         imageData: Data? = nil,
@@ -27,6 +28,7 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     ) {
         self.plainText = plainText
         self.rtfData = rtfData
+        self.rtfPlainTextFallback = rtfPlainTextFallback
         self.htmlData = htmlData
         self.urlString = urlString
         self.imageData = imageData
@@ -451,12 +453,13 @@ public enum ContentClassifier {
         }
 
         var resolvedText = hasPlainText ? plainText : nil
-        if resolvedText == nil,
-           let rtfData,
-           let extracted = NSAttributedString(rtf: rtfData, documentAttributes: nil)?.string,
-           extracted.utf8.count <= BuferConstants.maxTextPayloadBytes,
-           !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolvedText = extracted
+        if resolvedText == nil, let rtfData {
+            let candidate = snapshot.rtfPlainTextFallback ?? extractPlainTextFromRTF(rtfData)
+            if let extracted = candidate,
+               extracted.utf8.count <= BuferConstants.maxTextPayloadBytes,
+               !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resolvedText = extracted
+            }
         }
         let title = makeTitle(from: resolvedText)
         let characterCount = resolvedText?.count ?? 0
@@ -517,5 +520,145 @@ public enum ContentClassifier {
 
     public static func wordCount(of text: String) -> Int {
         text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+    }
+
+    /// Pure-Foundation fallback RTF plain-text extractor so `BuferCore` never links `AppKit`.
+    private static func extractPlainTextFromRTF(_ data: Data) -> String? {
+        let bytes = [UInt8](data)
+        guard bytes.starts(with: Array("{\\rtf".utf8)) else {
+            return nil
+        }
+
+        let skippedDestinations: Set<String> = [
+            "fonttbl", "colortbl", "stylesheet", "info", "pict", "object",
+            "header", "footer", "headerl", "headerr", "headerf", "footerl",
+            "footerr", "footerf", "listtable", "listoverridetable", "revtbl",
+            "rsidtbl", "generator", "fldinst", "themedata", "colorschememapping"
+        ]
+
+        struct GroupState {
+            var skip: Bool
+            var uc: Int
+        }
+
+        var stack: [GroupState] = []
+        var skip = false
+        var uc = 1
+        var output = ""
+        var i = 0
+        let count = bytes.count
+        let maxOutputUTF8 = BuferConstants.maxTextPayloadBytes + 1
+
+        while i < count && output.utf8.count <= maxOutputUTF8 {
+            let byte = bytes[i]
+            if byte == 0x7B { // '{'
+                stack.append(GroupState(skip: skip, uc: uc))
+                i += 1
+                continue
+            }
+            if byte == 0x7D { // '}'
+                if let previous = stack.popLast() {
+                    skip = previous.skip
+                    uc = previous.uc
+                }
+                i += 1
+                continue
+            }
+            if byte == 0x0D || byte == 0x0A {
+                i += 1
+                continue
+            }
+            if byte == 0x5C { // '\\'
+                i += 1
+                guard i < count else { break }
+                let next = bytes[i]
+                if next == 0x5C || next == 0x7B || next == 0x7D {
+                    if !skip { output.append(Character(UnicodeScalar(next))) }
+                    i += 1
+                } else if next == 0x7E { // \~ non-breaking space
+                    if !skip { output.append("\u{00A0}") }
+                    i += 1
+                } else if next == 0x2D || next == 0x5F { // \- or \_
+                    if !skip && next == 0x5F { output.append("-") }
+                    i += 1
+                } else if next == 0x2A { // \* ignorable destination
+                    skip = true
+                    i += 1
+                } else if next == 0x27 { // \'hh hex escape
+                    if i + 2 < count,
+                       let hex = String(bytes: bytes[(i + 1)...(i + 2)], encoding: .ascii),
+                       let value = UInt8(hex, radix: 16) {
+                        if !skip {
+                            output.append(Character(UnicodeScalar(value)))
+                        }
+                        i += 3
+                    } else {
+                        i += 1
+                    }
+                } else if (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A) {
+                    let wordStart = i
+                    while i < count && ((bytes[i] >= 0x41 && bytes[i] <= 0x5A) || (bytes[i] >= 0x61 && bytes[i] <= 0x7A)) {
+                        i += 1
+                    }
+                    let word = String(bytes: bytes[wordStart..<i], encoding: .ascii) ?? ""
+                    let paramStart = i
+                    if i < count && bytes[i] == 0x2D { // '-'
+                        i += 1
+                    }
+                    let digitsStart = i
+                    while i < count && bytes[i] >= 0x30 && bytes[i] <= 0x39 {
+                        i += 1
+                    }
+                    let param: Int? = (i > digitsStart)
+                        ? Int(String(bytes: bytes[paramStart..<i], encoding: .ascii) ?? "")
+                        : nil
+                    if i < count && bytes[i] == 0x20 { // optional delimiting space
+                        i += 1
+                    }
+                    if skippedDestinations.contains(word) {
+                        skip = true
+                    } else if word == "uc", let value = param, value >= 0 {
+                        uc = value
+                    } else if !skip {
+                        switch word {
+                        case "par", "line":
+                            output.append("\n")
+                        case "tab":
+                            output.append("\t")
+                        case "u":
+                            if let rawCode = param {
+                                let codeUnit = rawCode < 0 ? rawCode + 65_536 : rawCode
+                                if let scalar = UnicodeScalar(codeUnit) {
+                                    output.append(Character(scalar))
+                                }
+                                var remainingSkips = uc
+                                while remainingSkips > 0 && i < count {
+                                    if bytes[i] == 0x5C && i + 3 < count && bytes[i + 1] == 0x27 {
+                                        i += 4
+                                    } else if bytes[i] == 0x7B || bytes[i] == 0x7D {
+                                        break
+                                    } else {
+                                        i += 1
+                                    }
+                                    remainingSkips -= 1
+                                }
+                            }
+                        default:
+                            break
+                        }
+                    }
+                } else {
+                    i += 1
+                }
+                continue
+            }
+
+            if !skip {
+                output.append(Character(UnicodeScalar(byte)))
+            }
+            i += 1
+        }
+
+        return output.isEmpty ? nil : output
     }
 }

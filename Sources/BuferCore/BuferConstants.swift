@@ -301,6 +301,104 @@ public enum BuferPrivateStorage {
         return data
     }
 
+    /// Moves a corrupt or unreadable file directly inside a verified private directory
+    /// to `<backupPrefix>.corrupt-<timestamp>.json` without following symlinks.
+    /// Returns `true` when the rename succeeded.
+    @discardableResult
+    public static func preserveCorruptFile(
+        at fileURL: URL,
+        backupPrefix: String
+    ) -> Bool {
+        let directoryURL = fileURL.deletingLastPathComponent()
+        let fileName = fileURL.lastPathComponent
+        guard !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") else {
+            return false
+        }
+
+        let directoryDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directoryDescriptor >= 0 else {
+            return false
+        }
+        defer { close(directoryDescriptor) }
+
+        var dirStat = stat()
+        guard fstat(directoryDescriptor, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == getuid() else {
+            return false
+        }
+
+        var sourceStat = stat()
+        guard fstatat(directoryDescriptor, fileName, &sourceStat, AT_SYMLINK_NOFOLLOW) == 0 else {
+            return false
+        }
+
+        let timestamp = Int(Date().timeIntervalSince1970)
+        var backupName = "\(backupPrefix).corrupt-\(timestamp).json"
+        var suffix = 1
+        var probeStat = stat()
+        while fstatat(directoryDescriptor, backupName, &probeStat, AT_SYMLINK_NOFOLLOW) == 0 {
+            backupName = "\(backupPrefix).corrupt-\(timestamp)-\(suffix).json"
+            suffix += 1
+        }
+
+        guard renameat(directoryDescriptor, fileName, directoryDescriptor, backupName) == 0 else {
+            return false
+        }
+
+        let backupDescriptor = openat(
+            directoryDescriptor,
+            backupName,
+            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        )
+        if backupDescriptor >= 0 {
+            defer { close(backupDescriptor) }
+            var backupStat = stat()
+            if fstat(backupDescriptor, &backupStat) == 0,
+               (backupStat.st_mode & S_IFMT) == S_IFREG {
+                _ = fchmod(backupDescriptor, 0o600)
+            }
+        }
+        return true
+    }
+
+    /// Checks whether a file entry exists directly inside a verified private directory
+    /// without following symlinks on either the directory or the entry.
+    public static func entryExistsWithoutFollowingSymlinks(at fileURL: URL) -> (exists: Bool, directoryValid: Bool) {
+        let directoryURL = fileURL.deletingLastPathComponent()
+        let fileName = fileURL.lastPathComponent
+        guard !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") else {
+            return (false, false)
+        }
+
+        let directoryDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directoryDescriptor >= 0 else {
+            let code = errno
+            if code == ENOENT || code == ENOTDIR {
+                return (false, true)
+            }
+            return (false, false)
+        }
+        defer { close(directoryDescriptor) }
+
+        var dirStat = stat()
+        guard fstat(directoryDescriptor, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == getuid() else {
+            return (false, false)
+        }
+
+        var entryStat = stat()
+        if fstatat(directoryDescriptor, fileName, &entryStat, AT_SYMLINK_NOFOLLOW) == 0 {
+            return (true, true)
+        }
+        let code = errno
+        if code == ENOENT || code == ENOTDIR {
+            return (false, true)
+        }
+        return (true, true)
+    }
+
     /// Removes a regular file directly inside the blobs directory, ignoring a missing file.
     @discardableResult
     public static func removeBlob(named fileName: String, in blobsDirectoryURL: URL) -> Bool {

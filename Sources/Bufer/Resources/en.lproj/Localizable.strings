@@ -277,3 +277,6 @@
 "update.error.unavailable" = "Updates aren't available in this build.";
 "update.installed.version" = "Version %@ is installed";
 "update.installed.versionWithBuild" = "Version %@ (%@) is installed";
+"status.storageError" = "Couldn't update history on disk.";
+"settings.config.corruptError" = "Settings file couldn't be read. Tracking is paused until you change or save settings.";
+"settings.history.clearError" = "Couldn't clear history.";

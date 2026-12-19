@@ -140,9 +140,7 @@ public enum HistoryQuery {
         }
         if let color = item.color {
             fields.append(color.rawValue)
-            fields.append(color.hexString)
-            fields.append(color.rgbString)
-            fields.append(color.hslString)
+            fields.append(contentsOf: color.allFormattedStrings)
         }
         for file in item.files {
             fields.append(file.name)

@@ -2375,6 +2375,43 @@ exit 0
         )
         self.assertEqual(success.returncode, 0, success.stdout + success.stderr)
 
+    def test_run_with_timeout_sigterm_kills_descendant_process_group(self):
+        marker = self.root / "sigterm-child.pid"
+        inner = f"sleep 30 & echo $! > {shlex.quote(str(marker))}; wait"
+        script = (
+            "source scripts/release-metadata.sh; "
+            f'run_with_timeout 30 "fixture_sigterm" /bin/zsh -c {shlex.quote(inner)}'
+        )
+        wrapper = subprocess.Popen(
+            ["/bin/zsh", "-c", script],
+            cwd=self.root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (not marker.exists() or not marker.read_text().strip()):
+            time.sleep(0.05)
+        self.assertTrue(marker.exists() and marker.read_text().strip(), "Child PID marker not written")
+        child_pid = int(marker.read_text().strip())
+
+        os.killpg(wrapper.pid, signal.SIGTERM)
+        wrapper.wait(timeout=5)
+
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.fail(f"Descendant child {child_pid} survived SIGTERM to run_with_timeout")
+
     def test_build_release_artifacts_times_out_when_generate_appcast_stalls(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.write_executable(

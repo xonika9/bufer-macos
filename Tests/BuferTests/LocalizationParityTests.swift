@@ -84,6 +84,47 @@ final class LocalizationParityTests: XCTestCase {
         XCTAssertEqual(english["CFBundleName"], "Bufer")
     }
 
+    func testAllSourceLocalizationKeysExistInBothLanguages() throws {
+        let russian = loadStrings(from: resources.appendingPathComponent("ru.lproj/Localizable.strings"))
+        let english = loadStrings(from: resources.appendingPathComponent("en.lproj/Localizable.strings"))
+        let sourcesRoot = Self.repositoryRoot.appendingPathComponent("Sources", isDirectory: true)
+        let enumerator = try XCTUnwrap(
+            FileManager.default.enumerator(
+                at: sourcesRoot,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            )
+        )
+
+        let pattern = try NSRegularExpression(
+            pattern: #"(?:appLocalized|BuferLocalization\.localized)\(\s*"([^"]+)""#
+        )
+        var discoveredKeys: Set<String> = []
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            let range = NSRange(contents.startIndex..<contents.endIndex, in: contents)
+            for match in pattern.matches(in: contents, range: range) {
+                if let keyRange = Range(match.range(at: 1), in: contents) {
+                    let key = String(contents[keyRange])
+                    if !key.contains(#"\("#) {
+                        discoveredKeys.insert(key)
+                    }
+                }
+            }
+        }
+        for filter in ClipboardFilterType.allCases {
+            discoveredKeys.insert("history.filter.\(filter.rawValue)")
+        }
+
+        XCTAssertGreaterThan(discoveredKeys.count, 100)
+        for key in discoveredKeys.sorted() {
+            XCTAssertNotNil(russian[key], "Missing Russian localization for source key '\(key)'")
+            XCTAssertFalse((russian[key] ?? "").isEmpty, "Empty Russian localization for '\(key)'")
+            XCTAssertNotNil(english[key], "Missing English localization for source key '\(key)'")
+            XCTAssertFalse((english[key] ?? "").isEmpty, "Empty English localization for '\(key)'")
+        }
+    }
+
     func testCriticalUISurfaceKeysExistInBothLanguages() {
         let tables = [
             loadStrings(from: resources.appendingPathComponent("ru.lproj/Localizable.strings")),

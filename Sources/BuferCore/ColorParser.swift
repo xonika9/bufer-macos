@@ -1,5 +1,16 @@
 import Foundation
 
+public enum ColorFormat: String, CaseIterable, Sendable {
+    case hex
+    case rgb
+    case hsl
+    case oklch
+
+    public var label: String {
+        rawValue.uppercased()
+    }
+}
+
 public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
     /// Normalized RGBA components in the `0...1` range.
     public let red: Double
@@ -14,6 +25,23 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
         self.blue = ColorParser.clamp(blue)
         self.alpha = ColorParser.clamp(alpha)
         self.rawValue = rawValue
+    }
+
+    public func formatted(_ format: ColorFormat) -> String {
+        switch format {
+        case .hex:
+            return hexString
+        case .rgb:
+            return rgbString
+        case .hsl:
+            return hslString
+        case .oklch:
+            return oklchString
+        }
+    }
+
+    public var allFormattedStrings: [String] {
+        ColorFormat.allCases.map { formatted($0) }
     }
 
     public var hexString: String {

@@ -1280,15 +1280,13 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         let link = try recordLink("https://example.com/article", source: nil, at: date(14, 0), in: harness.store)
         viewModel.reloadItems()
-        try await Task.sleep(for: .milliseconds(30))
+        await viewModel.flushPendingLinkMetadataFetches()
         XCTAssertTrue(fetcher.requestedURLs.isEmpty)
         XCTAssertNil(viewModel.selectedItem?.linkMetadata)
 
         currentConfig.fetchLinkPreviews = true
         viewModel.handleFetchLinkPreviewsSettingChanged(true)
-        for _ in 0..<25 where viewModel.selectedItem?.linkMetadata == nil {
-            try await Task.sleep(for: .milliseconds(15))
-        }
+        await viewModel.flushPendingLinkMetadataFetches()
         XCTAssertEqual(fetcher.requestedURLs, ["https://example.com/article"])
         let updated = try XCTUnwrap(viewModel.selectedItem)
         XCTAssertEqual(updated.id, link.id)
@@ -1367,6 +1365,195 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(removedRecent, 2)
         XCTAssertFalse(viewModel.isDeleteRecentPresented)
         XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id])
+    }
+
+    @MainActor
+    func testFilePreviewsHandleFIFOsAndMultibyteUTF8Over8KBWithoutBlocking() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let fifoTextURL = directory.appendingPathComponent("stream.log")
+        XCTAssertEqual(mkfifo(fifoTextURL.path, 0o600), 0)
+        let fifoImageURL = directory.appendingPathComponent("image.png")
+        XCTAssertEqual(mkfifo(fifoImageURL.path, 0o600), 0)
+
+        let cyrillicURL = directory.appendingPathComponent("notes.txt")
+        // 1 ASCII byte + 5000 2-byte Cyrillic chars ("Ж") -> byte 8192 lands in the middle of a 2-byte UTF-8 sequence
+        let cyrillicText = "A" + String(repeating: "Ж", count: 5_000)
+        try Data(cyrillicText.utf8).write(to: cyrillicURL)
+
+        let nulURL = directory.appendingPathComponent("binary.txt")
+        try Data([0x41, 0x00, 0x42]).write(to: nulURL)
+
+        let makefileURL = directory.appendingPathComponent("Makefile")
+        try Data("all:\n\techo hi\n".utf8).write(to: makefileURL)
+
+        let pngURL = directory.appendingPathComponent("valid.png")
+        try makeTestPNG(width: 20, height: 12).write(to: pngURL)
+
+        let fifoTextItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [fifoTextURL]), config: .default, now: date(10, 0)))
+        let fifoImgItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [fifoImageURL]), config: .default, now: date(10, 1)))
+        let cyrillicItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [cyrillicURL]), config: .default, now: date(10, 2)))
+        let nulItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [nulURL]), config: .default, now: date(10, 3)))
+        let makefileItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [makefileURL]), config: .default, now: date(10, 4)))
+        let pngItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [pngURL]), config: .default, now: date(10, 5)))
+
+        XCTAssertNil(viewModel.fileTextPreview(for: fifoTextItem))
+        XCTAssertNil(viewModel.filePreviewImage(for: fifoImgItem))
+        let preview = try XCTUnwrap(viewModel.fileTextPreview(for: cyrillicItem))
+        XCTAssertTrue(preview.hasPrefix("AЖЖЖ"))
+        XCTAssertNil(viewModel.fileTextPreview(for: nulItem))
+        XCTAssertEqual(viewModel.fileTextPreview(for: makefileItem), "all:\n\techo hi\n")
+        XCTAssertNotNil(viewModel.filePreviewImage(for: pngItem))
+    }
+
+    @MainActor
+    func testOverlayMutualExclusionPinnedRenameEditAndOKLCHSearch() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let first = try recordText("First entry", source: nil, at: date(10, 0), in: harness.store)
+        let second = try recordText("Second entry", source: nil, at: date(10, 1), in: harness.store)
+        let color = try XCTUnwrap(
+            try harness.store.record(snapshot: PasteboardSnapshot(plainText: "#FF5733"), config: .default, now: date(10, 2))
+        )
+        viewModel.reloadItems()
+
+        // OKLCH search matches color item
+        let oklch = try XCTUnwrap(color.color?.oklchString)
+        viewModel.searchQuery = oklch
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [color.id])
+        viewModel.searchQuery = ""
+
+        // Overlay mutual exclusion clears actionSearchQuery when transitioning
+        viewModel.selectItem(first.id)
+        viewModel.toggleActionsMenu()
+        viewModel.actionSearchQuery = "pin"
+        viewModel.toggleFilterMenu()
+        XCTAssertEqual(viewModel.activeOverlay, .filterMenu)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertEqual(viewModel.actionSearchQuery, "")
+
+        // Rename stays pinned to original item even if selectedItem changes before confirm
+        viewModel.selectItem(first.id)
+        viewModel.beginRename()
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+        viewModel.renameDraft = "Pinned Name"
+        viewModel.selectItem(second.id)
+        XCTAssertTrue(viewModel.confirmRename())
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.customTitle, "Pinned Name")
+        XCTAssertNil(harness.store.items.first(where: { $0.id == second.id })?.customTitle)
+
+        // Edit content stays pinned to original item even if selectedItem changes before confirm
+        viewModel.selectItem(first.id)
+        viewModel.beginEditContent()
+        viewModel.editDraft = "Edited First"
+        viewModel.selectItem(second.id)
+        XCTAssertTrue(viewModel.confirmEditContent())
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.plainText, "Edited First")
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == second.id })?.plainText, "Second entry")
+    }
+
+    @MainActor
+    func testEditedLinkCancelsStaleInFlightMetadataFetchAndFetchesNewURL() async throws {
+        let directory = try makeDirectory()
+        let gatedFetcher = GatedLinkMetadataFetcher()
+        let harness = try makeHarness(
+            directory: directory,
+            linkMetadataFetcher: gatedFetcher
+        )
+        let viewModel = harness.viewModel
+
+        let link = try recordLink("https://example.com/old", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        await gatedFetcher.waitForStart(url: "https://example.com/old")
+
+        viewModel.selectItem(link.id)
+        viewModel.beginEditContent()
+        viewModel.editDraft = "https://example.com/new"
+        XCTAssertTrue(viewModel.confirmEditContent())
+
+        gatedFetcher.complete(url: "https://example.com/old", title: "Stale Old Title")
+        await gatedFetcher.waitForStart(url: "https://example.com/new")
+        gatedFetcher.complete(url: "https://example.com/new", title: "Fresh New Title")
+        await viewModel.flushPendingLinkMetadataFetches()
+
+        let updated = try XCTUnwrap(harness.store.items.first(where: { $0.id == link.id }))
+        XCTAssertEqual(updated.urlString, "https://example.com/new")
+        XCTAssertEqual(updated.linkMetadata?.pageTitle, "Fresh New Title")
+    }
+
+    @MainActor
+    func testCancelledOCRTaskDoesNotOverwriteClipboardOrRecordDerivedText() async throws {
+        let directory = try makeDirectory()
+        let gatedOCR = GatedImageTextExtractor()
+        let harness = try makeHarness(
+            directory: directory,
+            imageTextExtractor: gatedOCR
+        )
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let task = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await gatedOCR.waitForStart()
+        viewModel.cancelPendingImageExtraction()
+        gatedOCR.complete(with: "Late OCR Result")
+        let result = await task.value
+
+        XCTAssertNil(result)
+        XCTAssertEqual(harness.store.itemCount, 1)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+    }
+
+    @MainActor
+    func testPanelControllerFocusGuardEscPrecedenceAndRepeatSuppression() throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let first = try recordText("Alpha", source: nil, at: date(10, 0), in: store)
+        let second = try recordText("Beta", source: nil, at: date(10, 1), in: store)
+        _ = (first, second)
+        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        let vm = controller.viewModel
+        vm.reloadItems()
+
+        // windowDidBecomeKey does not steal focus when overlay is active
+        let focusBefore = vm.searchFocusRequestID
+        vm.beginRename()
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        XCTAssertEqual(vm.searchFocusRequestID, focusBefore)
+        vm.cancelRename()
+
+        // Esc clears searchQuery before hiding
+        vm.searchQuery = "Al"
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
+        XCTAssertEqual(vm.searchQuery, "")
+
+        // Esc clears actionSearchQuery before closing ActionsMenu
+        vm.toggleActionsMenu()
+        vm.actionSearchQuery = "pin"
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
+        XCTAssertTrue(vm.isActionsMenuOpen)
+        XCTAssertEqual(vm.actionSearchQuery, "")
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
+        XCTAssertFalse(vm.isActionsMenuOpen)
+
+        // Repeated delete key does not fire action
+        let countBefore = store.itemCount
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 7, modifiers: .control, isRepeat: true))
+        XCTAssertEqual(store.itemCount, countBefore)
+
+        // suppressesAutoDismiss prevents resign-key from dismissing Rename overlay
+        vm.beginRename()
+        XCTAssertTrue(vm.suppressesAutoDismiss)
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        XCTAssertTrue(vm.isRenameOverlayPresented)
+        vm.cancelRename()
     }
 
     // MARK: - Helpers
@@ -1733,5 +1920,91 @@ private final class FakeLinkMetadataFetcher: LinkMetadataFetching, @unchecked Se
             urls.append(urlString)
         }
         return result
+    }
+}
+
+private final class GatedLinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var startedURLs: Set<String> = []
+    private var startWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var pendingFetches: [String: CheckedContinuation<LinkMetadataResult?, Never>] = [:]
+
+    func fetchMetadata(for urlString: String) async -> LinkMetadataResult? {
+        await withCheckedContinuation { continuation in
+            let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+                startedURLs.insert(urlString)
+                pendingFetches[urlString] = continuation
+                return startWaiters.removeValue(forKey: urlString) ?? []
+            }
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+    }
+
+    func waitForStart(url: String) async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted: Bool = lock.withLock {
+                if startedURLs.contains(url) {
+                    return true
+                }
+                startWaiters[url, default: []].append(continuation)
+                return false
+            }
+            if alreadyStarted {
+                continuation.resume()
+            }
+        }
+    }
+
+    func complete(url: String, title: String) {
+        let cont: CheckedContinuation<LinkMetadataResult?, Never>? = lock.withLock {
+            pendingFetches.removeValue(forKey: url)
+        }
+        cont?.resume(returning: LinkMetadataResult(pageTitle: title, previewImageData: nil, faviconData: nil))
+    }
+}
+
+private final class GatedImageTextExtractor: ImageTextExtracting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var extractContinuation: CheckedContinuation<String?, Never>?
+
+    func extractText(from imageData: Data) async -> String? {
+        await withCheckedContinuation { continuation in
+            let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                started = true
+                extractContinuation = continuation
+                let current = startWaiter
+                startWaiter = nil
+                return current
+            }
+            waiter?.resume()
+        }
+    }
+
+    func extractQRCode(from imageData: Data) async -> String? { nil }
+
+    func waitForStart() async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted: Bool = lock.withLock {
+                if started { return true }
+                startWaiter = continuation
+                return false
+            }
+            if alreadyStarted {
+                continuation.resume()
+            }
+        }
+    }
+
+    func complete(with text: String?) {
+        let cont: CheckedContinuation<String?, Never>? = lock.withLock {
+            let current = extractContinuation
+            extractContinuation = nil
+            return current
+        }
+        cont?.resume(returning: text)
     }
 }

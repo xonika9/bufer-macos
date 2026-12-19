@@ -127,9 +127,22 @@ final class SystemPasteboardReader: PasteboardReading {
             }
         }
 
+        let rtfPlainTextFallback: String?
+        if plainText == nil,
+           let rtfData,
+           rtfData.count <= BuferConstants.maxImagePayloadBytes,
+           let extracted = NSAttributedString(rtf: rtfData, documentAttributes: nil)?.string,
+           extracted.utf8.count <= BuferConstants.maxTextPayloadBytes,
+           !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rtfPlainTextFallback = extracted
+        } else {
+            rtfPlainTextFallback = nil
+        }
+
         return PasteboardSnapshot(
             plainText: plainText,
             rtfData: rtfData,
+            rtfPlainTextFallback: rtfPlainTextFallback,
             htmlData: htmlData,
             urlString: urlString,
             imageData: imageData,
@@ -169,6 +182,7 @@ final class ClipboardMonitor {
     private let frontmostAppProvider: any FrontmostAppProviding
     private let store: HistoryStore
     private let recordCapture: @Sendable (PasteboardSnapshot, BuferConfig, UInt64) -> Void
+    private let workspaceNotificationCenter: NotificationCenter
 
     var config: BuferConfig
     var onItemsChanged: (() -> Void)?
@@ -189,24 +203,34 @@ final class ClipboardMonitor {
     private var suppressedChangeCounts: Set<Int> = []
     private var pendingCaptures: [UUID: Task<Void, Never>] = [:]
     private var lastCaptureTask: Task<Void, Never>?
+    private var deactivateObserver: (any NSObjectProtocol)?
 
     init(
         reader: any PasteboardReading = SystemPasteboardReader(),
         frontmostAppProvider: any FrontmostAppProviding = SystemFrontmostAppProvider(),
         store: HistoryStore,
         config: BuferConfig = .default,
+        workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         recordCapture: (@Sendable (PasteboardSnapshot, BuferConfig, UInt64) -> Void)? = nil
     ) {
         self.reader = reader
         self.frontmostAppProvider = frontmostAppProvider
         self.store = store
         self.config = config
+        self.workspaceNotificationCenter = workspaceNotificationCenter
         self.recordCapture = recordCapture ?? { snapshot, config, generation in
             _ = try? store.record(
                 snapshot: snapshot,
                 config: config,
                 expectedClearGeneration: generation
             )
+        }
+    }
+
+    isolated deinit {
+        if let observer = deactivateObserver {
+            workspaceNotificationCenter.removeObserver(observer)
+            deactivateObserver = nil
         }
     }
 
@@ -220,6 +244,7 @@ final class ClipboardMonitor {
     func stop() {
         pollingTimer?.invalidate()
         pollingTimer = nil
+        removeDeactivateObserver()
         isRunning = false
     }
 
@@ -232,7 +257,23 @@ final class ClipboardMonitor {
         lastChangeCount = reader.changeCount
         isPaused = false
         installTimer()
+        installDeactivateObserver()
         isRunning = true
+    }
+
+    func refreshAccessState() {
+        switch reader.accessBehavior {
+        case .alwaysAllow:
+            accessState = .allowed
+        case .ask:
+            accessState = .requiresApproval
+        case .alwaysDeny:
+            accessState = .denied
+        case .default:
+            break
+        @unknown default:
+            break
+        }
     }
 
     func suppressChangeCount(_ changeCount: Int) {
@@ -245,7 +286,7 @@ final class ClipboardMonitor {
         }
     }
 
-    func pollOnce() {
+    func pollOnce(sourceAppOverride: ClipboardSourceApp? = nil) {
         guard isRunning else {
             return
         }
@@ -265,7 +306,7 @@ final class ClipboardMonitor {
         switch behavior {
         case .alwaysAllow:
             accessState = .allowed
-            captureIfAllowed(at: currentChangeCount)
+            captureIfAllowed(at: currentChangeCount, sourceAppOverride: sourceAppOverride)
         case .ask:
             lastChangeCount = currentChangeCount
             accessState = .requiresApproval
@@ -273,7 +314,7 @@ final class ClipboardMonitor {
             lastChangeCount = currentChangeCount
             accessState = .denied
         case .default:
-            handleDefaultAccessBehavior(at: currentChangeCount)
+            handleDefaultAccessBehavior(at: currentChangeCount, sourceAppOverride: sourceAppOverride)
         @unknown default:
             lastChangeCount = currentChangeCount
         }
@@ -302,8 +343,37 @@ final class ClipboardMonitor {
         pollingTimer = timer
     }
 
-    private func readCaptureCandidate(expectedChangeCount: Int) -> PasteboardReadOutcome {
-        let sourceApp = frontmostAppProvider.frontmostApp
+    private func installDeactivateObserver() {
+        removeDeactivateObserver()
+        deactivateObserver = workspaceNotificationCenter.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let sourceApp: ClipboardSourceApp? = app.map { runningApp in
+                let bundleIdentifier = runningApp.bundleIdentifier ?? ""
+                let name = runningApp.localizedName ?? bundleIdentifier
+                return ClipboardSourceApp(bundleIdentifier: bundleIdentifier, name: name)
+            }
+            MainActor.assumeIsolated {
+                self?.pollOnce(sourceAppOverride: sourceApp)
+            }
+        }
+    }
+
+    private func removeDeactivateObserver() {
+        if let observer = deactivateObserver {
+            workspaceNotificationCenter.removeObserver(observer)
+            deactivateObserver = nil
+        }
+    }
+
+    private func readCaptureCandidate(
+        expectedChangeCount: Int,
+        sourceAppOverride: ClipboardSourceApp?
+    ) -> PasteboardReadOutcome {
+        let sourceApp = sourceAppOverride ?? frontmostAppProvider.frontmostApp
         let config = config
         return reader.readOutcome(
             expectedChangeCount: expectedChangeCount,
@@ -317,8 +387,14 @@ final class ClipboardMonitor {
         }
     }
 
-    private func handleDefaultAccessBehavior(at currentChangeCount: Int) {
-        let outcome = readCaptureCandidate(expectedChangeCount: currentChangeCount)
+    private func handleDefaultAccessBehavior(
+        at currentChangeCount: Int,
+        sourceAppOverride: ClipboardSourceApp?
+    ) {
+        let outcome = readCaptureCandidate(
+            expectedChangeCount: currentChangeCount,
+            sourceAppOverride: sourceAppOverride
+        )
         switch outcome {
         case .changeCountMismatch:
             return
@@ -343,8 +419,14 @@ final class ClipboardMonitor {
         }
     }
 
-    private func captureIfAllowed(at currentChangeCount: Int) {
-        let outcome = readCaptureCandidate(expectedChangeCount: currentChangeCount)
+    private func captureIfAllowed(
+        at currentChangeCount: Int,
+        sourceAppOverride: ClipboardSourceApp?
+    ) {
+        let outcome = readCaptureCandidate(
+            expectedChangeCount: currentChangeCount,
+            sourceAppOverride: sourceAppOverride
+        )
         switch outcome {
         case .changeCountMismatch:
             return

@@ -189,6 +189,36 @@ public struct BuferConfig: Codable, Sendable, Equatable {
 }
 
 public final class BuferConfigStore: @unchecked Sendable {
+    public enum LoadStatus: Equatable, Sendable {
+        case loaded
+        case missing
+        case corruptPreserved
+        case unreadable
+    }
+
+    public struct LoadResult: Equatable, Sendable {
+        public let config: BuferConfig
+        public let status: LoadStatus
+
+        public var isDegraded: Bool {
+            status == .corruptPreserved || status == .unreadable
+        }
+
+        public init(config: BuferConfig, status: LoadStatus) {
+            self.config = config
+            self.status = status
+        }
+    }
+
+    /// Safe fallback config used when an existing `config.json` is unreadable or corrupt:
+    /// pauses clipboard capture and disables outbound link previews to prevent privacy regressions.
+    public static var degradedDefault: BuferConfig {
+        var config = BuferConfig.default
+        config.isTrackingPaused = true
+        config.fetchLinkPreviews = false
+        return config
+    }
+
     private let fileURL: URL
     private let fileManager: FileManager
     private let lock = NSLock()
@@ -201,18 +231,38 @@ public final class BuferConfigStore: @unchecked Sendable {
         self.fileManager = fileManager
     }
 
-    /// Loads the persisted config, returning `.default` when missing or unreadable.
-    public func load() -> BuferConfig {
+    /// Loads the persisted config along with whether an existing file was unreadable or preserved.
+    public func loadWithStatus() -> LoadResult {
         lock.withLock {
+            let probe = BuferPrivateStorage.entryExistsWithoutFollowingSymlinks(at: fileURL)
+            guard probe.directoryValid else {
+                return LoadResult(config: Self.degradedDefault, status: .unreadable)
+            }
+            guard probe.exists else {
+                return LoadResult(config: .default, status: .missing)
+            }
             if let data = BuferPrivateStorage.readRegularFileIfExists(
                 at: fileURL,
                 maxBytes: BuferConstants.maxConfigBytes
             ),
                let decoded = try? JSONDecoder().decode(BuferConfig.self, from: data) {
-                return decoded.normalized()
+                return LoadResult(config: decoded.normalized(), status: .loaded)
             }
-            return .default
+            let preserved = BuferPrivateStorage.preserveCorruptFile(
+                at: fileURL,
+                backupPrefix: "config"
+            )
+            return LoadResult(
+                config: Self.degradedDefault,
+                status: preserved ? .corruptPreserved : .unreadable
+            )
         }
+    }
+
+    /// Loads the persisted config, returning `.default` when missing or `.degradedDefault`
+    /// when an existing config file is corrupt or unreadable.
+    public func load() -> BuferConfig {
+        loadWithStatus().config
     }
 
     /// Persists the config atomically with `0o600` file permissions.

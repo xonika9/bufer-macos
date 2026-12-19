@@ -217,6 +217,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         removeOutsideClickMonitor()
         removeResignActiveObserver()
         flushSavedPanelOrigin()
+        viewModel.cancelPendingImageExtraction()
         viewModel.isSharePickerPresented = false
         activeSharePicker = nil
         viewModel.dismissOverlays()
@@ -227,6 +228,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             suspendedPreviousApplication = targetApp
         } else {
             suspendedPreviousApplication = nil
+            viewModel.setTargetApplication(nil)
         }
         previousApplication = nil
         guard restoreFocus, let targetApp, !targetApp.isTerminated else {
@@ -527,6 +529,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        _ = notification
+        guard viewModel.activeOverlay == nil else {
+            return
+        }
         viewModel.requestSearchFocus()
     }
 
@@ -551,7 +557,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+    func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         guard event.window === panel || NSApp.keyWindow === panel else {
             return event
         }
@@ -563,7 +569,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         let handled = handlePanelKeyDown(
             keyCode: event.keyCode,
             modifiers: modifiers,
-            charactersIgnoringModifiers: event.charactersIgnoringModifiers
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            isRepeat: event.isARepeat
         )
         return handled ? nil : event
     }
@@ -591,128 +598,128 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     func handlePanelKeyDown(
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags,
-        charactersIgnoringModifiers: String? = nil
+        charactersIgnoringModifiers: String? = nil,
+        isRepeat: Bool = false
     ) -> Bool {
         let isReturn = keyCode == 36 || keyCode == 76
         let isEscape = keyCode == 53
 
-        if viewModel.isClearConfirmationPresented {
-            if isEscape {
-                viewModel.cancelClearHistory()
-            } else if isReturn && modifiers.isEmpty {
-                _ = viewModel.confirmClearHistory()
-            }
-            return true
-        }
+        if let overlay = viewModel.activeOverlay {
+            switch overlay {
+            case .clearConfirmation:
+                if isEscape {
+                    viewModel.cancelClearHistory()
+                } else if isReturn && modifiers.isEmpty && !isRepeat {
+                    _ = viewModel.confirmClearHistory()
+                }
+                return true
 
-        if viewModel.isDeleteRecentPresented {
-            if isEscape {
-                viewModel.cancelDeleteRecent()
+            case .deleteRecent:
+                if isEscape {
+                    viewModel.cancelDeleteRecent()
+                    return true
+                }
+                if modifiers.isEmpty && keyCode == 126 {
+                    viewModel.moveDeleteRecentSelection(delta: -1)
+                    return true
+                }
+                if modifiers.isEmpty && keyCode == 125 {
+                    viewModel.moveDeleteRecentSelection(delta: 1)
+                    return true
+                }
+                if isReturn && modifiers.isEmpty && !isRepeat {
+                    _ = viewModel.confirmSelectedDeleteRecent()
+                    return true
+                }
                 return true
-            }
-            if modifiers.isEmpty && keyCode == 126 {
-                viewModel.moveDeleteRecentSelection(delta: -1)
-                return true
-            }
-            if modifiers.isEmpty && keyCode == 125 {
-                viewModel.moveDeleteRecentSelection(delta: 1)
-                return true
-            }
-            if isReturn && modifiers.isEmpty {
-                _ = viewModel.confirmSelectedDeleteRecent()
-                return true
-            }
-            return true
-        }
 
-        if viewModel.isRenameOverlayPresented {
-            if isEscape {
-                viewModel.cancelRename()
-                return true
-            }
-            if isReturn && modifiers.isEmpty {
-                _ = viewModel.confirmRename()
-                return true
-            }
-            return false
-        }
+            case .rename:
+                if isEscape {
+                    viewModel.cancelRename()
+                    return true
+                }
+                if isReturn && modifiers.isEmpty && !isRepeat {
+                    _ = viewModel.confirmRename()
+                    return true
+                }
+                return false
 
-        if viewModel.isEditOverlayPresented {
-            if isEscape {
-                viewModel.cancelEditContent()
-                return true
-            }
-            if isReturn && modifiers == .command {
-                _ = viewModel.confirmEditContent()
-                return true
-            }
-            return false
-        }
+            case .editContent:
+                if isEscape {
+                    viewModel.cancelEditContent()
+                    return true
+                }
+                if isReturn && modifiers == .command && !isRepeat {
+                    _ = viewModel.confirmEditContent()
+                    return true
+                }
+                return false
 
-        if viewModel.isQuickLookPresented {
-            if isEscape || (keyCode == 16 && modifiers == .command) {
-                viewModel.toggleQuickLook()
+            case .quickLook:
+                if isEscape || (keyCode == 16 && modifiers == .command) {
+                    viewModel.toggleQuickLook()
+                    return true
+                }
                 return true
-            }
-            return true
-        }
 
-        if viewModel.isFilterMenuOpen {
-            if isEscape || (keyCode == 35 && modifiers == .command) {
-                viewModel.isFilterMenuOpen = false
-                return true
-            }
-            if modifiers.isEmpty && keyCode == 126 {
-                viewModel.moveFilterSelection(delta: -1)
-                return true
-            }
-            if modifiers.isEmpty && keyCode == 125 {
-                viewModel.moveFilterSelection(delta: 1)
-                return true
-            }
-            if isReturn && modifiers.isEmpty {
-                viewModel.confirmFilterSelection()
-                return true
-            }
-            return false
-        }
+            case .filterMenu:
+                if isEscape || (keyCode == 35 && modifiers == .command) {
+                    viewModel.activeOverlay = nil
+                    return true
+                }
+                if modifiers.isEmpty && keyCode == 126 {
+                    viewModel.moveFilterSelection(delta: -1)
+                    return true
+                }
+                if modifiers.isEmpty && keyCode == 125 {
+                    viewModel.moveFilterSelection(delta: 1)
+                    return true
+                }
+                if isReturn && modifiers.isEmpty && !isRepeat {
+                    viewModel.confirmFilterSelection()
+                    return true
+                }
+                return false
 
-        if viewModel.isActionsMenuOpen {
-            if isEscape {
-                if !viewModel.actionSearchQuery.isEmpty {
-                    viewModel.actionSearchQuery = ""
-                } else {
+            case .actionsMenu:
+                if isEscape {
+                    if !viewModel.actionSearchQuery.isEmpty {
+                        viewModel.actionSearchQuery = ""
+                    } else {
+                        viewModel.toggleActionsMenu()
+                    }
+                    return true
+                }
+                if keyCode == 40 && modifiers == .command {
                     viewModel.toggleActionsMenu()
+                    return true
                 }
-                return true
-            }
-            if keyCode == 40 && modifiers == .command {
-                viewModel.toggleActionsMenu()
-                return true
-            }
-            if modifiers.isEmpty && keyCode == 126 {
-                viewModel.moveActionSelection(delta: -1)
-                return true
-            }
-            if modifiers.isEmpty && keyCode == 125 {
-                viewModel.moveActionSelection(delta: 1)
-                return true
-            }
-            if isReturn && modifiers.isEmpty {
-                Task { @MainActor in
-                    _ = await viewModel.performSelectedMenuAction()
+                if modifiers.isEmpty && keyCode == 126 {
+                    viewModel.moveActionSelection(delta: -1)
+                    return true
                 }
-                return true
+                if modifiers.isEmpty && keyCode == 125 {
+                    viewModel.moveActionSelection(delta: 1)
+                    return true
+                }
+                if isReturn && modifiers.isEmpty {
+                    guard !isRepeat else { return true }
+                    Task { @MainActor in
+                        _ = await viewModel.performSelectedMenuAction()
+                    }
+                    return true
+                }
+                if let command = actionCommand(
+                    keyCode: keyCode,
+                    modifiers: modifiers,
+                    isReturn: isReturn
+                ) {
+                    guard !isRepeat else { return true }
+                    execute(command)
+                    return true
+                }
+                return false
             }
-            if let command = actionCommand(
-                keyCode: keyCode,
-                modifiers: modifiers,
-                isReturn: isReturn
-            ) {
-                execute(command)
-                return true
-            }
-            return false
         }
 
         if modifiers.isEmpty && keyCode == 126 {
@@ -739,6 +746,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             modifiers: modifiers,
             isReturn: isReturn
         ) {
+            guard !isRepeat else { return true }
             execute(command)
             return true
         }
@@ -748,6 +756,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
            characters.count == 1,
            let digit = Int(characters),
            (1...9).contains(digit) {
+            guard !isRepeat else { return true }
             Task { @MainActor in
                 _ = await viewModel.triggerItemAtOneBasedIndex(digit)
             }
@@ -863,13 +872,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 _ = await viewModel.performCopy()
             }
         case .copyTextFromImage:
-            Task { @MainActor in
-                _ = await viewModel.performCopyTextFromImage()
-            }
+            viewModel.startCopyTextFromImageTask()
         case .copyTextFromQRCode:
-            Task { @MainActor in
-                _ = await viewModel.performCopyTextFromQRCode()
-            }
+            viewModel.startCopyTextFromQRCodeTask()
         case .togglePin:
             viewModel.performTogglePin()
         case .openOrReveal:

@@ -187,6 +187,172 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertNil(LinkMetadataFetcher.normalizeRasterImage(Data([0x00, 0x01]), maxDimension: 64, maxBytes: 1024))
     }
 
+    func testPublicIPURLsRespectSensitiveQueryKeysAndIPv6Allowlist() throws {
+        let publicIPWithToken = try XCTUnwrap(URL(string: "https://93.184.216.34/callback?access_token=secret"))
+        let publicIPv6WithKey = try XCTUnwrap(URL(string: "https://[2606:2800:220:1:248:1893:25c8:1946]/?api_key=secret"))
+        let cleanPublicIP = try XCTUnwrap(URL(string: "https://93.184.216.34/docs?page=2"))
+        let cleanPublicIPv6 = try XCTUnwrap(URL(string: "https://[2606:2800:220:1:248:1893:25c8:1946]/docs"))
+
+        XCTAssertFalse(LinkMetadataFetcher.isSyntacticallySafePublicURL(publicIPWithToken))
+        XCTAssertFalse(LinkMetadataFetcher.isSyntacticallySafePublicURL(publicIPv6WithKey))
+        XCTAssertTrue(LinkMetadataFetcher.isSyntacticallySafePublicURL(cleanPublicIP))
+        XCTAssertTrue(LinkMetadataFetcher.isSyntacticallySafePublicURL(cleanPublicIPv6))
+
+        let blockedIPv6 = [
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "::ffff:0:127.0.0.1",
+            "::127.0.0.1",
+            "fec0::1",
+            "100::1",
+            "2001::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:db8::1",
+            "2002:7f00:0001::1",
+            "::ffff:127.0.0.1"
+        ]
+        for address in blockedIPv6 {
+            XCTAssertFalse(LinkMetadataFetcher.isPublicIPAddress(address), "Expected \(address) to be blocked")
+        }
+        XCTAssertTrue(LinkMetadataFetcher.isPublicIPAddress("2606:2800:220:1:248:1893:25c8:1946"))
+        XCTAssertTrue(LinkMetadataFetcher.isPublicIPAddress("::ffff:93.184.216.34"))
+    }
+
+    func testNormalizeRasterImageRejectsPixelBombDimensions() {
+        let bombPNG = makeTinyFakeHeaderPNG(width: 20_000, height: 20_000)
+        XCTAssertNil(
+            LinkMetadataFetcher.normalizeRasterImage(
+                bombPNG,
+                maxDimension: 960,
+                maxBytes: BuferConstants.maxLinkPreviewImageBytes
+            )
+        )
+    }
+
+    func testFetchMetadataRuntimeGuardsAndFallbackViaURLProtocol() async throws {
+        let previewPNG = makeTestPNG(width: 40, height: 24)
+        let faviconPNG = makeTestPNG(width: 16, height: 16)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 10
+        config.protocolClasses = [MockLinkURLProtocol.self]
+
+        MockLinkURLProtocol.setHandler { request in
+            guard let url = request.url else {
+                return .error(URLError(.badURL))
+            }
+            switch url.absoluteString {
+            case "https://sub.example.com/deep/page":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [
+                        Data("<html><head><title>Deep Page</title>".utf8),
+                        Data("</he".utf8),
+                        Data("ad><body>ignored body</body></html>".utf8)
+                    ]
+                )
+            case "https://sub.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [
+                        Data(#"<html><head><meta property="og:image" content="https://cdn.example.com/og.png"><link rel="icon" href="/favicon.png"></head></html>"#.utf8)
+                    ]
+                )
+            case "https://cdn.example.com/og.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [previewPNG])
+            case "https://sub.example.com/favicon.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [faviconPNG])
+            case "https://downgrade.example.com/start":
+                return .redirect(to: "http://downgrade.example.com/target")
+            case "https://private-redirect.example.com/start":
+                return .redirect(to: "https://internal.example.com/secret")
+            case "https://loop.example.com/0":
+                return .redirect(to: "https://loop.example.com/1")
+            case "https://loop.example.com/1":
+                return .redirect(to: "https://loop.example.com/2")
+            case "https://loop.example.com/2":
+                return .redirect(to: "https://loop.example.com/3")
+            case "https://loop.example.com/3":
+                return .redirect(to: "https://loop.example.com/4")
+            case "https://loop.example.com/4":
+                return .redirect(to: "https://loop.example.com/5")
+            case "https://loop.example.com/5":
+                return .redirect(to: "https://loop.example.com/6")
+            case "https://loop.example.com/6":
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [Data("<title>Too Deep</title>".utf8)])
+            case "https://nonhtml.example.com/":
+                return .response(statusCode: 200, mimeType: "application/pdf", chunks: [Data("%PDF-1.7".utf8)])
+            case "https://status404.example.com/":
+                return .response(statusCode: 404, mimeType: "text/html", chunks: [Data("<title>Not Found</title>".utf8)])
+            case "https://oversized-img.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<html><head><title>Big</title><meta property="og:image" content="https://oversized-img.example.com/huge.png"></head></html>"#.utf8)]
+                )
+            case "https://oversized-img.example.com/huge.png":
+                let oversized = Data(repeating: 0xAA, count: BuferConstants.maxLinkPreviewImageBytes + 128)
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [oversized])
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { host in
+                host == "internal.example.com" ? ["127.0.0.1"] : ["93.184.216.34"]
+            }
+        )
+
+        let fullResult = await fetcher.fetchMetadata(for: "https://sub.example.com/deep/page")
+        let full = try XCTUnwrap(fullResult)
+        XCTAssertEqual(full.pageTitle, "Deep Page")
+        XCTAssertNotNil(full.previewImageData)
+        XCTAssertNotNil(full.faviconData)
+
+        let downgrade = await fetcher.fetchMetadata(for: "https://downgrade.example.com/start")
+        XCTAssertNil(downgrade)
+
+        let privateRedirect = await fetcher.fetchMetadata(for: "https://private-redirect.example.com/start")
+        XCTAssertNil(privateRedirect)
+
+        let tooManyRedirects = await fetcher.fetchMetadata(for: "https://loop.example.com/0")
+        XCTAssertNil(tooManyRedirects)
+
+        let nonHTML = await fetcher.fetchMetadata(for: "https://nonhtml.example.com/")
+        XCTAssertNil(nonHTML)
+
+        let notFound = await fetcher.fetchMetadata(for: "https://status404.example.com/")
+        XCTAssertNil(notFound)
+
+        let oversizedImgResult = await fetcher.fetchMetadata(for: "https://oversized-img.example.com/")
+        let oversizedImg = try XCTUnwrap(oversizedImgResult)
+        XCTAssertEqual(oversizedImg.pageTitle, "Big")
+        XCTAssertNil(oversizedImg.previewImageData)
+    }
+
+    private func makeTinyFakeHeaderPNG(width: UInt32, height: UInt32) -> Data {
+        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        var ihdr = Data()
+        var w = width.bigEndian
+        var h = height.bigEndian
+        ihdr.append(Data(bytes: &w, count: 4))
+        ihdr.append(Data(bytes: &h, count: 4))
+        ihdr.append(contentsOf: [8, 2, 0, 0, 0])
+        var len = UInt32(ihdr.count).bigEndian
+        data.append(Data(bytes: &len, count: 4))
+        data.append(Data("IHDR".utf8))
+        data.append(ihdr)
+        data.append(Data(repeating: 0, count: 4))
+        return data
+    }
+
     // MARK: - Vision offline OCR & QR
 
     func testVisionDetectsQRCodeOffline() throws {
@@ -332,4 +498,69 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         let rep = try XCTUnwrap(NSBitmapImageRep(data: tiff))
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
+}
+
+private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
+    enum Action {
+        case response(statusCode: Int, mimeType: String, chunks: [Data])
+        case redirect(to: String)
+        case error(Error)
+    }
+
+    private static let lock = NSLock()
+    private static nonisolated(unsafe) var handler: ((URLRequest) -> Action)?
+
+    static func setHandler(_ newHandler: ((URLRequest) -> Action)?) {
+        lock.withLock { handler = newHandler }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let current = Self.lock.withLock { Self.handler }
+        guard let current, let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        switch current(request) {
+        case let .error(error):
+            client?.urlProtocol(self, didFailWithError: error)
+        case let .redirect(destination):
+            guard let nextURL = URL(string: destination),
+                  let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 302,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Location": destination]
+                  ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: nextURL), redirectResponse: response)
+            client?.urlProtocolDidFinishLoading(self)
+        case let .response(statusCode, mimeType, chunks):
+            let total = chunks.reduce(0) { $0 + $1.count }
+            let headers = [
+                "Content-Type": mimeType,
+                "Content-Length": "\(total)"
+            ]
+            guard let response = HTTPURLResponse(
+                url: url,
+                statusCode: statusCode,
+                httpVersion: "HTTP/1.1",
+                headerFields: headers
+            ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            for chunk in chunks {
+                client?.urlProtocol(self, didLoad: chunk)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
 }

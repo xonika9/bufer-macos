@@ -438,6 +438,82 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(poster.postCount, 0)
         XCTAssertEqual(recorder.closedCount, 0)
     }
+
+    func testKeepPanelOpenHappyPathReopenBranchesAndOverlapGuard() async {
+        let system = DispatcherSystem(activationPollAttempts: 2, modifierWaitAttempts: 2)
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.pasteAndKeepOpen(item: item, target: system.target)
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(system.poster.postCount, 1)
+        XCTAssertEqual(system.recorder.reopenedCount, 1)
+        XCTAssertTrue(system.sleeps.durations.contains(.milliseconds(120)))
+
+        system.activator.terminated = true
+        let terminatedOutcome = await system.dispatcher.pasteAndKeepOpen(item: item, target: system.target)
+        XCTAssertEqual(terminatedOutcome, .cancelled)
+        XCTAssertEqual(system.recorder.reopenedCount, 2)
+
+        system.activator.terminated = false
+        system.activator.defaultFrontmost = false
+        let activationTimeout = await system.dispatcher.pasteAndKeepOpen(item: item, target: system.target)
+        XCTAssertEqual(activationTimeout, .cancelled)
+        XCTAssertEqual(system.recorder.reopenedCount, 3)
+
+        system.activator.defaultFrontmost = true
+        system.modifiers.alwaysHeld = true
+        let modifierTimeout = await system.dispatcher.pasteAndKeepOpen(item: item, target: system.target)
+        XCTAssertEqual(modifierTimeout, .cancelled)
+        XCTAssertEqual(system.recorder.reopenedCount, 4)
+
+        system.modifiers.alwaysHeld = false
+        system.trust.trusted = false
+        let closedBeforeUntrusted = system.recorder.closedCount
+        let reopenedBeforeUntrusted = system.recorder.reopenedCount
+        let untrusted = await system.dispatcher.pasteAndKeepOpen(item: item, target: system.target)
+        XCTAssertEqual(untrusted, .copiedOnly)
+        XCTAssertEqual(system.recorder.closedCount, closedBeforeUntrusted)
+        XCTAssertEqual(system.recorder.reopenedCount, reopenedBeforeUntrusted)
+
+        // Overlapping pasteAndKeepOpen: first dispatch gets superseded and must not call reopenPanel
+        system.trust.trusted = true
+        system.activator.frontmostResponses = [false, true, true]
+        let reopenedBeforeOverlap = system.recorder.reopenedCount
+        let firstTask = Task { @MainActor in
+            await system.dispatcher.pasteAndKeepOpen(item: item, target: system.target)
+        }
+        await Task.yield()
+        let secondOutcome = await system.dispatcher.pasteAndKeepOpen(item: item, target: system.target)
+        let firstOutcome = await firstTask.value
+        XCTAssertEqual(firstOutcome, .cancelled)
+        XCTAssertEqual(secondOutcome, .pasted)
+        XCTAssertEqual(system.recorder.reopenedCount, reopenedBeforeOverlap + 1)
+    }
+
+    func testPastePNGFailureAndPlainTextPayloadLoader() async throws {
+        let system = DispatcherSystem()
+        system.loader.payload = PasteboardPayload(plainText: "not an image")
+        let outcome = await system.dispatcher.pastePNG(item: makeTextItem(), target: system.target)
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(system.poster.postCount, 0)
+
+        let png = makeTestPNG(width: 8, height: 8)
+        system.loader.payload = PasteboardPayload(plainText: "ignored", imagePNGData: png)
+        let ok = await system.dispatcher.pastePNG(item: makeTextItem(), target: system.target)
+        XCTAssertEqual(ok, .pasted)
+        XCTAssertEqual(system.writer.writtenPayloads.last, PasteboardPayload(imagePNGData: png))
+
+        let directory = try makeTestDirectory(prefix: "BuferPlainLoader")
+        defer { removeTestDirectory(directory) }
+        let store = HistoryStore(directoryURL: directory)
+        let rtf = Data("{\\rtf1 hello}".utf8)
+        let recorded = try XCTUnwrap(
+            store.record(snapshot: PasteboardSnapshot(plainText: "hello", rtfData: rtf))
+        )
+        let loader = HistoryStorePastePayloadLoader(store: store)
+        let plain = loader.loadPlainTextPayload(for: recorded)
+        XCTAssertEqual(plain, PasteboardPayload(plainText: "hello"))
+    }
 }
 
 @MainActor
@@ -481,6 +557,10 @@ private final class DispatcherSystem {
                 recorder.closedCount += 1
                 recorder.events.append("close")
             },
+            reopenPanel: {
+                recorder.reopenedCount += 1
+                recorder.events.append("reopen")
+            },
             suppressChangeCount: { count in
                 recorder.suppressedCounts.append(count)
             },
@@ -498,6 +578,7 @@ private final class DispatcherSystem {
 private final class DispatchRecorder {
     var events: [String] = []
     var closedCount = 0
+    var reopenedCount = 0
     var suppressedCounts: [Int] = []
 }
 

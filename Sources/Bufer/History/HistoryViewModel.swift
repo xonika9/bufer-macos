@@ -91,6 +91,16 @@ struct HistoryActionItem: Identifiable, Equatable {
     }
 }
 
+enum HistoryOverlay: Equatable {
+    case actionsMenu
+    case filterMenu
+    case quickLook
+    case rename
+    case editContent
+    case deleteRecent
+    case clearConfirmation
+}
+
 @Observable
 @MainActor
 final class HistoryViewModel {
@@ -146,7 +156,30 @@ final class HistoryViewModel {
             }
         }
     }
-    var isActionsMenuOpen: Bool = false
+    var activeOverlay: HistoryOverlay? = nil {
+        didSet {
+            if oldValue == .actionsMenu && activeOverlay != .actionsMenu {
+                actionSearchQuery = ""
+            }
+            if oldValue == .rename && activeOverlay != .rename {
+                renamingItemID = nil
+            }
+            if oldValue == .editContent && activeOverlay != .editContent {
+                editingItemID = nil
+            }
+        }
+    }
+
+    var isActionsMenuOpen: Bool {
+        get { activeOverlay == .actionsMenu }
+        set {
+            if newValue {
+                activeOverlay = .actionsMenu
+            } else if activeOverlay == .actionsMenu {
+                activeOverlay = nil
+            }
+        }
+    }
     var actionSearchQuery: String = "" {
         didSet {
             let sanitized = Self.sanitizeSingleLineQuery(actionSearchQuery)
@@ -162,13 +195,58 @@ final class HistoryViewModel {
     }
     var selectedActionIndex: Int = 0
     private(set) var actionKeyboardScrollToken: Int = 0
-    var isFilterMenuOpen: Bool = false
+    var isFilterMenuOpen: Bool {
+        get { activeOverlay == .filterMenu }
+        set {
+            if newValue {
+                activeOverlay = .filterMenu
+            } else if activeOverlay == .filterMenu {
+                activeOverlay = nil
+            }
+        }
+    }
     var selectedFilterIndex: Int = 0
-    var isClearConfirmationPresented: Bool = false
-    var isDeleteRecentPresented: Bool = false
+    var isClearConfirmationPresented: Bool {
+        get { activeOverlay == .clearConfirmation }
+        set {
+            if newValue {
+                activeOverlay = .clearConfirmation
+            } else if activeOverlay == .clearConfirmation {
+                activeOverlay = nil
+            }
+        }
+    }
+    var isDeleteRecentPresented: Bool {
+        get { activeOverlay == .deleteRecent }
+        set {
+            if newValue {
+                activeOverlay = .deleteRecent
+            } else if activeOverlay == .deleteRecent {
+                activeOverlay = nil
+            }
+        }
+    }
     var selectedDeleteRecentIndex: Int = 0
-    var isQuickLookPresented: Bool = false
-    var isRenameOverlayPresented: Bool = false
+    var isQuickLookPresented: Bool {
+        get { activeOverlay == .quickLook }
+        set {
+            if newValue {
+                activeOverlay = .quickLook
+            } else if activeOverlay == .quickLook {
+                activeOverlay = nil
+            }
+        }
+    }
+    var isRenameOverlayPresented: Bool {
+        get { activeOverlay == .rename }
+        set {
+            if newValue {
+                activeOverlay = .rename
+            } else if activeOverlay == .rename {
+                activeOverlay = nil
+            }
+        }
+    }
     var renameDraft: String = "" {
         didSet {
             let sanitized = Self.sanitizeSingleLineQuery(renameDraft)
@@ -177,7 +255,16 @@ final class HistoryViewModel {
             }
         }
     }
-    var isEditOverlayPresented: Bool = false
+    var isEditOverlayPresented: Bool {
+        get { activeOverlay == .editContent }
+        set {
+            if newValue {
+                activeOverlay = .editContent
+            } else if activeOverlay == .editContent {
+                activeOverlay = nil
+            }
+        }
+    }
     var editDraft: String = ""
     private(set) var isSavePanelPresented: Bool = false
     var isSharePickerPresented: Bool = false
@@ -209,7 +296,11 @@ final class HistoryViewModel {
     @ObservationIgnored private var flatItemIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var sectionStartOffsets: [HistorySection.ID: Int] = [:]
     @ObservationIgnored private var attemptedLinkMetadataIDs: Set<UUID> = []
-    @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var activeImageExtractionTask: Task<Void, Never>?
+    @ObservationIgnored private var imageExtractionGeneration: UInt64 = 0
+    @ObservationIgnored private var renamingItemID: UUID?
+    @ObservationIgnored private var editingItemID: UUID?
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
     @ObservationIgnored private var suppressesFilterReload = false
 
@@ -630,8 +721,8 @@ final class HistoryViewModel {
         let validIDs = Set(allItems.map(\.id))
         mediaCache.prune(keeping: allItems, activeTargetBundleID: targetApplication?.bundleIdentifier)
         attemptedLinkMetadataIDs.formIntersection(validIDs)
-        for (id, task) in inFlightLinkMetadataTasks where !validIDs.contains(id) {
-            task.cancel()
+        for (id, entry) in inFlightLinkMetadataTasks where !validIDs.contains(id) {
+            entry.task.cancel()
             inFlightLinkMetadataTasks.removeValue(forKey: id)
         }
 
@@ -698,6 +789,7 @@ final class HistoryViewModel {
     }
 
     func prepareForPresentation(target: TargetApplication?) {
+        cancelPendingImageExtraction()
         setTargetApplication(target)
         refreshAccessibility()
         dismissOverlays()
@@ -715,19 +807,19 @@ final class HistoryViewModel {
         requestSearchFocus()
     }
 
+    func cancelPendingImageExtraction() {
+        imageExtractionGeneration &+= 1
+        activeImageExtractionTask?.cancel()
+        activeImageExtractionTask = nil
+    }
+
     func requestSearchFocus() {
         searchFocusRequestID &+= 1
     }
 
     func dismissOverlays() {
-        isActionsMenuOpen = false
+        activeOverlay = nil
         actionSearchQuery = ""
-        isFilterMenuOpen = false
-        isClearConfirmationPresented = false
-        isDeleteRecentPresented = false
-        isQuickLookPresented = false
-        isRenameOverlayPresented = false
-        isEditOverlayPresented = false
         selectedActionIndex = 0
     }
 
@@ -739,18 +831,17 @@ final class HistoryViewModel {
     // MARK: - Filter menu (⌘P)
 
     func toggleFilterMenu() {
-        if isFilterMenuOpen {
-            isFilterMenuOpen = false
+        if activeOverlay == .filterMenu {
+            activeOverlay = nil
             return
         }
-        isActionsMenuOpen = false
         selectedFilterIndex = ClipboardFilterType.allCases.firstIndex(of: selectedFilter) ?? 0
-        isFilterMenuOpen = true
+        activeOverlay = .filterMenu
     }
 
     func moveFilterSelection(delta: Int) {
         let count = ClipboardFilterType.allCases.count
-        guard isFilterMenuOpen, count > 0 else {
+        guard activeOverlay == .filterMenu, count > 0 else {
             return
         }
         selectedFilterIndex = min(max(selectedFilterIndex + delta, 0), count - 1)
@@ -759,16 +850,16 @@ final class HistoryViewModel {
     func confirmFilterSelection() {
         let filters = ClipboardFilterType.allCases
         guard filters.indices.contains(selectedFilterIndex) else {
-            isFilterMenuOpen = false
+            activeOverlay = nil
             return
         }
         selectedFilter = filters[selectedFilterIndex]
-        isFilterMenuOpen = false
+        activeOverlay = nil
     }
 
     func selectFilter(_ filter: ClipboardFilterType) {
         selectedFilter = filter
-        isFilterMenuOpen = false
+        activeOverlay = nil
     }
 
     // MARK: - Link metadata fetching & caches
@@ -778,10 +869,19 @@ final class HistoryViewModel {
             attemptedLinkMetadataIDs.removeAll()
             prefetchLinkMetadata(for: flatItems)
         } else {
-            for task in inFlightLinkMetadataTasks.values {
-                task.cancel()
+            for entry in inFlightLinkMetadataTasks.values {
+                entry.task.cancel()
             }
             inFlightLinkMetadataTasks.removeAll()
+        }
+    }
+
+    func flushPendingLinkMetadataFetches() async {
+        while !inFlightLinkMetadataTasks.isEmpty {
+            let tasks = inFlightLinkMetadataTasks.values.map(\.task)
+            for task in tasks {
+                await task.value
+            }
         }
     }
 
@@ -808,15 +908,30 @@ final class HistoryViewModel {
 
         attemptedLinkMetadataIDs.insert(item.id)
         let itemID = item.id
+        let taskToken = UUID()
         let store = self.store
         let task = Task.detached(priority: .utility) { [weak self] in
             let fetched = await fetcher.fetchMetadata(for: urlString)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                await MainActor.run {
+                    guard let self, self.inFlightLinkMetadataTasks[itemID]?.token == taskToken else { return }
+                    self.inFlightLinkMetadataTasks.removeValue(forKey: itemID)
+                }
+                return
+            }
+            var updatedItem: ClipboardItem?
             if let fetched, !fetched.isEmpty {
                 let fetchedAt = await MainActor.run { self?.now() ?? Date() }
-                guard !Task.isCancelled else { return }
-                _ = try? store.updateLinkMetadata(
+                guard !Task.isCancelled else {
+                    await MainActor.run {
+                        guard let self, self.inFlightLinkMetadataTasks[itemID]?.token == taskToken else { return }
+                        self.inFlightLinkMetadataTasks.removeValue(forKey: itemID)
+                    }
+                    return
+                }
+                updatedItem = try? store.updateLinkMetadata(
                     id: itemID,
+                    expectedURLString: urlString,
                     pageTitle: fetched.pageTitle,
                     previewImageData: fetched.previewImageData,
                     faviconData: fetched.faviconData,
@@ -825,14 +940,16 @@ final class HistoryViewModel {
             }
             await MainActor.run {
                 guard let self else { return }
-                self.inFlightLinkMetadataTasks.removeValue(forKey: itemID)
+                if self.inFlightLinkMetadataTasks[itemID]?.token == taskToken {
+                    self.inFlightLinkMetadataTasks.removeValue(forKey: itemID)
+                }
                 self.mediaCache.invalidateLinkMetadata(for: itemID)
-                if fetched != nil {
+                if updatedItem != nil {
                     self.reloadItems()
                 }
             }
         }
-        inFlightLinkMetadataTasks[itemID] = task
+        inFlightLinkMetadataTasks[itemID] = (token: taskToken, task: task)
     }
 
     private func prefetchLinkMetadata(for items: [ClipboardItem]) {
@@ -1109,12 +1226,7 @@ final class HistoryViewModel {
         return await pasteDispatcher.copy(item: item, target: targetApplication)
     }
 
-    enum ColorCopyFormat {
-        case hex
-        case rgb
-        case hsl
-        case oklch
-    }
+    typealias ColorCopyFormat = ColorFormat
 
     @discardableResult
     func performCopyColorFormat(
@@ -1125,17 +1237,7 @@ final class HistoryViewModel {
             return nil
         }
         isActionsMenuOpen = false
-        let formatted: String
-        switch format {
-        case .hex:
-            formatted = color.hexString
-        case .rgb:
-            formatted = color.rgbString
-        case .hsl:
-            formatted = color.hslString
-        case .oklch:
-            formatted = color.oklchString
-        }
+        let formatted = color.formatted(format)
         let outcome = await pasteDispatcher.copyText(
             formatted,
             target: targetApplication,
@@ -1149,7 +1251,6 @@ final class HistoryViewModel {
 
     func performEnableAutoPaste() {
         isActionsMenuOpen = false
-        actionSearchQuery = ""
         if !accessibilityChecker.isTrusted {
             accessibilityChecker.requestTrustPrompt()
         }
@@ -1172,6 +1273,20 @@ final class HistoryViewModel {
         )
     }
 
+    func startCopyTextFromImageTask() {
+        cancelPendingImageExtraction()
+        activeImageExtractionTask = Task { @MainActor [weak self] in
+            _ = await self?.performCopyTextFromImage()
+        }
+    }
+
+    func startCopyTextFromQRCodeTask() {
+        cancelPendingImageExtraction()
+        activeImageExtractionTask = Task { @MainActor [weak self] in
+            _ = await self?.performCopyTextFromQRCode()
+        }
+    }
+
     private func performImageExtraction(
         emptyMessage: String,
         extract: (Data) async -> String?
@@ -1182,13 +1297,23 @@ final class HistoryViewModel {
             return nil
         }
         isActionsMenuOpen = false
-        guard let extracted = await extract(imageData),
-              !extracted.isEmpty else {
+        imageExtractionGeneration &+= 1
+        let generation = imageExtractionGeneration
+        let expectedClearGeneration = store.currentClearGeneration()
+        let capturedTarget = targetApplication
+        let extracted = await extract(imageData)
+        guard !Task.isCancelled, imageExtractionGeneration == generation else {
+            return nil
+        }
+        guard let extracted, !extracted.isEmpty else {
             showStatusBanner(emptyMessage)
             return nil
         }
-        recordDerivedText(extracted)
-        _ = await pasteDispatcher.copyText(extracted, target: targetApplication)
+        guard store.currentClearGeneration() == expectedClearGeneration else {
+            return nil
+        }
+        recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
+        _ = await pasteDispatcher.copyText(extracted, target: capturedTarget)
         return extracted
     }
 
@@ -1202,7 +1327,7 @@ final class HistoryViewModel {
         return "Bufer-Image"
     }
 
-    private func recordDerivedText(_ text: String) {
+    private func recordDerivedText(_ text: String, expectedClearGeneration: UInt64) {
         let currentConfig = configProvider()
         guard !currentConfig.isTrackingPaused else {
             return
@@ -1215,7 +1340,12 @@ final class HistoryViewModel {
             ),
             pasteboardTypes: ["public.utf8-plain-text"]
         )
-        if let recorded = try? store.record(snapshot: snapshot, config: currentConfig, now: now()) {
+        if let recorded = try? store.record(
+            snapshot: snapshot,
+            config: currentConfig,
+            now: now(),
+            expectedClearGeneration: expectedClearGeneration
+        ) {
             reloadItems()
             selectedItemID = recorded.id
         }
@@ -1238,16 +1368,14 @@ final class HistoryViewModel {
     }
 
     func toggleQuickLook() {
-        if isQuickLookPresented {
-            isQuickLookPresented = false
+        if activeOverlay == .quickLook {
+            activeOverlay = nil
             return
         }
         guard selectedItem != nil else {
             return
         }
-        isActionsMenuOpen = false
-        isFilterMenuOpen = false
-        isQuickLookPresented = true
+        activeOverlay = .quickLook
     }
 
     // MARK: - Rename & Edit Content
@@ -1256,24 +1384,23 @@ final class HistoryViewModel {
         guard let item = selectedItem else {
             return
         }
-        isActionsMenuOpen = false
-        isFilterMenuOpen = false
-        isQuickLookPresented = false
         renameDraft = item.customTitle ?? ""
-        isRenameOverlayPresented = true
+        activeOverlay = .rename
+        renamingItemID = item.id
     }
 
     @discardableResult
     func confirmRename() -> Bool {
-        guard let item = selectedItem else {
-            isRenameOverlayPresented = false
+        guard let itemID = renamingItemID ?? selectedItem?.id else {
+            activeOverlay = nil
             return false
         }
         let draft = renameDraft
-        isRenameOverlayPresented = false
+        activeOverlay = nil
         do {
-            _ = try store.rename(id: item.id, customTitle: draft)
+            _ = try store.rename(id: itemID, customTitle: draft)
         } catch {
+            showStorageErrorBanner()
             return false
         }
         reloadItems()
@@ -1282,7 +1409,7 @@ final class HistoryViewModel {
     }
 
     func cancelRename() {
-        isRenameOverlayPresented = false
+        activeOverlay = nil
         requestSearchFocus()
     }
 
@@ -1290,32 +1417,38 @@ final class HistoryViewModel {
         guard let item = selectedItem, supportsContentEditing(item) else {
             return
         }
-        isActionsMenuOpen = false
-        isFilterMenuOpen = false
-        isQuickLookPresented = false
         editDraft = item.plainText ?? item.urlString ?? item.color?.rawValue ?? item.title
-        isEditOverlayPresented = true
+        activeOverlay = .editContent
+        editingItemID = item.id
     }
 
     @discardableResult
     func confirmEditContent() -> Bool {
-        guard let item = selectedItem, supportsContentEditing(item) else {
-            isEditOverlayPresented = false
+        let targetItem: ClipboardItem?
+        if let editingItemID {
+            targetItem = store.items.first(where: { $0.id == editingItemID })
+        } else {
+            targetItem = selectedItem
+        }
+        guard let item = targetItem, supportsContentEditing(item) else {
+            activeOverlay = nil
             return false
         }
         let draft = editDraft
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        isEditOverlayPresented = false
+        activeOverlay = nil
         do {
             let updated = try store.updateContent(id: item.id, newText: draft)
             if updated == nil {
                 return false
             }
         } catch {
+            showStorageErrorBanner()
             return false
         }
+        inFlightLinkMetadataTasks.removeValue(forKey: item.id)?.task.cancel()
         attemptedLinkMetadataIDs.remove(item.id)
         mediaCache.invalidateLinkMetadata(for: item.id)
         reloadItems()
@@ -1324,7 +1457,7 @@ final class HistoryViewModel {
     }
 
     func cancelEditContent() {
-        isEditOverlayPresented = false
+        activeOverlay = nil
         requestSearchFocus()
     }
 
@@ -1337,6 +1470,7 @@ final class HistoryViewModel {
         do {
             _ = try store.togglePin(id: item.id, config: configProvider(), now: now())
         } catch {
+            showStorageErrorBanner()
             return false
         }
         reloadItems()
@@ -1404,8 +1538,10 @@ final class HistoryViewModel {
         do {
             _ = try store.delete(id: item.id)
         } catch {
+            showStorageErrorBanner()
             return
         }
+        inFlightLinkMetadataTasks.removeValue(forKey: item.id)?.task.cancel()
         selectedItemID = nil
         reloadItems()
         if !flatItems.isEmpty {
@@ -1419,18 +1555,13 @@ final class HistoryViewModel {
         guard totalItemCount > 0 else {
             return
         }
-        isActionsMenuOpen = false
-        actionSearchQuery = ""
-        isFilterMenuOpen = false
-        isQuickLookPresented = false
-        isClearConfirmationPresented = false
         selectedDeleteRecentIndex = 0
-        isDeleteRecentPresented = true
+        activeOverlay = .deleteRecent
     }
 
     func moveDeleteRecentSelection(delta: Int) {
         let count = RecentDeleteWindow.allCases.count
-        guard isDeleteRecentPresented, count > 0 else {
+        guard activeOverlay == .deleteRecent, count > 0 else {
             return
         }
         selectedDeleteRecentIndex = min(max(selectedDeleteRecentIndex + delta, 0), count - 1)
@@ -1443,12 +1574,14 @@ final class HistoryViewModel {
 
     @discardableResult
     func confirmDeleteRecent(_ window: RecentDeleteWindow) -> Int {
-        isDeleteRecentPresented = false
+        activeOverlay = nil
+        cancelPendingImageExtraction()
         let cutoff = now().addingTimeInterval(-window.duration)
         let removed: Int
         do {
             removed = try store.deleteRecentUnpinned(since: cutoff)
         } catch {
+            showStorageErrorBanner()
             return 0
         }
         if removed > 0 {
@@ -1464,14 +1597,14 @@ final class HistoryViewModel {
     func confirmSelectedDeleteRecent() -> Int {
         let windows = RecentDeleteWindow.allCases
         guard windows.indices.contains(selectedDeleteRecentIndex) else {
-            isDeleteRecentPresented = false
+            activeOverlay = nil
             return 0
         }
         return confirmDeleteRecent(windows[selectedDeleteRecentIndex])
     }
 
     func cancelDeleteRecent() {
-        isDeleteRecentPresented = false
+        activeOverlay = nil
         requestSearchFocus()
     }
 
@@ -1479,21 +1612,18 @@ final class HistoryViewModel {
         guard totalItemCount > 0 else {
             return
         }
-        isActionsMenuOpen = false
-        actionSearchQuery = ""
-        isFilterMenuOpen = false
-        isQuickLookPresented = false
-        isDeleteRecentPresented = false
-        isClearConfirmationPresented = true
+        activeOverlay = .clearConfirmation
     }
 
     @discardableResult
     func confirmClearHistory() -> Int {
-        isClearConfirmationPresented = false
+        activeOverlay = nil
+        cancelPendingImageExtraction()
         let removed: Int
         do {
             removed = try store.clearUnpinned()
         } catch {
+            showStorageErrorBanner()
             return 0
         }
         clearCaches()
@@ -1503,7 +1633,13 @@ final class HistoryViewModel {
     }
 
     func cancelClearHistory() {
-        isClearConfirmationPresented = false
+        activeOverlay = nil
+    }
+
+    private func showStorageErrorBanner() {
+        showStatusBanner(
+            appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+        )
     }
 
     @discardableResult

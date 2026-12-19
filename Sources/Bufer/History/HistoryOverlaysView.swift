@@ -335,10 +335,14 @@ struct QuickLookOverlayView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(AppTheme.lineStrong, lineWidth: 1)
                     )
-                HStack(spacing: 14) {
-                    Text(payload?.hexString ?? item.title)
-                    Text(payload?.rgbString ?? "")
-                    Text(payload?.hslString ?? "")
+                VStack(spacing: 6) {
+                    if let payload {
+                        ForEach(ColorFormat.allCases, id: \.self) { format in
+                            Text(payload.formatted(format))
+                        }
+                    } else {
+                        Text(item.title)
+                    }
                 }
                 .font(.system(size: 12.5, design: .monospaced))
                 .foregroundStyle(AppTheme.text)

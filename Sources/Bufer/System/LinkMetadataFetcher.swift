@@ -27,6 +27,14 @@ protocol LinkMetadataFetching: Sendable {
 final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     private static let maxPreviewDimension = 960
     private static let maxFaviconDimension = 64
+    private static let maxSourceImageDimension = 16_384
+    private static let maxSourceImagePixels = 64_000_000
+    private static let dnsLookupTimeoutSeconds: TimeInterval = 8
+    private static let dnsResolutionQueue = DispatchQueue(
+        label: "dev.gotacat.Bufer.link-metadata.dns",
+        qos: .utility,
+        attributes: .concurrent
+    )
     fileprivate static let maxRedirects = 5
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -53,7 +61,11 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         let delegate = SafeRedirectDelegate(resolveHostAddresses: resolveHostAddresses)
         self.redirectDelegate = delegate
         let resolvedConfig = configuration ?? Self.makeEphemeralConfiguration()
-        self.session = URLSession(configuration: resolvedConfig, delegate: delegate, delegateQueue: nil)
+        let delegateQueue = OperationQueue()
+        delegateQueue.name = "dev.gotacat.Bufer.link-metadata.delegate"
+        delegateQueue.qualityOfService = .utility
+        delegateQueue.maxConcurrentOperationCount = 4
+        self.session = URLSession(configuration: resolvedConfig, delegate: delegate, delegateQueue: delegateQueue)
     }
 
     deinit {
@@ -76,12 +88,14 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     // MARK: - Public fetch
 
     func fetchMetadata(for urlString: String) async -> LinkMetadataResult? {
-        guard let url = URL(string: urlString),
-              Self.isSafePublicURL(url, resolveHostAddresses: resolveHostAddresses) else {
+        guard !Task.isCancelled,
+              let url = URL(string: urlString),
+              await Self.isSafePublicURLAsync(url, resolveHostAddresses: resolveHostAddresses) else {
             return nil
         }
 
         let primary = await fetchParsedHTML(from: url)
+        guard !Task.isCancelled else { return nil }
         let effectiveBaseURL = primary?.finalURL ?? url
         var resolvedTitle = primary?.parsed.title
         var resolvedPreviewImageURL = primary?.parsed.previewImageURL
@@ -89,7 +103,8 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
 
         if resolvedPreviewImageURL == nil {
             for fallbackURL in Self.fallbackPageURLs(for: effectiveBaseURL) {
-                guard Self.isSafePublicURL(fallbackURL, resolveHostAddresses: resolveHostAddresses) else {
+                guard !Task.isCancelled else { break }
+                guard await Self.isSafePublicURLAsync(fallbackURL, resolveHostAddresses: resolveHostAddresses) else {
                     continue
                 }
                 guard let fallback = await fetchParsedHTML(from: fallbackURL) else {
@@ -110,12 +125,14 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             }
         }
 
+        guard !Task.isCancelled else { return nil }
         let targetPreviewImageURL = resolvedPreviewImageURL
         let targetFaviconURLs = resolvedFaviconURLs
 
         async let previewImageTask: Data? = {
-            guard let imageURL = targetPreviewImageURL,
-                  Self.isSafePublicURL(imageURL, resolveHostAddresses: self.resolveHostAddresses) else {
+            guard !Task.isCancelled,
+                  let imageURL = targetPreviewImageURL,
+                  await Self.isSafePublicURLAsync(imageURL, resolveHostAddresses: self.resolveHostAddresses) else {
                 return nil
             }
             guard let downloaded = await self.fetchBoundedData(
@@ -134,7 +151,8 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
 
         async let faviconTask: Data? = {
             for candidate in targetFaviconURLs.prefix(5) {
-                guard Self.isSafePublicURL(candidate, resolveHostAddresses: self.resolveHostAddresses) else {
+                guard !Task.isCancelled else { break }
+                guard await Self.isSafePublicURLAsync(candidate, resolveHostAddresses: self.resolveHostAddresses) else {
                     continue
                 }
                 guard let downloaded = await self.fetchBoundedData(
@@ -277,7 +295,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         guard isSyntacticallySafePublicURL(url) else {
             return false
         }
-        guard let host = url.host?.lowercased() else {
+        guard let host = normalizedHost(from: url) else {
             return false
         }
         let resolved = resolveHostAddresses(host)
@@ -285,6 +303,94 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             return false
         }
         return resolved.allSatisfy { isPublicIPAddress($0) }
+    }
+
+    /// Resolves DNS on a dedicated queue off Swift's cooperative pool with a bounded timeout.
+    fileprivate static func isSafePublicURLAsync(
+        _ url: URL,
+        resolveHostAddresses: @escaping @Sendable (String) -> [String]
+    ) async -> Bool {
+        guard isSyntacticallySafePublicURL(url),
+              let host = normalizedHost(from: url) else {
+            return false
+        }
+        if isIPAddressLiteral(host) {
+            return isPublicIPAddress(host)
+        }
+        let resolved = await resolveHostAddressesBounded(host, using: resolveHostAddresses)
+        guard !resolved.isEmpty else {
+            return false
+        }
+        return resolved.allSatisfy { isPublicIPAddress($0) }
+    }
+
+    fileprivate static func resolveSafePublicURLWithCallback(
+        _ url: URL,
+        resolveHostAddresses: @escaping @Sendable (String) -> [String],
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        guard isSyntacticallySafePublicURL(url),
+              let host = normalizedHost(from: url) else {
+            completion(false)
+            return
+        }
+        if isIPAddressLiteral(host) {
+            completion(isPublicIPAddress(host))
+            return
+        }
+        resolveHostAddressesWithTimeout(host, using: resolveHostAddresses) { resolved in
+            completion(!resolved.isEmpty && resolved.allSatisfy { isPublicIPAddress($0) })
+        }
+    }
+
+    private static func resolveHostAddressesBounded(
+        _ host: String,
+        using resolver: @escaping @Sendable (String) -> [String]
+    ) async -> [String] {
+        await withCheckedContinuation { continuation in
+            resolveHostAddressesWithTimeout(host, using: resolver) { addresses in
+                continuation.resume(returning: addresses)
+            }
+        }
+    }
+
+    private static func resolveHostAddressesWithTimeout(
+        _ host: String,
+        using resolver: @escaping @Sendable (String) -> [String],
+        completion: @escaping @Sendable ([String]) -> Void
+    ) {
+        final class OnceBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var completed = false
+            func finish(_ block: () -> Void) {
+                let shouldRun = lock.withLock { () -> Bool in
+                    guard !completed else { return false }
+                    completed = true
+                    return true
+                }
+                if shouldRun {
+                    block()
+                }
+            }
+        }
+        let gate = OnceBox()
+        dnsResolutionQueue.asyncAfter(deadline: .now() + dnsLookupTimeoutSeconds) {
+            gate.finish { completion([]) }
+        }
+        dnsResolutionQueue.async {
+            let addresses = resolver(host)
+            gate.finish { completion(addresses) }
+        }
+    }
+
+    private static func normalizedHost(from url: URL) -> String? {
+        guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else {
+            return nil
+        }
+        if rawHost.hasPrefix("[") && rawHost.hasSuffix("]") {
+            return String(rawHost.dropFirst().dropLast())
+        }
+        return rawHost
     }
 
     static func isSyntacticallySafePublicURL(_ url: URL) -> Bool {
@@ -307,10 +413,13 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             return false
         }
         if isIPAddressLiteral(host) {
-            return isPublicIPAddress(host)
-        }
-        guard host.contains(".") else {
-            return false
+            guard isPublicIPAddress(host) else {
+                return false
+            }
+        } else {
+            guard host.contains(".") else {
+                return false
+            }
         }
 
         if let queryItems = components.queryItems {
@@ -384,11 +493,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         let bytes: [UInt8] = withUnsafeBytes(of: value) { Array($0) }
         guard bytes.count == 16 else { return false }
 
-        // Unspecified :: and loopback ::1
-        if bytes.prefix(15).allSatisfy({ $0 == 0 }) && (bytes[15] == 0 || bytes[15] == 1) {
-            return false
-        }
-        // IPv4-mapped ::ffff:a.b.c.d
+        // IPv4-mapped ::ffff:a.b.c.d delegates to IPv4 public checks.
         if bytes.prefix(10).allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF {
             let v4 = (UInt32(bytes[12]) << 24)
                 | (UInt32(bytes[13]) << 16)
@@ -396,14 +501,27 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
                 | UInt32(bytes[15])
             return isPublicIPv4(v4)
         }
-        // Unique local fc00::/7
-        if (bytes[0] & 0xFE) == 0xFC { return false }
-        // Link-local fe80::/10
-        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return false }
-        // Multicast ff00::/8
-        if bytes[0] == 0xFF { return false }
+
+        // Allowlist: IANA Global Unicast 2000::/3 only; rejects ::, ::1, ::/96, ::ffff:0:0:0/96,
+        // 64:ff9b::/96 (NAT64), 64:ff9b:1::/48, 100::/64, fc00::/7, fe80::/10, fec0::/10, ff00::/8.
+        guard (bytes[0] & 0xE0) == 0x20 else {
+            return false
+        }
+
+        // Exclude special-purpose sub-ranges inside 2000::/3:
+        // 2001::/23 covers IETF protocol assignments (Teredo 2001::/32, benchmarking 2001:2::/48,
+        // ORCHID 2001:10::/28, ORCHIDv2 2001:20::/28, etc.).
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && (bytes[2] & 0xFE) == 0x00 {
+            return false
+        }
         // Documentation 2001:db8::/32
-        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8 { return false }
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8 {
+            return false
+        }
+        // 6to4 2002::/16 (can embed private IPv4 targets)
+        if bytes[0] == 0x20 && bytes[1] == 0x02 {
+            return false
+        }
         return true
     }
 
@@ -884,16 +1002,41 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         maxDimension: Int,
         maxBytes: Int
     ) -> Data? {
-        guard !data.isEmpty, data.count <= maxBytes else {
+        guard !data.isEmpty, data.count <= maxBytes, maxDimension > 0 else {
             return nil
         }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+           let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int {
+            guard rawWidth > 0,
+                  rawHeight > 0,
+                  rawWidth <= maxSourceImageDimension,
+                  rawHeight <= maxSourceImageDimension,
+                  Int64(rawWidth) * Int64(rawHeight) <= Int64(maxSourceImagePixels) else {
+                return nil
+            }
+        }
+
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
         let width = cgImage.width
         let height = cgImage.height
-        guard width > 0, height > 0 else {
+        guard width > 0,
+              height > 0,
+              width <= maxSourceImageDimension,
+              height <= maxSourceImageDimension,
+              Int64(width) * Int64(height) <= Int64(maxSourceImagePixels) else {
             return nil
         }
 
@@ -907,6 +1050,10 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         }
         return pngData.count <= maxBytes ? pngData : nil
     }
+}
+
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
 }
 
 private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -1001,13 +1148,19 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             completionHandler(nil)
             return
         }
-        guard LinkMetadataFetcher.isSafePublicURL(destination, resolveHostAddresses: resolveHostAddresses) else {
-            completionHandler(nil)
-            return
+        let completionBox = UncheckedSendableBox(value: completionHandler)
+        LinkMetadataFetcher.resolveSafePublicURLWithCallback(
+            destination,
+            resolveHostAddresses: resolveHostAddresses
+        ) { isSafe in
+            guard isSafe else {
+                completionBox.value(nil)
+                return
+            }
+            var sanitized = request
+            sanitized.httpShouldHandleCookies = false
+            completionBox.value(sanitized)
         }
-        var sanitized = request
-        sanitized.httpShouldHandleCookies = false
-        completionHandler(sanitized)
     }
 
     func urlSession(
@@ -1024,37 +1177,68 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         }
 
         let finalURL = httpResponse.url ?? lock.withLock { transfers[dataTask.taskIdentifier]?.originalURL }
-        guard let finalURL,
-              LinkMetadataFetcher.isSafePublicURL(finalURL, resolveHostAddresses: resolveHostAddresses) else {
+        guard let finalURL else {
             markRejected(taskIdentifier: dataTask.taskIdentifier)
             completionHandler(.cancel)
             return
         }
 
-        let shouldCancel: Bool = lock.withLock {
-            guard var transfer = transfers[dataTask.taskIdentifier] else {
-                return true
+        let taskID = dataTask.taskIdentifier
+        let mimeType = httpResponse.mimeType
+        let textEncodingName = httpResponse.textEncodingName
+        let expectedContentLength = httpResponse.expectedContentLength
+        let completionBox = UncheckedSendableBox(value: completionHandler)
+
+        LinkMetadataFetcher.resolveSafePublicURLWithCallback(
+            finalURL,
+            resolveHostAddresses: resolveHostAddresses
+        ) { [weak self] isSafe in
+            guard let self, isSafe else {
+                self?.markRejected(taskIdentifier: taskID)
+                completionBox.value(.cancel)
+                return
             }
-            if transfer.stopAtEndHead {
-                if !LinkMetadataFetcher.isHTMLMIMEType(httpResponse.mimeType) {
-                    transfer.rejected = true
-                    transfers[dataTask.taskIdentifier] = transfer
+
+            let shouldCancel: Bool = self.lock.withLock {
+                guard var transfer = self.transfers[taskID], !transfer.rejected else {
                     return true
                 }
-            } else if httpResponse.expectedContentLength > 0,
-                      httpResponse.expectedContentLength > Int64(transfer.maxBytes) {
-                transfer.rejected = true
-                transfers[dataTask.taskIdentifier] = transfer
-                return true
+                if transfer.stopAtEndHead {
+                    if !LinkMetadataFetcher.isHTMLMIMEType(mimeType) {
+                        transfer.rejected = true
+                        self.transfers[taskID] = transfer
+                        return true
+                    }
+                } else if expectedContentLength > 0,
+                          expectedContentLength > Int64(transfer.maxBytes) {
+                    transfer.rejected = true
+                    self.transfers[taskID] = transfer
+                    return true
+                }
+                transfer.finalURL = finalURL
+                transfer.mimeType = mimeType
+                transfer.textEncodingName = textEncodingName
+                self.transfers[taskID] = transfer
+                return false
             }
-            transfer.finalURL = finalURL
-            transfer.mimeType = httpResponse.mimeType
-            transfer.textEncodingName = httpResponse.textEncodingName
-            transfers[dataTask.taskIdentifier] = transfer
-            return false
-        }
 
-        completionHandler(shouldCancel ? .cancel : .allow)
+            completionBox.value(shouldCancel ? .cancel : .allow)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didFinishCollecting metrics: URLSessionTaskMetrics
+    ) {
+        for transaction in metrics.transactionMetrics {
+            if let remoteAddress = transaction.remoteAddress,
+               !remoteAddress.isEmpty,
+               !LinkMetadataFetcher.isPublicIPAddress(remoteAddress) {
+                markRejected(taskIdentifier: task.taskIdentifier)
+                return
+            }
+        }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {

@@ -573,6 +573,148 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertEqual(item.timesCopied, 2)
         XCTAssertEqual(store.readRTFData(for: item), rtfSecond)
     }
+
+    func testSystemPasteboardReaderCoversEmptyMismatchPrivacyTOCTOUPNGAndMultiItem() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let reader = SystemPasteboardReader(pasteboard: pasteboard)
+
+        pasteboard.clearContents()
+        let emptyCount = pasteboard.changeCount
+        XCTAssertEqual(
+            reader.readOutcome(expectedChangeCount: emptyCount + 1, sourceApp: nil, shouldIgnore: { _ in false }),
+            .changeCountMismatch
+        )
+        XCTAssertEqual(
+            reader.readOutcome(expectedChangeCount: emptyCount, sourceApp: nil, shouldIgnore: { _ in false }),
+            .noItems
+        )
+
+        pasteboard.clearContents()
+        let concealedItem = NSPasteboardItem()
+        concealedItem.setString("top-secret", forType: .string)
+        concealedItem.setData(Data([1]), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        pasteboard.writeObjects([concealedItem])
+        let concealedCount = pasteboard.changeCount
+        XCTAssertEqual(
+            reader.readOutcome(
+                expectedChangeCount: concealedCount,
+                sourceApp: nil,
+                shouldIgnore: { types in types.contains("org.nspasteboard.ConcealedType") }
+            ),
+            .ignored
+        )
+
+        pasteboard.clearContents()
+        pasteboard.setString("first", forType: .string)
+        let beforeRace = pasteboard.changeCount
+        let raceOutcome = reader.readOutcome(
+            expectedChangeCount: beforeRace,
+            sourceApp: nil,
+            shouldIgnore: { _ in
+                pasteboard.clearContents()
+                pasteboard.setString("second", forType: .string)
+                return false
+            }
+        )
+        XCTAssertEqual(raceOutcome, .changeCountMismatch)
+
+        let png = makeTestPNG(width: 8, height: 8)
+        let tiff = Data("fake-tiff".utf8)
+        pasteboard.clearContents()
+        let imgItem = NSPasteboardItem()
+        imgItem.setData(tiff, forType: .tiff)
+        imgItem.setData(png, forType: .png)
+        pasteboard.writeObjects([imgItem])
+        let imgOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false }
+        )
+        guard case let .snapshot(imgSnap) = imgOutcome else {
+            return XCTFail("Expected image snapshot, got \(imgOutcome)")
+        }
+        XCTAssertEqual(imgSnap.imageData, png)
+        XCTAssertTrue(imgSnap.imageIsPNG)
+
+        let rtfData = Data("{\\rtf1\\ansi Hello RTF}".utf8)
+        let fileURL = URL(fileURLWithPath: "/tmp/bufer-sample.txt")
+        pasteboard.clearContents()
+        let firstItem = NSPasteboardItem()
+        firstItem.setData(rtfData, forType: .rtf)
+        let secondItem = NSPasteboardItem()
+        secondItem.setString(fileURL.absoluteString, forType: .fileURL)
+        pasteboard.writeObjects([firstItem, secondItem])
+        let multiOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false }
+        )
+        guard case let .snapshot(multiSnap) = multiOutcome else {
+            return XCTFail("Expected multi-item snapshot, got \(multiOutcome)")
+        }
+        XCTAssertEqual(multiSnap.rtfData, rtfData)
+        XCTAssertEqual(
+            (multiSnap.plainText ?? multiSnap.rtfPlainTextFallback)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            "Hello RTF"
+        )
+        XCTAssertEqual(multiSnap.fileURLs, [fileURL])
+    }
+
+    func testRefreshAccessStateUpdatesFromReaderWithoutChangeCountIncrement() throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorRefreshAccess")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let monitor = ClipboardMonitor(reader: reader, frontmostAppProvider: FakeFrontmostAppProvider(), store: store)
+        defer { monitor.stop() }
+        monitor.start()
+
+        reader.accessBehavior = .ask
+        monitor.refreshAccessState()
+        XCTAssertEqual(monitor.accessState, .requiresApproval)
+
+        reader.accessBehavior = .alwaysDeny
+        monitor.refreshAccessState()
+        XCTAssertEqual(monitor.accessState, .denied)
+
+        reader.accessBehavior = .alwaysAllow
+        monitor.refreshAccessState()
+        XCTAssertEqual(monitor.accessState, .allowed)
+    }
+
+    func testDeactivateNotificationPollsImmediatelyWithDeactivatingSourceApp() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorDeactivate")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let provider = FakeFrontmostAppProvider()
+        provider.app = ClipboardSourceApp(bundleIdentifier: "com.apple.Notes", name: "Notes")
+        let center = NotificationCenter()
+        let monitor = ClipboardMonitor(
+            reader: reader,
+            frontmostAppProvider: provider,
+            store: store,
+            workspaceNotificationCenter: center
+        )
+        defer { monitor.stop() }
+        monitor.start()
+
+        reader.changeCount = 1
+        reader.snapshot = PasteboardSnapshot(plainText: "secret-from-password-manager")
+        monitor.pollOnce(
+            sourceAppOverride: ClipboardSourceApp(bundleIdentifier: "com.1password.1password", name: "1Password")
+        )
+        await monitor.flushPendingCaptures()
+        XCTAssertTrue(store.items.isEmpty)
+
+        reader.changeCount = 2
+        reader.snapshot = PasteboardSnapshot(plainText: "normal-text")
+        center.post(name: NSWorkspace.didDeactivateApplicationNotification, object: nil)
+        await monitor.flushPendingCaptures()
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertEqual(store.items.first?.plainText, "normal-text")
+    }
 }
 
 @MainActor

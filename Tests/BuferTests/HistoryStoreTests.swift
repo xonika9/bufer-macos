@@ -491,7 +491,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
 
         let store = HistoryStore(
             directoryURL: directory,
-            fileManager: RefusingMoveFileManager()
+            preserveCorruptFile: { _, _ in false }
         )
         XCTAssertTrue(store.items.isEmpty)
         XCTAssertThrowsError(
@@ -550,7 +550,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         try Data("{corrupt".utf8).write(to: blockedDirectory.appendingPathComponent("history.json"))
         let blockedStore = HistoryStore(
             directoryURL: blockedDirectory,
-            fileManager: RefusingMoveFileManager()
+            preserveCorruptFile: { _, _ in false }
         )
         XCTAssertEqual(blockedStore.cleanupOrphanBlobs(), 0)
         XCTAssertEqual(Set(directoryEntryNames(at: blockedBlobsDir)), blockedBlobs)
@@ -831,10 +831,62 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
         XCTAssertEqual(Set(HistoryStore(directoryURL: directory).items.map(\.id)), Set([old.id, recentPinned.id]))
     }
-}
 
-private final class RefusingMoveFileManager: FileManager, @unchecked Sendable {
-    override func moveItem(at srcURL: URL, to dstURL: URL) throws {
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
+    func testSymlinkedSupportDirectoryFailsClosedWithoutMovingTargetFiles() throws {
+        let parent = try makeDirectory()
+        let realTarget = parent.appendingPathComponent("real-target", isDirectory: true)
+        try FileManager.default.createDirectory(at: realTarget, withIntermediateDirectories: true)
+        let targetHistory = realTarget.appendingPathComponent("history.json")
+        let sentinel = Data("untouched target".utf8)
+        try sentinel.write(to: targetHistory)
+
+        let symlinkDir = parent.appendingPathComponent("symlink-support", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realTarget)
+
+        let store = HistoryStore(directoryURL: symlinkDir)
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertThrowsError(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "blocked"), config: .default, now: fixedDate())
+        ) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .unreadableHistoryPreserved)
+        }
+        XCTAssertEqual(try Data(contentsOf: targetHistory), sentinel)
+        XCTAssertEqual(directoryEntryNames(at: realTarget), ["history.json"])
+    }
+
+    func testUpdateLinkMetadataRejectsStaleExpectedURLString() throws {
+        let (store, _) = try makeStore()
+        let now = fixedDate()
+        let link = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "https://example.com/old", urlString: "https://example.com/old"),
+                config: .default,
+                now: now
+            )
+        )
+        _ = try store.updateContent(id: link.id, newText: "https://example.com/new")
+
+        let staleResult = try store.updateLinkMetadata(
+            id: link.id,
+            expectedURLString: "https://example.com/old",
+            pageTitle: "Old Title",
+            previewImageData: nil,
+            faviconData: nil,
+            fetchedAt: now
+        )
+        XCTAssertNil(staleResult)
+        XCTAssertNil(store.items.first?.linkMetadata)
+
+        let freshResult = try XCTUnwrap(
+            try store.updateLinkMetadata(
+                id: link.id,
+                expectedURLString: "https://example.com/new",
+                pageTitle: "New Title",
+                previewImageData: nil,
+                faviconData: nil,
+                fetchedAt: now
+            )
+        )
+        XCTAssertEqual(freshResult.linkMetadata?.pageTitle, "New Title")
     }
 }

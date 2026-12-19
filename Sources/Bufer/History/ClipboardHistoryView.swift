@@ -131,13 +131,7 @@ struct ClipboardHistoryView: View {
                 .strokeBorder(AppTheme.panelRim, lineWidth: 1)
                 .allowsHitTesting(false)
         )
-        .animation(.easeOut(duration: 0.12), value: model.isActionsMenuOpen)
-        .animation(.easeOut(duration: 0.12), value: model.isFilterMenuOpen)
-        .animation(.easeOut(duration: 0.12), value: model.isQuickLookPresented)
-        .animation(.easeOut(duration: 0.12), value: model.isRenameOverlayPresented)
-        .animation(.easeOut(duration: 0.12), value: model.isEditOverlayPresented)
-        .animation(.easeOut(duration: 0.12), value: model.isDeleteRecentPresented)
-        .animation(.easeOut(duration: 0.12), value: model.isClearConfirmationPresented)
+        .animation(.easeOut(duration: 0.12), value: model.activeOverlay)
         .animation(.easeOut(duration: 0.14), value: model.statusBannerMessage)
     }
 

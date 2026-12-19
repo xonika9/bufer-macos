@@ -433,12 +433,17 @@ final class PasteDispatcher {
         )
     }
 
+    private var dispatchGeneration: UInt64 = 0
+
     private func dispatchPayload(
         _ payload: PasteboardPayload,
         mode: PasteMode,
         target: TargetApplication?,
         keepPanelOpen: Bool
     ) async -> PasteOutcome {
+        dispatchGeneration &+= 1
+        let generation = dispatchGeneration
+
         guard let writtenChangeCount = pasteboard.write(payload) else {
             return .failed
         }
@@ -455,20 +460,20 @@ final class PasteDispatcher {
         closePanel()
 
         guard !activator.isTargetTerminated(target) else {
-            if keepPanelOpen { reopenPanel() }
+            if keepPanelOpen && dispatchGeneration == generation { reopenPanel() }
             return .cancelled
         }
 
         activator.yieldActivation(to: target)
         activator.requestActivation(of: target)
 
-        guard await waitForTargetFrontmost(target) else {
-            if keepPanelOpen { reopenPanel() }
+        guard await waitForTargetFrontmost(target), dispatchGeneration == generation else {
+            if keepPanelOpen && dispatchGeneration == generation { reopenPanel() }
             return .cancelled
         }
 
-        guard await waitForModifiersToRelease(target: target) else {
-            if keepPanelOpen { reopenPanel() }
+        guard await waitForModifiersToRelease(target: target), dispatchGeneration == generation else {
+            if keepPanelOpen && dispatchGeneration == generation { reopenPanel() }
             return .cancelled
         }
 
@@ -476,14 +481,16 @@ final class PasteDispatcher {
               activator.isTargetFrontmost(target),
               trustChecker.isTrusted,
               pasteboard.changeCount == writtenChangeCount else {
-            if keepPanelOpen { reopenPanel() }
+            if keepPanelOpen && dispatchGeneration == generation { reopenPanel() }
             return .cancelled
         }
 
         eventPoster.postCommandV()
         if keepPanelOpen {
             await sleep(.milliseconds(120))
-            reopenPanel()
+            if dispatchGeneration == generation {
+                reopenPanel()
+            }
         }
         return .pasted
     }

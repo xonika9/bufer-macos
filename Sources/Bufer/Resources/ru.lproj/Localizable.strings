@@ -277,3 +277,6 @@
 "update.error.unavailable" = "Обновления недоступны в этой сборке.";
 "update.installed.version" = "Установлена версия %@";
 "update.installed.versionWithBuild" = "Установлена версия %@ (%@)";
+"status.storageError" = "Не удалось сохранить изменения истории.";
+"settings.config.corruptError" = "Не удалось прочитать файл настроек. Отслеживание приостановлено до сохранения настроек.";
+"settings.history.clearError" = "Не удалось очистить историю.";

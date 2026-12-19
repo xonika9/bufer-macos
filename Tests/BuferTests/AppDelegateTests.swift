@@ -564,6 +564,69 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertNil(delegate.maintenanceTimer)
     }
 
+    func testCorruptConfigSkipsDestructiveStartupMaintenanceAndKeepsTrackingPaused() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferCorruptConfig")
+        defer { removeTestDirectory(directory) }
+        let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
+        let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
+        let configURL = configDirectory.appendingPathComponent("config.json")
+        try Data("{corrupt".utf8).write(to: configURL)
+
+        let historyStore = HistoryStore(directoryURL: historyDirectory)
+        let oldDate = Date().addingTimeInterval(-90 * 24 * 60 * 60)
+        var unlimited = BuferConfig.default
+        unlimited.retentionPeriod = .forever
+        let preservedItem = try XCTUnwrap(
+            try historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "keep old history"),
+                config: unlimited,
+                now: oldDate
+            )
+        )
+
+        let configStore = BuferConfigStore(fileURL: configURL)
+        let monitor = ClipboardMonitor(
+            reader: TestPasteboardReader(),
+            frontmostAppProvider: TestFrontmostAppProvider(),
+            store: historyStore
+        )
+        let updaterFactory = AppDelegateUpdaterFactoryStub()
+        let delegate = AppDelegate(
+            configStore: configStore,
+            historyStore: historyStore,
+            clipboardMonitor: monitor,
+            hotkeyManager: HotkeyManager(
+                registrar: AppDelegateHotkeyRegistrar(),
+                notificationCenter: NotificationCenter(),
+                wakeNotificationName: Notification.Name("BuferCorruptConfig.wake")
+            ),
+            updates: UpdateViewModel(installedVersion: "26.12.19.1", canonicalVersion: "26.12.19.1"),
+            accessibilityChecker: TestAccessibilityTrustChecker(),
+            urlOpener: TestURLOpener(),
+            loginItem: LoginItemController(service: AppDelegateLoginItemServiceStub()),
+            singleInstanceGate: SingleInstanceGate(
+                lock: InstanceLock(url: directory.appendingPathComponent("instance.lock")),
+                channel: AppDelegateActivationChannel(),
+                sleep: { _ in }
+            ),
+            environment: [AppDelegate.disableUpdaterEnvironmentKey: "1", AppDelegate.disableLinkPreviewsEnvironmentKey: "1"],
+            makeUpdater: { updaterFactory.make(report: $0) }
+        )
+
+        XCTAssertTrue(delegate.settings.hasUnreadableConfig)
+        XCTAssertTrue(delegate.settings.isTrackingPaused)
+        XCTAssertFalse(delegate.settings.fetchLinkPreviews)
+        XCTAssertNotNil(delegate.settings.configErrorMessage)
+
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        await delegate.maintenanceTask?.value
+
+        XCTAssertFalse(monitor.isRunning)
+        XCTAssertEqual(historyStore.items.map(\.id), [preservedItem.id])
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
     // MARK: - Helpers
 
     private static func validUpdaterInfo() -> [String: Any] {

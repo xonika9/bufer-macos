@@ -33,16 +33,16 @@ struct ShortcutRecorderView: View {
                 }
             }
 
-            if isRecording {
-                Text(text("settings.shortcut.recordingHint", "Press a combination with ⌘, ⌃, or ⌥. Esc cancels."))
-                    .font(.system(size: 10))
-                    .foregroundStyle(AppTheme.textFaint)
-                    .multilineTextAlignment(.trailing)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let rejectionMessage {
+            if let rejectionMessage {
                 Text(rejectionMessage)
                     .font(.system(size: 10))
                     .foregroundStyle(AppTheme.warning)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if isRecording {
+                Text(text("settings.shortcut.recordingHint", "Press a combination with ⌘, ⌃, or ⌥. Esc cancels."))
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textFaint)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }

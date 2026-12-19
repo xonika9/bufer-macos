@@ -15,6 +15,7 @@ final class SettingsViewModel {
     private(set) var loginItemErrorMessage: String?
     private(set) var excludedAppErrorMessage: String?
     private(set) var configErrorMessage: String?
+    private(set) var hasUnreadableConfig: Bool
 
     var isTrackingPaused: Bool { config.isTrackingPaused }
     var historyLimit: HistoryLimitOption { config.historyLimit }
@@ -58,8 +59,10 @@ final class SettingsViewModel {
         self.loginItem = loginItem
         self.updates = updates
 
-        let loadedConfig = configStore.load()
+        let loadResult = configStore.loadWithStatus()
+        let loadedConfig = loadResult.config
         config = loadedConfig
+        hasUnreadableConfig = loadResult.isDegraded
         pasteboardAccessState = monitor.accessState
         hotkey = loadedConfig.hotkey
         hotkeyState = hotkeyManager.state
@@ -67,7 +70,12 @@ final class SettingsViewModel {
         loginItemStatus = loginItem.status
         loginItemErrorMessage = nil
         excludedAppErrorMessage = nil
-        configErrorMessage = nil
+        configErrorMessage = loadResult.isDegraded
+            ? appLocalized(
+                "settings.config.corruptError",
+                fallback: "Settings file couldn't be read. Tracking is paused until you change or save settings."
+            )
+            : nil
 
         monitor.config = loadedConfig
         if loadedConfig.isTrackingPaused {
@@ -195,6 +203,7 @@ final class SettingsViewModel {
 
     func refreshPermissions() {
         isAccessibilityGranted = accessibilityChecker.isTrusted
+        monitor.refreshAccessState()
         pasteboardAccessState = monitor.accessState
     }
 
@@ -217,7 +226,9 @@ final class SettingsViewModel {
             return
         }
         monitor.config = config
-        _ = try? historyStore.applyRetention(config: config)
+        if let removed = try? historyStore.applyRetention(config: config), removed > 0 {
+            onHistoryCleared?()
+        }
     }
 
     func setRetentionPeriod(_ option: RetentionPeriodOption) {
@@ -230,7 +241,9 @@ final class SettingsViewModel {
             return
         }
         monitor.config = config
-        _ = try? historyStore.applyRetention(config: config)
+        if let removed = try? historyStore.applyRetention(config: config), removed > 0 {
+            onHistoryCleared?()
+        }
     }
 
     @discardableResult
@@ -239,6 +252,10 @@ final class SettingsViewModel {
         do {
             removed = try historyStore.clearUnpinned()
         } catch {
+            configErrorMessage = appLocalized(
+                "settings.history.clearError",
+                fallback: "Couldn't clear history."
+            )
             return 0
         }
         onHistoryCleared?()
@@ -325,6 +342,9 @@ final class SettingsViewModel {
     }
 
     func setPanelOrigin(_ origin: PanelOrigin?) {
+        guard !hasUnreadableConfig else {
+            return
+        }
         let normalized = origin.flatMap { $0.isFinite ? $0 : nil }
         guard config.panelOrigin != normalized else {
             return
@@ -376,6 +396,7 @@ final class SettingsViewModel {
         do {
             try configStore.save(updated)
             config = updated.normalized()
+            hasUnreadableConfig = false
             configErrorMessage = nil
             return true
         } catch {

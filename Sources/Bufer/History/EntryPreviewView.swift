@@ -367,10 +367,6 @@ struct EntryPreviewView: View {
         let blue = payload?.blue ?? 0.5
         let alpha = payload?.alpha ?? 1
         let label = payload?.rawValue ?? payload?.hexString ?? item.title
-        let hex = payload?.hexString ?? item.title
-        let rgb = payload?.rgbString ?? item.title
-        let hsl = payload?.hslString ?? item.title
-        let oklch = payload?.oklchString ?? item.title
 
         return ZStack {
             WindowDragArea()
@@ -407,24 +403,14 @@ struct EntryPreviewView: View {
                 .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
 
                 VStack(spacing: 5) {
-                    ColorFormatCopyRow(label: "HEX", value: hex) {
-                        Task { @MainActor in
-                            _ = await model.performCopyColorFormat(.hex, closePanelOnSuccess: false)
-                        }
-                    }
-                    ColorFormatCopyRow(label: "RGB", value: rgb) {
-                        Task { @MainActor in
-                            _ = await model.performCopyColorFormat(.rgb, closePanelOnSuccess: false)
-                        }
-                    }
-                    ColorFormatCopyRow(label: "HSL", value: hsl) {
-                        Task { @MainActor in
-                            _ = await model.performCopyColorFormat(.hsl, closePanelOnSuccess: false)
-                        }
-                    }
-                    ColorFormatCopyRow(label: "OKLCH", value: oklch) {
-                        Task { @MainActor in
-                            _ = await model.performCopyColorFormat(.oklch, closePanelOnSuccess: false)
+                    ForEach(ColorFormat.allCases, id: \.self) { format in
+                        ColorFormatCopyRow(
+                            label: format.label,
+                            value: payload?.formatted(format) ?? item.title
+                        ) {
+                            Task { @MainActor in
+                                _ = await model.performCopyColorFormat(format, closePanelOnSuccess: false)
+                            }
                         }
                     }
                 }

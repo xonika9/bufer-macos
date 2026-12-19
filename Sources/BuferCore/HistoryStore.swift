@@ -25,17 +25,23 @@ public final class HistoryStore: @unchecked Sendable {
 
     public init(
         directoryURL: URL = BuferConstants.supportDirectoryURL(),
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        preserveCorruptFile: (URL, String) -> Bool = BuferPrivateStorage.preserveCorruptFile
     ) {
         self.directoryURL = directoryURL
         self.blobsDirectoryURL = BuferConstants.blobsDirectoryURL(in: directoryURL)
         self.historyFileURL = BuferConstants.historyFileURL(in: directoryURL)
         self.fileManager = fileManager
-        if let descriptor = try? BuferConstants.openOrCreatePrivateDirectory(
-            at: directoryURL,
-            fileManager: fileManager
-        ) {
+        do {
+            let descriptor = try BuferConstants.openOrCreatePrivateDirectory(
+                at: directoryURL,
+                fileManager: fileManager
+            )
             close(descriptor)
+        } catch {
+            self.storedItems = []
+            self.hasUnreadableManifest = true
+            return
         }
         if let descriptor = try? BuferConstants.openOrCreatePrivateDirectory(
             at: blobsDirectoryURL,
@@ -45,8 +51,7 @@ public final class HistoryStore: @unchecked Sendable {
         }
         let loadResult = Self.loadItems(
             from: historyFileURL,
-            in: directoryURL,
-            fileManager: fileManager
+            preserveCorruptFile: preserveCorruptFile
         )
         self.storedItems = loadResult.items
         self.hasUnreadableManifest = loadResult.hasUnreadableManifest
@@ -305,6 +310,7 @@ public final class HistoryStore: @unchecked Sendable {
     @discardableResult
     public func updateLinkMetadata(
         id: UUID,
+        expectedURLString: String? = nil,
         pageTitle: String?,
         previewImageData: Data?,
         faviconData: Data?,
@@ -316,6 +322,9 @@ public final class HistoryStore: @unchecked Sendable {
             }
             let existing = storedItems[index]
             guard existing.type == .link else {
+                return nil
+            }
+            if let expectedURLString, existing.urlString != expectedURLString {
                 return nil
             }
 
@@ -693,30 +702,20 @@ public final class HistoryStore: @unchecked Sendable {
 
     private static func loadItems(
         from historyFileURL: URL,
-        in directoryURL: URL,
-        fileManager: FileManager
+        preserveCorruptFile: (URL, String) -> Bool
     ) -> (items: [ClipboardItem], hasUnreadableManifest: Bool) {
-        var fileStat = stat()
-        if lstat(historyFileURL.path, &fileStat) != 0 {
-            let code = errno
-            if code == ENOENT || code == ENOTDIR {
-                return ([], false)
-            }
-            return preserveCorruptManifest(
-                at: historyFileURL,
-                in: directoryURL,
-                fileManager: fileManager
-            )
+        let probe = BuferPrivateStorage.entryExistsWithoutFollowingSymlinks(at: historyFileURL)
+        guard probe.directoryValid else {
+            return ([], true)
+        }
+        guard probe.exists else {
+            return ([], false)
         }
         guard let data = BuferPrivateStorage.readRegularFileIfExists(
             at: historyFileURL,
             maxBytes: BuferConstants.maxHistoryManifestBytes
         ) else {
-            return preserveCorruptManifest(
-                at: historyFileURL,
-                in: directoryURL,
-                fileManager: fileManager
-            )
+            return preserveCorruptManifest(at: historyFileURL, preserve: preserveCorruptFile)
         }
         let decoder = JSONDecoder()
         if let manifest = try? decoder.decode(HistoryManifest.self, from: data) {
@@ -725,49 +724,16 @@ public final class HistoryStore: @unchecked Sendable {
         if let items = try? decoder.decode([ClipboardItem].self, from: data) {
             return (items, false)
         }
-        return preserveCorruptManifest(
-            at: historyFileURL,
-            in: directoryURL,
-            fileManager: fileManager
-        )
+        return preserveCorruptManifest(at: historyFileURL, preserve: preserveCorruptFile)
     }
 
     private static func preserveCorruptManifest(
         at historyFileURL: URL,
-        in directoryURL: URL,
-        fileManager: FileManager
+        preserve: (URL, String) -> Bool
     ) -> (items: [ClipboardItem], hasUnreadableManifest: Bool) {
-        let timestamp = Int(Date().timeIntervalSince1970)
-        var backupURL = directoryURL.appendingPathComponent(
-            "history.corrupt-\(timestamp).json",
-            isDirectory: false
-        )
-        var suffix = 1
-        while entryExists(atPath: backupURL.path) {
-            backupURL = directoryURL.appendingPathComponent(
-                "history.corrupt-\(timestamp)-\(suffix).json",
-                isDirectory: false
-            )
-            suffix += 1
-        }
-        do {
-            try fileManager.moveItem(at: historyFileURL, to: backupURL)
-            var backupStat = stat()
-            if lstat(backupURL.path, &backupStat) == 0,
-               (backupStat.st_mode & S_IFMT) == S_IFREG {
-                try? fileManager.setAttributes(
-                    [.posixPermissions: 0o600],
-                    ofItemAtPath: backupURL.path
-                )
-            }
+        if preserve(historyFileURL, "history") {
             return ([], false)
-        } catch {
-            return ([], true)
         }
-    }
-
-    private static func entryExists(atPath path: String) -> Bool {
-        var entryStat = stat()
-        return lstat(path, &entryStat) == 0
+        return ([], true)
     }
 }

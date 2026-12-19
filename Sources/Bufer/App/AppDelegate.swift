@@ -195,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         _ = notification
+        isTerminating = true
         cancelUpdaterStartup()
         maintenanceTimer?.invalidate()
         maintenanceTimer = nil
@@ -221,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
+        isTerminating = true
         cancelUpdaterStartup()
         clipboardMonitor.stop()
         hotkeyManager.unregister()
@@ -737,6 +739,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @discardableResult
     func runMaintenance() async -> Int {
+        guard !settings.hasUnreadableConfig else {
+            return 0
+        }
         let store = historyStore
         let config = settings.config
         let removed = await Task.detached(priority: .utility) { () -> Int in
@@ -796,7 +801,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func cancelUpdaterStartup() {
-        isTerminating = true
         updaterStartupID = nil
         updaterStartup?.cancel()
         updaterStartup = nil

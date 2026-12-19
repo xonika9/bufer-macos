@@ -81,9 +81,7 @@ except OSError as error:
     print(f"Could not run {label}: {error}", file=sys.stderr)
     sys.exit(127)
 
-try:
-    status = process.wait(timeout=seconds)
-except subprocess.TimeoutExpired:
+def terminate_group():
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
@@ -101,12 +99,26 @@ except subprocess.TimeoutExpired:
         process.wait(timeout=2)
     except subprocess.TimeoutExpired:
         pass
+
+def handle_sigterm(_signum, _frame):
+    terminate_group()
+    sys.exit(143)
+
+signal.signal(signal.SIGTERM, handle_sigterm)
+
+try:
+    status = process.wait(timeout=seconds)
+except subprocess.TimeoutExpired:
+    terminate_group()
     print(
         f"Timed out waiting for {label} after {seconds}s "
         "(macOS Keychain may be waiting for interactive approval)",
         file=sys.stderr,
     )
     sys.exit(124)
+except KeyboardInterrupt:
+    terminate_group()
+    sys.exit(130)
 
 if status < 0:
     sys.exit(128 + (-status))

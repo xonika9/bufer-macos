@@ -316,7 +316,7 @@ final class HistoryMediaCache {
             return nil
         }
 
-        let fd = Darwin.open(path, O_RDONLY)
+        let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
             return nil
         }
@@ -332,12 +332,31 @@ final class HistoryMediaCache {
 
         let maxBytes = min(Int(info.st_size), 8 * 1024)
         var buffer = [UInt8](repeating: 0, count: maxBytes)
-        let bytesRead = Darwin.read(fd, &buffer, maxBytes)
-        guard bytesRead > 0 else {
+        var totalRead = 0
+        while totalRead < maxBytes {
+            let chunkRead = buffer.withUnsafeMutableBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return -1 }
+                return Darwin.read(fd, base.advanced(by: totalRead), maxBytes - totalRead)
+            }
+            if chunkRead > 0 {
+                totalRead += chunkRead
+            } else if chunkRead == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        guard totalRead > 0 else {
             return nil
         }
-        let slice = buffer.prefix(bytesRead)
-        guard !slice.contains(0) else {
+        var endIndex = totalRead
+        if totalRead < Int(info.st_size) {
+            endIndex = Self.utf8SafePrefixLength(in: buffer, count: totalRead)
+        }
+        let slice = buffer.prefix(endIndex)
+        guard !slice.isEmpty, !slice.contains(0) else {
             return nil
         }
         guard let decoded = String(bytes: slice, encoding: .utf8) else {
@@ -345,5 +364,34 @@ final class HistoryMediaCache {
         }
         let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : decoded
+    }
+
+    /// Trims an incomplete trailing multibyte UTF-8 sequence created by a fixed byte cutoff.
+    private static func utf8SafePrefixLength(in bytes: [UInt8], count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        var index = count - 1
+        var continuationCount = 0
+        while index >= 0 && (bytes[index] & 0xC0) == 0x80 && continuationCount < 3 {
+            continuationCount += 1
+            index -= 1
+        }
+        guard index >= 0 else {
+            return count
+        }
+        let lead = bytes[index]
+        let expectedLength: Int
+        if lead < 0x80 {
+            expectedLength = 1
+        } else if (lead & 0xE0) == 0xC0 {
+            expectedLength = 2
+        } else if (lead & 0xF0) == 0xE0 {
+            expectedLength = 3
+        } else if (lead & 0xF8) == 0xF0 {
+            expectedLength = 4
+        } else {
+            return count
+        }
+        let availableLength = count - index
+        return availableLength < expectedLength ? index : count
     }
 }
