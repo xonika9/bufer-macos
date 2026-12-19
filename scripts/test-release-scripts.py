@@ -137,9 +137,21 @@ class ReleaseScriptTests(unittest.TestCase):
         (guard_dir / "PasteDispatcher.swift").write_text("// fixture dispatcher\n")
         (guard_dir / "LinkMetadataFetcher.swift").write_text("// fixture fetcher using URLSession\n")
         (guard_dir / "VisionImageExtractor.swift").write_text("// fixture extractor\n")
+        (guard_dir / "SystemServices.swift").write_text("// fixture services\n")
+        app_dir = self.root / "Sources/Bufer/App"
+        app_dir.mkdir(parents=True)
+        (app_dir / "AppDelegate.swift").write_text("// fixture delegate\n")
+        history_dir = self.root / "Sources/Bufer/History"
+        history_dir.mkdir(parents=True)
+        (history_dir / "HistoryViewModel.swift").write_text("// fixture view model\n")
+        (history_dir / "HistoryMediaCache.swift").write_text("// fixture media cache\n")
         core_dir = self.root / "Sources/BuferCore"
         core_dir.mkdir(parents=True)
         (core_dir / "HistoryStore.swift").write_text("// fixture store\n")
+        (core_dir / "ContentClassifier.swift").write_text("// fixture classifier\n")
+        (core_dir / "BuferConfig.swift").write_text("// fixture config\n")
+        (core_dir / "BuferConstants.swift").write_text("// fixture constants\n")
+        (core_dir / "PrivacyFilter.swift").write_text("// fixture privacy filter\n")
         self.info_plist = resources / "Bufer-Info.plist"
         self.tools = self.root / ".build/artifacts/sparkle/Sparkle/bin"
         self.tools.mkdir(parents=True)
@@ -2513,6 +2525,259 @@ wait
                 except ProcessLookupError:
                     pass
                 self.fail(f"Timed-out sign_update child {child_pid} was not killed")
+
+    def test_release_checks_extended_secret_network_logging_and_missing_sources_guards(self):
+        env, build_marker = self.prepare_guard_fixture()
+
+        candidate = self.root / "extended-secret-candidate.txt"
+        candidate.write_text("")
+        subprocess.run(
+            ["git", "add", "extended-secret-candidate.txt"], cwd=self.root, check=True
+        )
+        for label, marker in (
+            ("gho", "gho_" + "A" * 24),
+            ("ghu", "ghu_" + "B" * 24),
+            ("ghs", "ghs_" + "C" * 24),
+            ("ghr", "ghr_" + "D" * 24),
+            ("aws-akia", "AKIA" + "0123456789ABCDEF"),
+            ("aws-asia", "ASIA" + "FEDCBA9876543210"),
+            ("slack-xoxb", "xoxb-" + "1234567890-abcdef"),
+            ("google-aiza", "AIza" + "E" * 35),
+        ):
+            with self.subTest(secret=label):
+                build_marker.unlink(missing_ok=True)
+                candidate.write_text(marker + "\n")
+                result = self.run_script("release-checks.sh", env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("extended-secret-candidate.txt", result.stderr)
+                self.assertNotIn(marker, result.stdout + result.stderr)
+                self.assertFalse(build_marker.exists())
+        candidate.write_text("clean\n")
+
+        probe = self.root / "Sources/Bufer/ExtraNetworkLeak.swift"
+        for token in ("NWConnection", "NWBrowser", "WKWebView", "NSURLConnection"):
+            with self.subTest(network_token=token):
+                build_marker.unlink(missing_ok=True)
+                probe.write_text(f"let leak = {token}\n")
+                result = self.run_script("release-checks.sh", env=env)
+                probe.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Forbidden network API", result.stderr)
+                self.assertIn(token, result.stderr)
+                self.assertFalse(build_marker.exists())
+
+        fetcher = self.root / "Sources/Bufer/System/LinkMetadataFetcher.swift"
+        original_fetcher = fetcher.read_text()
+        for token in ("NWConnection", "WKWebView"):
+            with self.subTest(fetcher_network_token=token):
+                build_marker.unlink(missing_ok=True)
+                fetcher.write_text(original_fetcher + f"let leak = {token}\n")
+                result = self.run_script("release-checks.sh", env=env)
+                fetcher.write_text(original_fetcher)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Forbidden network API", result.stderr)
+                self.assertIn(token, result.stderr)
+                self.assertFalse(build_marker.exists())
+
+        monitor = self.root / "Sources/Bufer/System/ClipboardMonitor.swift"
+        original_monitor = monitor.read_text()
+        for label, snippet, expected in (
+            ("dump", 'func leak() { dump("fixture") }\n', "dump("),
+            ("swift-print", 'func leak() { Swift.print("fixture") }\n', "Swift.print("),
+            ("space-before-paren", 'func leak() { print ("fixture") }\n', "print ("),
+            ("oslog-call", 'let log = OSLog(subsystem: "a", category: "b")\n', "OSLog("),
+            ("oslog-default", "let log = OSLog.default\n", "OSLog"),
+        ):
+            with self.subTest(logging_pattern=label):
+                build_marker.unlink(missing_ok=True)
+                monitor.write_text(original_monitor + snippet)
+                result = self.run_script("release-checks.sh", env=env)
+                monitor.write_text(original_monitor)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Forbidden logging call", result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(build_marker.exists())
+
+        expanded_targets = (
+            "Sources/Bufer/History/HistoryViewModel.swift",
+            "Sources/Bufer/History/HistoryMediaCache.swift",
+            "Sources/BuferCore/ContentClassifier.swift",
+            "Sources/BuferCore/BuferConfig.swift",
+            "Sources/BuferCore/BuferConstants.swift",
+            "Sources/BuferCore/PrivacyFilter.swift",
+            "Sources/Bufer/System/SystemServices.swift",
+            "Sources/Bufer/App/AppDelegate.swift",
+        )
+        for relative in expanded_targets:
+            path = self.root / relative
+            original = path.read_text()
+            with self.subTest(expanded_guard_file=relative):
+                build_marker.unlink(missing_ok=True)
+                path.write_text(original + 'func leak() { dump("fixture") }\n')
+                result = self.run_script("release-checks.sh", env=env)
+                path.write_text(original)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Forbidden logging call", result.stderr)
+                self.assertIn(relative, result.stderr)
+                self.assertIn("dump(", result.stderr)
+                self.assertFalse(build_marker.exists())
+
+        backup_sources = self.root / "Sources-backup"
+        shutil.move(str(self.root / "Sources"), str(backup_sources))
+        try:
+            (self.root / "Sources").symlink_to(backup_sources)
+            build_marker.unlink(missing_ok=True)
+            result = self.run_script("release-checks.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Sources directory is missing or not a directory", result.stderr)
+            self.assertFalse(build_marker.exists())
+        finally:
+            if (self.root / "Sources").is_symlink():
+                (self.root / "Sources").unlink()
+            shutil.move(str(backup_sources), str(self.root / "Sources"))
+
+    def test_build_release_artifacts_rejects_trailing_slash_symlinks_and_supports_trailing_slash_dir(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.install_dist_app()
+        fake_bin = self.prepare_staged_build_stubs()
+        base_env = dict(
+            os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"]
+        )
+
+        victim = self.root / "victim-trailing"
+        victim.mkdir()
+        victim_sentinel = victim / "victim.txt"
+        victim_sentinel.write_text("do not touch\n")
+        symlink_release = self.root / "dist/symlink-trailing"
+        symlink_release.parent.mkdir(parents=True, exist_ok=True)
+        symlink_release.symlink_to(victim)
+
+        for suffix in ("/", "///"):
+            with self.subTest(symlink_suffix=suffix):
+                result = self.run_script(
+                    "build-release-artifacts.sh",
+                    env=dict(base_env, BUFER_RELEASE_DIR=str(symlink_release) + suffix),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("symlinked release directory", result.stderr)
+                self.assertTrue(symlink_release.is_symlink())
+                self.assertEqual(victim_sentinel.read_text(), "do not touch\n")
+                self.assertFalse((victim / self.dmg_name).exists())
+                self.assert_no_staging_leftovers()
+
+        dangling = self.root / "dist/dangling-trailing"
+        dangling.symlink_to(self.root / "does-not-exist")
+        result = self.run_script(
+            "build-release-artifacts.sh",
+            env=dict(base_env, BUFER_RELEASE_DIR=str(dangling) + "/"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlinked release directory", result.stderr)
+        self.assertTrue(dangling.is_symlink())
+        self.assert_no_staging_leftovers()
+
+        custom_dir = self.root / "custom-trailing-release"
+        result = self.run_script(
+            "build-release-artifacts.sh",
+            env=dict(base_env, BUFER_RELEASE_DIR=str(custom_dir) + "/"),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            sorted(path.name for path in custom_dir.iterdir()),
+            sorted([self.dmg_name, "appcast.xml", "SHA256SUMS", "RELEASE_NOTES.md"]),
+        )
+        leftovers = [
+            entry.name for entry in self.root.iterdir()
+            if entry.name.startswith((".release-staging.", ".release-backup."))
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_verify_release_artifacts_handles_long_urls_rejects_doctype_and_symlinks(self):
+        long_url = (
+            "https://github.com/xonika9/bufer-macos/releases/download/"
+            "v26.12.19.1/abcdefghijklmnopqrstuvwxyz0123456789"
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/extra/path/segment/over/100/chars"
+        )
+        self.assertGreater(len(long_url), 120)
+        markdown_url = (
+            "https://example.com/documentation/releases/2026/12/19/"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        )
+        self.assertGreater(len(markdown_url), 120)
+
+        downloaded = self.root / "url-notes-ok"
+        self.make_artifacts(downloaded)
+        (downloaded / "RELEASE_NOTES.md").write_text(
+            f"Fixture notes\nSee {long_url}\n[Compare]({markdown_url})\n"
+        )
+        result = self.run_script("verify-release-artifacts.sh", downloaded)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        key_32 = base64.b64encode(bytes(range(32))).decode()
+        key_96 = base64.b64encode(bytes(range(96))).decode()
+        key_108 = base64.b64encode(bytes(range(80))).decode()
+        self.assertGreaterEqual(len(key_108), 100)
+        url_with_token = "https://example.invalid/?token=" + "ghp_" + "Z" * 24
+        for label, payload, secret_fragment in (
+            ("32-byte-key-with-url", f"See {long_url}\n{key_32}\n", key_32),
+            ("96-byte-key-with-url", f"See {long_url}\n{key_96}\n", key_96),
+            ("100plus-base64-with-url", f"See {long_url}\n{key_108}\n", key_108),
+            ("token-in-url", f"See {url_with_token}\n", "ghp_" + "Z" * 24),
+        ):
+            with self.subTest(secret_case=label):
+                case_dir = self.root / f"url-secret-{label}"
+                self.make_artifacts(case_dir)
+                (case_dir / "RELEASE_NOTES.md").write_text(payload)
+                result = self.run_script("verify-release-artifacts.sh", case_dir)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("RELEASE_NOTES.md", result.stderr)
+                self.assertNotIn(secret_fragment, result.stdout + result.stderr)
+
+        def inject_doctype(directory):
+            xml = self.appcast_xml(directory).replace(
+                "<rss ",
+                '<!DOCTYPE rss [<!ENTITY xxe "injected">]>\n<rss ',
+                1,
+            )
+            self.write_appcast(directory, xml)
+
+        def inject_entity_only(directory):
+            xml = self.appcast_xml(directory).replace(
+                "<rss ",
+                '<!ENTITY xxe "injected">\n<rss ',
+                1,
+            )
+            self.write_appcast(directory, xml)
+
+        for label, mutate in (
+            ("doctype", inject_doctype),
+            ("entity", inject_entity_only),
+        ):
+            with self.subTest(xml_decl=label):
+                self.assert_verification_fails_in_both_modes(
+                    mutate, "DOCTYPE or ENTITY"
+                )
+
+        real_dir = self.root / "symlink-targets"
+        self.make_artifacts(real_dir)
+        (real_dir / "RELEASE_NOTES.md").write_text("Fixture notes\n")
+        for artifact_name in (
+            self.dmg_name,
+            "appcast.xml",
+            "SHA256SUMS",
+            "RELEASE_NOTES.md",
+        ):
+            for mode, directory, arguments in self.artifact_modes():
+                with self.subTest(symlink_artifact=artifact_name, mode=mode):
+                    target = directory / artifact_name
+                    target.unlink(missing_ok=True)
+                    target.symlink_to(real_dir / artifact_name)
+                    result = self.run_script(
+                        "verify-release-artifacts.sh", *arguments
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("not a symlink", result.stderr)
 
 
 FAKE_APP_SCRIPT = r'''#!/usr/bin/env python3

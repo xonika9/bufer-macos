@@ -11,9 +11,22 @@ require_strictly_increasing_version || exit 1
 
 notes=$(extract_release_notes) || exit 1
 
+normalize_release_dir() {
+  local target=$1
+  while [[ "$target" == */ && "$target" != "/" ]]; do
+    target=${target%/}
+  done
+  REPLY=$target
+}
+
+normalize_release_dir "$release_dir"
+release_dir=$REPLY
+
 validate_release_directory() {
   local target=${1:-$release_dir}
   local check_protected=${2:-1}
+  normalize_release_dir "$target"
+  target=$REPLY
   if [[ -L "$target" ]]; then
     fail "Refusing to replace symlinked release directory: $target"
   fi
@@ -120,6 +133,9 @@ rm -rf "$staging_dir/old_updates"
 
 "$release_repo_root/scripts/verify-release-artifacts.sh" --require-release-notes "$staging_dir"
 
+if [[ -L "$release_dir" ]]; then
+  fail "Refusing to replace symlinked release directory: $release_dir"
+fi
 if [[ -e "$release_dir" ]]; then
   backup_root=$(mktemp -d "$release_parent/.release-backup.XXXXXX")
   backup_dir="$backup_root/release"
