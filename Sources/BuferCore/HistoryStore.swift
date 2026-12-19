@@ -465,7 +465,7 @@ public final class HistoryStore: @unchecked Sendable {
                 return 0
             }
             let referenced = referencedBlobNamesLocked()
-            guard let entries = try? fileManager.contentsOfDirectory(atPath: blobsDirectoryURL.path) else {
+            guard let entries = BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: blobsDirectoryURL) else {
                 return 0
             }
             var removed = 0
@@ -479,7 +479,7 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     private func hasPreservedCorruptManifestLocked() -> Bool {
-        guard let entries = try? fileManager.contentsOfDirectory(atPath: directoryURL.path) else {
+        guard let entries = BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: directoryURL) else {
             return true
         }
         return entries.contains { name in

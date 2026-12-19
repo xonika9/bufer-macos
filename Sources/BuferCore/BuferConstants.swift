@@ -122,7 +122,9 @@ public enum BuferConstants {
             }
         }
 
-        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = retryOnEINTR {
+            open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
         guard descriptor >= 0 else {
             throw BuferPrivateDirectoryError.invalidDirectory
         }
@@ -135,8 +137,8 @@ public enum BuferConstants {
             throw BuferPrivateDirectoryError.invalidDirectory
         }
 
-        if (directoryStat.st_mode & 0o777) != 0o700 {
-            guard fchmod(descriptor, 0o700) == 0 else {
+        if (directoryStat.st_mode & 0o7777) != 0o700 {
+            guard retryOnEINTR({ fchmod(descriptor, 0o700) }) == 0 else {
                 let chmodError = errno
                 close(descriptor)
                 throw BuferPrivateDirectoryError.creationFailed(chmodError)
@@ -174,10 +176,35 @@ public enum BuferConstants {
     }
 }
 
+private func retryOnEINTR(_ operation: () -> Int32) -> Int32 {
+    while true {
+        let result = operation()
+        if result == -1 && errno == EINTR {
+            continue
+        }
+        return result
+    }
+}
+
 public enum BuferPrivateStorage {
+    private static func isOwnedDirectory(_ descriptor: Int32) -> Bool {
+        var dirStat = stat()
+        return fstat(descriptor, &dirStat) == 0
+            && (dirStat.st_mode & S_IFMT) == S_IFDIR
+            && dirStat.st_uid == getuid()
+    }
+
+    private static func normalizedDirectoryPath(for directoryURL: URL) -> String? {
+        var path = directoryURL.standardizedFileURL.path
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path.isEmpty ? nil : path
+    }
+
     /// Writes `data` atomically with `0o600` permissions inside a private `0o700` directory.
     /// The record is created with `openat(O_CREAT | O_EXCL | O_NOFOLLOW)`, chmodded with
-    /// `fchmod(0o600)`, and moved into place with `renameat`.
+    /// `fchmod(0o600)`, synced with `fsync`, and moved into place with `renameat`.
     public static func writeAtomically(
         _ data: Data,
         to fileURL: URL,
@@ -206,12 +233,14 @@ public enum BuferPrivateStorage {
         defer { close(directoryDescriptor) }
 
         let tempName = ".\(fileName).\(UUID().uuidString).tmp"
-        let descriptor = openat(
-            directoryDescriptor,
-            tempName,
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-            0o600
-        )
+        let descriptor = retryOnEINTR {
+            openat(
+                directoryDescriptor,
+                tempName,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                0o600
+            )
+        }
         guard descriptor >= 0 else {
             throw BuferPrivateStorageError.writeFailed(errno)
         }
@@ -224,10 +253,15 @@ public enum BuferPrivateStorage {
         }
 
         var writeError: Int32?
-        if fchmod(descriptor, 0o600) != 0 {
+        if retryOnEINTR({ fchmod(descriptor, 0o600) }) != 0 {
             writeError = errno
         } else if !BuferConstants.writeAll(data, to: descriptor) {
             writeError = errno
+        } else if retryOnEINTR({ fsync(descriptor) }) != 0 {
+            let syncError = errno
+            if syncError != EINVAL && syncError != ENOTSUP {
+                writeError = syncError
+            }
         }
         if close(descriptor) != 0, writeError == nil {
             writeError = errno
@@ -255,13 +289,21 @@ public enum BuferPrivateStorage {
             return nil
         }
 
-        let directoryDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryDescriptor = retryOnEINTR {
+            open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
         guard directoryDescriptor >= 0 else {
             return nil
         }
         defer { close(directoryDescriptor) }
 
-        let descriptor = openat(directoryDescriptor, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard isOwnedDirectory(directoryDescriptor) else {
+            return nil
+        }
+
+        let descriptor = retryOnEINTR {
+            openat(directoryDescriptor, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        }
         guard descriptor >= 0 else {
             return nil
         }
@@ -273,7 +315,7 @@ public enum BuferPrivateStorage {
               fileStat.st_uid == getuid() else {
             return nil
         }
-        if requirePrivatePermissions, (fileStat.st_mode & 0o777) != 0o600 {
+        if requirePrivatePermissions, (fileStat.st_mode & 0o7777) != 0o600 {
             return nil
         }
         guard fileStat.st_size >= 0, fileStat.st_size <= Int64(maxBytes) else {
@@ -302,29 +344,45 @@ public enum BuferPrivateStorage {
     }
 
     /// Moves a corrupt or unreadable file directly inside a verified private directory
-    /// to `<backupPrefix>.corrupt-<timestamp>.json` without following symlinks.
+    /// to `<backupPrefix>.corrupt-<timestamp>.json` atomically without following symlinks
+    /// or overwriting an existing backup (`RENAME_EXCL`).
     /// Returns `true` when the rename succeeded.
     @discardableResult
     public static func preserveCorruptFile(
         at fileURL: URL,
         backupPrefix: String
     ) -> Bool {
+        preserveCorruptFileImpl(
+            at: fileURL,
+            backupPrefix: backupPrefix,
+            timestamp: Int(Date().timeIntervalSince1970),
+            maxSequentialAttempts: 1_000
+        )
+    }
+
+    @discardableResult
+    internal static func preserveCorruptFileImpl(
+        at fileURL: URL,
+        backupPrefix: String,
+        timestamp: Int,
+        maxSequentialAttempts: Int
+    ) -> Bool {
         let directoryURL = fileURL.deletingLastPathComponent()
         let fileName = fileURL.lastPathComponent
-        guard !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") else {
+        guard !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/"),
+              !backupPrefix.isEmpty, !backupPrefix.contains("/") else {
             return false
         }
 
-        let directoryDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryDescriptor = retryOnEINTR {
+            open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
         guard directoryDescriptor >= 0 else {
             return false
         }
         defer { close(directoryDescriptor) }
 
-        var dirStat = stat()
-        guard fstat(directoryDescriptor, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR,
-              dirStat.st_uid == getuid() else {
+        guard isOwnedDirectory(directoryDescriptor) else {
             return false
         }
 
@@ -333,33 +391,107 @@ public enum BuferPrivateStorage {
             return false
         }
 
-        let timestamp = Int(Date().timeIntervalSince1970)
-        var backupName = "\(backupPrefix).corrupt-\(timestamp).json"
-        var suffix = 1
-        var probeStat = stat()
-        while fstatat(directoryDescriptor, backupName, &probeStat, AT_SYMLINK_NOFOLLOW) == 0 {
-            backupName = "\(backupPrefix).corrupt-\(timestamp)-\(suffix).json"
-            suffix += 1
+        var preservedName: String?
+        let sequentialLimit = max(1, maxSequentialAttempts)
+        for attempt in 0..<sequentialLimit {
+            let candidate = attempt == 0
+                ? "\(backupPrefix).corrupt-\(timestamp).json"
+                : "\(backupPrefix).corrupt-\(timestamp)-\(attempt).json"
+            if renameatx_np(
+                directoryDescriptor,
+                fileName,
+                directoryDescriptor,
+                candidate,
+                UInt32(RENAME_EXCL)
+            ) == 0 {
+                preservedName = candidate
+                break
+            }
+            if errno != EEXIST {
+                return false
+            }
         }
 
-        guard renameat(directoryDescriptor, fileName, directoryDescriptor, backupName) == 0 else {
+        if preservedName == nil {
+            let fallbackCandidate = "\(backupPrefix).corrupt-\(timestamp)-\(UUID().uuidString).json"
+            if renameatx_np(
+                directoryDescriptor,
+                fileName,
+                directoryDescriptor,
+                fallbackCandidate,
+                UInt32(RENAME_EXCL)
+            ) == 0 {
+                preservedName = fallbackCandidate
+            } else {
+                return false
+            }
+        }
+
+        guard let backupName = preservedName else {
             return false
         }
 
-        let backupDescriptor = openat(
-            directoryDescriptor,
-            backupName,
-            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-        )
+        let backupDescriptor = retryOnEINTR {
+            openat(
+                directoryDescriptor,
+                backupName,
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+            )
+        }
         if backupDescriptor >= 0 {
             defer { close(backupDescriptor) }
             var backupStat = stat()
             if fstat(backupDescriptor, &backupStat) == 0,
                (backupStat.st_mode & S_IFMT) == S_IFREG {
-                _ = fchmod(backupDescriptor, 0o600)
+                _ = retryOnEINTR { fchmod(backupDescriptor, 0o600) }
             }
         }
         return true
+    }
+
+    /// Lists entry names directly inside a verified private directory without following symlinks.
+    /// Returns `nil` when the path is missing, a symlink, not owned by `getuid()`, or unreadable.
+    public static func listDirectoryEntriesWithoutFollowingSymlinks(at directoryURL: URL) -> [String]? {
+        guard let path = normalizedDirectoryPath(for: directoryURL) else {
+            return nil
+        }
+        let directoryDescriptor = retryOnEINTR {
+            open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard directoryDescriptor >= 0 else {
+            return nil
+        }
+        guard isOwnedDirectory(directoryDescriptor) else {
+            close(directoryDescriptor)
+            return nil
+        }
+        guard let dirStream = fdopendir(directoryDescriptor) else {
+            close(directoryDescriptor)
+            return nil
+        }
+        defer { closedir(dirStream) }
+
+        var entries: [String] = []
+        while true {
+            errno = 0
+            guard let entryPointer = readdir(dirStream) else {
+                if errno != 0 {
+                    return nil
+                }
+                break
+            }
+            let nameLength = Int(entryPointer.pointee.d_namlen)
+            let name = withUnsafePointer(to: &entryPointer.pointee.d_name) { namePointer in
+                namePointer.withMemoryRebound(to: CChar.self, capacity: nameLength + 1) { cChars in
+                    String(cString: cChars)
+                }
+            }
+            if name == "." || name == ".." {
+                continue
+            }
+            entries.append(name)
+        }
+        return entries
     }
 
     /// Checks whether a file entry exists directly inside a verified private directory
@@ -371,7 +503,9 @@ public enum BuferPrivateStorage {
             return (false, false)
         }
 
-        let directoryDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryDescriptor = retryOnEINTR {
+            open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
         guard directoryDescriptor >= 0 else {
             let code = errno
             if code == ENOENT || code == ENOTDIR {
@@ -381,10 +515,7 @@ public enum BuferPrivateStorage {
         }
         defer { close(directoryDescriptor) }
 
-        var dirStat = stat()
-        guard fstat(directoryDescriptor, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR,
-              dirStat.st_uid == getuid() else {
+        guard isOwnedDirectory(directoryDescriptor) else {
             return (false, false)
         }
 
@@ -405,11 +536,17 @@ public enum BuferPrivateStorage {
         guard !fileName.isEmpty, !fileName.contains("/"), fileName != ".", fileName != ".." else {
             return false
         }
-        let directoryDescriptor = open(blobsDirectoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryDescriptor = retryOnEINTR {
+            open(blobsDirectoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
         guard directoryDescriptor >= 0 else {
             return false
         }
         defer { close(directoryDescriptor) }
+
+        guard isOwnedDirectory(directoryDescriptor) else {
+            return false
+        }
 
         let result = unlinkat(directoryDescriptor, fileName, 0)
         if result == 0 {

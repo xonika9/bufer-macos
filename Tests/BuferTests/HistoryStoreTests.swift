@@ -889,4 +889,47 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(freshResult.linkMetadata?.pageTitle, "New Title")
     }
+
+    func testSymlinkedBlobsAndSupportDirectoriesPreventOrphanCleanupAndFailClosed() throws {
+        let parent = try makeDirectory()
+
+        // 1. Symlinked blobs/ directory must cause cleanupOrphanBlobs() to return 0 without touching target files.
+        let supportWithSymlinkBlobs = parent.appendingPathComponent("support-symlink-blobs", isDirectory: true)
+        let blobsStore = HistoryStore(directoryURL: supportWithSymlinkBlobs)
+        let blobsURL = supportWithSymlinkBlobs.appendingPathComponent("blobs", isDirectory: true)
+        try FileManager.default.removeItem(at: blobsURL)
+
+        let outsideTarget = parent.appendingPathComponent("outside-blobs", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideTarget, withIntermediateDirectories: true)
+        let outsideFile = outsideTarget.appendingPathComponent("victim.png")
+        let outsideSentinel = Data("do-not-delete".utf8)
+        try outsideSentinel.write(to: outsideFile)
+        try FileManager.default.createSymbolicLink(at: blobsURL, withDestinationURL: outsideTarget)
+
+        XCTAssertNil(BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: blobsURL))
+        XCTAssertEqual(blobsStore.cleanupOrphanBlobs(), 0)
+        XCTAssertEqual(try Data(contentsOf: outsideFile), outsideSentinel)
+        XCTAssertEqual(directoryEntryNames(at: outsideTarget), ["victim.png"])
+
+        // 2. Support directory replaced by a symlink after init must make hasPreservedCorruptManifestLocked()
+        // fail closed so cleanupOrphanBlobs() returns 0 even when target blobs/ is a real directory.
+        let supportPath = parent.appendingPathComponent("support-swapped", isDirectory: true)
+        let swappedStore = HistoryStore(directoryURL: supportPath)
+        let orphanName = "orphan-inside-target.png"
+        let orphanSentinel = Data("keep-me".utf8)
+        try orphanSentinel.write(
+            to: supportPath.appendingPathComponent("blobs", isDirectory: true).appendingPathComponent(orphanName)
+        )
+
+        let relocatedSupport = parent.appendingPathComponent("relocated-support", isDirectory: true)
+        try FileManager.default.moveItem(at: supportPath, to: relocatedSupport)
+        try FileManager.default.createSymbolicLink(at: supportPath, withDestinationURL: relocatedSupport)
+
+        XCTAssertNil(BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: supportPath))
+        XCTAssertEqual(swappedStore.cleanupOrphanBlobs(), 0)
+        let relocatedOrphan = relocatedSupport
+            .appendingPathComponent("blobs", isDirectory: true)
+            .appendingPathComponent(orphanName)
+        XCTAssertEqual(try Data(contentsOf: relocatedOrphan), orphanSentinel)
+    }
 }
