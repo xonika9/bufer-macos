@@ -2,6 +2,7 @@
 
 "history.title" = "История буфера обмена";
 "history.searchPlaceholder" = "Начните вводить для поиска…";
+"history.search.clear" = "Очистить поиск";
 "history.filter.all" = "Все типы";
 "history.filter.text" = "Текст";
 "history.filter.link" = "Ссылки";
@@ -16,6 +17,7 @@
 "history.empty.detail" = "Скопируйте что-нибудь, и запись появится здесь.";
 "history.emptySearch.title" = "Ничего не найдено";
 "history.emptySearch.detail" = "Попробуйте изменить запрос или фильтр.";
+"history.emptySearch.reset" = "Сбросить фильтр";
 "history.action.pasteTo" = "Вставить в %@";
 "history.action.copy" = "Копировать";
 "history.action.copyHint" = "Разрешите Универсальный доступ в настройках, чтобы Enter сразу вставлял.";
@@ -46,6 +48,7 @@
 "entry.dimensionsValue" = "%d × %d";
 "entry.unknownSource" = "Неизвестный источник";
 "entry.imagePreview" = "Превью изображения";
+"entry.pinned" = "Закреплено";
 "entry.color.formats" = "Форматы";
 "entry.file.path" = "Путь";
 "entry.file.unavailable" = "Файл недоступен";
@@ -69,6 +72,7 @@
 
 "actions.menuTitle" = "Действия";
 "actions.searchPlaceholder" = "Поиск действий…";
+"actions.search.clear" = "Очистить поиск действий";
 "actions.noMatches" = "Подходящих действий нет";
 "actions.paste" = "Вставить";
 "actions.pastePlainText" = "Вставить без форматирования";

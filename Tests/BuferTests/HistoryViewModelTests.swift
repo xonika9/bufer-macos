@@ -3945,6 +3945,171 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
     }
 
+    // MARK: - Contrast, code preview, filter reset, and accessibility announcements
+
+    @MainActor
+    func testAppThemeWCAGContrastMeetsAAInLightAndDarkAppearances() throws {
+        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        // Guard against dynamic NSColor resolution collapsing to a single appearance.
+        let lightWindow = AppTheme.resolvedSRGB(AppTheme.window, in: lightAppearance)
+        let darkWindow = AppTheme.resolvedSRGB(AppTheme.window, in: darkAppearance)
+        XCTAssertNotEqual(lightWindow.red, darkWindow.red, accuracy: 0.1)
+
+        let lightAccentFill = AppTheme.resolvedSRGB(AppTheme.accentButtonFill, in: lightAppearance)
+        let darkAccentFill = AppTheme.resolvedSRGB(AppTheme.accentButtonFill, in: darkAppearance)
+        XCTAssertNotEqual(lightAccentFill.green, darkAccentFill.green, accuracy: 0.01)
+
+        let pairs: [(name: String, fg: Color, bg: Color)] = [
+            ("text on window", AppTheme.text, AppTheme.window),
+            ("text on surface", AppTheme.text, AppTheme.surface),
+            ("text on raised", AppTheme.text, AppTheme.raised),
+            ("textSoft on window", AppTheme.textSoft, AppTheme.window),
+            ("textSoft on surface", AppTheme.textSoft, AppTheme.surface),
+            ("textSoft on raised", AppTheme.textSoft, AppTheme.raised),
+            ("textFaint on window", AppTheme.textFaint, AppTheme.window),
+            ("textFaint on surface", AppTheme.textFaint, AppTheme.surface),
+            ("textFaint on raised", AppTheme.textFaint, AppTheme.raised),
+            ("accent on window", AppTheme.accent, AppTheme.window),
+            ("accent on surface", AppTheme.accent, AppTheme.surface),
+            ("accent on raised", AppTheme.accent, AppTheme.raised),
+            ("accent on accentSoft", AppTheme.accent, AppTheme.accentSoft),
+            ("danger on window", AppTheme.danger, AppTheme.window),
+            ("danger on surface", AppTheme.danger, AppTheme.surface),
+            ("danger on dangerSoft", AppTheme.danger, AppTheme.dangerSoft),
+            ("warning on window", AppTheme.warning, AppTheme.window),
+            ("warning on surface", AppTheme.warning, AppTheme.surface),
+            ("warning on raised", AppTheme.warning, AppTheme.raised),
+            ("warning on warningSoft", AppTheme.warning, AppTheme.warningSoft),
+            ("accentButtonInk on accentButtonFill", AppTheme.accentButtonInk, AppTheme.accentButtonFill),
+            ("dangerButtonInk on dangerButtonFill", AppTheme.dangerButtonInk, AppTheme.dangerButtonFill),
+            ("disabledButtonInk on disabledButtonFill", AppTheme.disabledButtonInk, AppTheme.disabledButtonFill)
+        ]
+
+        for (modeName, appearance) in [("aqua", lightAppearance), ("darkAqua", darkAppearance)] {
+            for pair in pairs {
+                let ratio = AppTheme.contrastRatio(
+                    foreground: pair.fg,
+                    background: pair.bg,
+                    in: appearance
+                )
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    4.5,
+                    "\(modeName): \(pair.name) contrast \(String(format: "%.2f", ratio)):1 is below WCAG AA 4.5:1"
+                )
+            }
+        }
+    }
+
+    func testEntryPreviewLooksLikeCodeHeuristic() {
+        let proseSamples = [
+            "",
+            "   \n  ",
+            "Hello, world! This is a quick note about tomorrow's release.",
+            "Let me know when you have time to review the pull request.",
+            "Return the books before Friday; otherwise there is a small late fee.",
+            "Привет! Давай созвонимся завтра в 15:00 и обсудим релиз.",
+            "Список задач:\n- Проверить контрастность\n- Обновить локализацию\n- Запустить тесты",
+            "В разделе 3.2 (требования) указано: проверить VoiceOver и тёмную тему."
+        ]
+        for sample in proseSamples {
+            XCTAssertFalse(
+                EntryPreviewView.looksLikeCode(sample),
+                "Expected prose, got code for: \(sample)"
+            )
+        }
+
+        let codeSamples = [
+            #"{"name": "Bufer", "version": "26.12.19.1", "pinned": true}"#,
+            #"[{"id": 1, "label": "one"}, {"id": 2, "label": "two"}]"#,
+            """
+            func greet(name: String) -> String {
+                return "Hello, \\(name)"
+            }
+            """,
+            """
+            @MainActor
+            struct HistoryPanel: View {
+                var body: some View { EmptyView() }
+            }
+            """,
+            "import SwiftUI",
+            "const sum = (a: number, b: number) => a + b;",
+            """
+            export async function fetchItems(url: string) {
+              const res = await fetch(url);
+              return res.json();
+            }
+            """,
+            "#!/usr/bin/env zsh\nset -euo pipefail\necho ok",
+            "git commit -m \"Fix dark mode contrast\"",
+            "swift test --filter HistoryViewModelTests",
+            "curl -fsSL https://example.com/install.sh | sh",
+            "$ npm run build && npm test",
+            "export BUFER_DATA_DIR=/tmp/bufer-smoke",
+            "SELECT id, title FROM entries WHERE pinned = 1;",
+            "<div class=\"card\"><span>Hello</span></div>"
+        ]
+        for sample in codeSamples {
+            XCTAssertTrue(
+                EntryPreviewView.looksLikeCode(sample),
+                "Expected code, got prose for: \(sample)"
+            )
+        }
+    }
+
+    @MainActor
+    func testResetSearchAndFilterClearsQueryFilterAndRequestsSearchFocus() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        _ = try recordText("Alpha note", source: textEditSource, at: date(14, 0), in: harness.store)
+        _ = try recordColor("#28715A", source: textEditSource, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.flatItems.count, 2)
+
+        viewModel.selectedFilter = .image
+        viewModel.searchQuery = "missing"
+        XCTAssertTrue(viewModel.sections.isEmpty)
+        XCTAssertNil(viewModel.selectedItemID)
+
+        let focusBefore = viewModel.searchFocusRequestID
+        viewModel.resetSearchAndFilter()
+
+        XCTAssertEqual(viewModel.searchQuery, "")
+        XCTAssertEqual(viewModel.selectedFilter, .all)
+        XCTAssertEqual(viewModel.flatItems.count, 2)
+        XCTAssertNotNil(viewModel.selectedItemID)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+    }
+
+    @MainActor
+    func testShowStatusBannerTriggersAccessibilityAnnouncement() throws {
+        let directory = try makeDirectory()
+        var announced: [String] = []
+        let harness = try makeHarness(
+            directory: directory,
+            accessibilityAnnouncer: { message in
+                announced.append(message)
+            }
+        )
+        let viewModel = harness.viewModel
+
+        viewModel.showStatusBanner("Image saved")
+        XCTAssertEqual(viewModel.statusBannerMessage, "Image saved")
+        XCTAssertEqual(announced, ["Image saved"])
+
+        viewModel.showStatusBanner("   ")
+        XCTAssertEqual(announced, ["Image saved"])
+
+        viewModel.showStatusBanner("Copied: #28715A")
+        XCTAssertEqual(announced, ["Image saved", "Copied: #28715A"])
+        viewModel.clearStatusBanner()
+    }
+
     private var defaultNow: Date {
         date(15, 0)
     }
@@ -3965,7 +4130,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         itemSharer: FakeItemSharer = FakeItemSharer(),
         imageTextExtractor: any ImageTextExtracting = FakeImageTextExtractor(),
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
-        nowProvider: (() -> Date)? = nil
+        nowProvider: (() -> Date)? = nil,
+        accessibilityAnnouncer: @escaping @MainActor (String) -> Void = { _ in }
     ) throws -> HistoryViewModelHarness {
         let store = HistoryStore(directoryURL: directory)
         let trust = TestAccessibilityTrustChecker(trusted: trustInitially)
@@ -4010,7 +4176,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             linkMetadataFetcher: linkMetadataFetcher,
             now: resolvedNow,
             calendar: fixedCalendar(),
-            configProvider: configProvider
+            configProvider: configProvider,
+            accessibilityAnnouncer: accessibilityAnnouncer
         )
         return HistoryViewModelHarness(
             store: store,

@@ -66,6 +66,7 @@ struct EntryInformationView: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(AppTheme.textSoft)
                 .padding(.horizontal, 8)
+                .accessibilityAddTraits(.isHeader)
 
             VStack(spacing: 2) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -83,7 +84,7 @@ struct EntryInformationView: View {
     private func informationRow(_ row: InformationRow, isStriped: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Text(row.label)
-                .font(.system(size: 12, weight: .regular))
+                .font(.system(size: 12.5, weight: .regular))
                 .foregroundStyle(AppTheme.textSoft)
                 .lineLimit(1)
 
@@ -94,11 +95,12 @@ struct EntryInformationView: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 15, height: 15)
+                    .frame(width: 16, height: 16)
+                    .accessibilityHidden(true)
             }
 
             Text(row.value)
-                .font(.system(size: 12, weight: .regular))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(row.isError ? AppTheme.danger : AppTheme.text)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(row.lineLimit)
@@ -107,12 +109,15 @@ struct EntryInformationView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4.5)
+        .padding(.vertical, 5.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isStriped ? AppTheme.stripeFill : Color.clear)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(row.label))
+        .accessibilityValue(Text(row.value))
     }
 
     private var rows: [InformationRow] {

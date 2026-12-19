@@ -53,6 +53,7 @@ struct HistoryKeycapView: View {
                 RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                     .stroke(AppTheme.hairline, lineWidth: 1)
             )
+            .accessibilityHidden(true)
     }
 }
 
@@ -150,8 +151,13 @@ struct ActionsMenuView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
                             .foregroundStyle(AppTheme.textFaint)
+                            .accessibilityHidden(true)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("history.actionsSearchClearButton")
+                    .accessibilityLabel(
+                        Text(appLocalized("actions.search.clear", fallback: "Clear actions search"))
+                    )
                 }
             }
             .padding(.horizontal, 14)
@@ -191,6 +197,7 @@ struct ActionsMenuView: View {
             HStack(spacing: 9) {
                 actionIcon(for: action, targetIcon: targetIcon)
                     .frame(width: 17, height: 17)
+                    .accessibilityHidden(true)
 
                 Text(action.title)
                     .font(.system(size: 13, weight: .regular))
@@ -220,6 +227,7 @@ struct ActionsMenuView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("history.action.\(action.id)")
         .accessibilityLabel(Text(action.title))
+        .accessibilityAddTraits(index == model.selectedActionIndex ? [.isButton, .isSelected] : [.isButton])
         .onHover { hovering in
             if hovering && hoverArmed && model.selectedActionIndex != index {
                 model.selectedActionIndex = index
@@ -261,6 +269,7 @@ struct TypeFilterMenuView: View {
                             .font(.system(size: 11.5, weight: .medium))
                             .frame(width: 16)
                             .foregroundStyle(AppTheme.textSoft)
+                            .accessibilityHidden(true)
 
                         Text(titleProvider(filter))
                             .font(.system(size: 12.5, weight: .medium))
@@ -273,6 +282,7 @@ struct TypeFilterMenuView: View {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(AppTheme.accent)
+                                .accessibilityHidden(true)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -286,6 +296,10 @@ struct TypeFilterMenuView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("history.filterOption.\(filter.rawValue)")
+                .accessibilityLabel(Text(titleProvider(filter)))
+                .accessibilityAddTraits(
+                    filter == model.selectedFilter ? [.isButton, .isSelected] : [.isButton]
+                )
                 .onHover { hovering in
                     if hovering && hoverArmed && model.selectedFilterIndex != index {
                         model.selectedFilterIndex = index

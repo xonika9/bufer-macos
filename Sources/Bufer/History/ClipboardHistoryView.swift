@@ -152,6 +152,7 @@ struct ClipboardHistoryView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(AppTheme.textFaint)
+                    .accessibilityHidden(true)
 
                 SingleLineSearchField(
                     text: Binding(
@@ -175,10 +176,11 @@ struct ClipboardHistoryView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
                             .foregroundStyle(AppTheme.textFaint)
+                            .accessibilityHidden(true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("history.searchClearButton")
-                    .accessibilityLabel(Text(appLocalized("confirm.cancel", fallback: "Cancel")))
+                    .accessibilityLabel(Text(appLocalized("history.search.clear", fallback: "Clear search")))
                 }
             }
 
@@ -192,24 +194,35 @@ struct ClipboardHistoryView: View {
     }
 
     private var filterButton: some View {
-        Button {
+        let isFilterActive = model.selectedFilter != .all
+        return Button {
             model.toggleFilterMenu()
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 12, weight: .medium))
+                    .accessibilityHidden(true)
                 Text(filterTitle(model.selectedFilter))
-                    .font(.system(size: 13, weight: .regular))
+                    .font(.system(size: 13, weight: isFilterActive ? .medium : .regular))
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(AppTheme.textFaint)
+                    .foregroundStyle(isFilterActive ? AppTheme.accent : AppTheme.textFaint)
+                    .accessibilityHidden(true)
             }
-            .foregroundStyle(AppTheme.textSoft)
+            .foregroundStyle(isFilterActive ? AppTheme.accent : AppTheme.textSoft)
             .padding(.horizontal, 8)
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isFilterHovering || model.isFilterMenuOpen ? AppTheme.hoverTint : Color.clear)
+                    .fill(
+                        isFilterActive
+                            ? AppTheme.accentSoft
+                            : (isFilterHovering || model.isFilterMenuOpen ? AppTheme.hoverTint : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isFilterActive ? AppTheme.accent.opacity(0.25) : Color.clear, lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
@@ -247,6 +260,7 @@ struct ClipboardHistoryView: View {
             Image(systemName: isEmptyHistory ? "clipboard" : "magnifyingglass")
                 .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(AppTheme.textFaint)
+                .accessibilityHidden(true)
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(AppTheme.text)
@@ -254,6 +268,27 @@ struct ClipboardHistoryView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(AppTheme.textSoft)
                 .multilineTextAlignment(.center)
+            if !isEmptyHistory {
+                Button {
+                    model.resetSearchAndFilter()
+                } label: {
+                    Text(appLocalized("history.emptySearch.reset", fallback: "Reset Filter"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(AppTheme.accentSoft)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .padding(.top, 4)
+                .accessibilityIdentifier("history.emptySearch.resetButton")
+                .accessibilityLabel(Text(appLocalized("history.emptySearch.reset", fallback: "Reset Filter")))
+            }
         }
         .padding(.horizontal, 32)
         .padding(.bottom, 48)
@@ -350,6 +385,7 @@ struct ClipboardHistoryView: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 6)
                 .padding(.bottom, 4)
+                .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -407,6 +443,7 @@ struct ClipboardHistoryView: View {
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(Color.white)
                     )
+                    .accessibilityHidden(true)
 
                 Text(appLocalized("settings.appName", fallback: "Bufer"))
                     .font(.system(size: 12.5, weight: .medium))
