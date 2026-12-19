@@ -145,6 +145,73 @@ final class InstanceLockTests: XCTestCase {
         XCTAssertTrue((try? FileManager.default.contentsOfDirectory(atPath: victim.path).isEmpty) ?? false)
     }
 
+    func testAcquireRetriesWhenLockFileIsUnlinkedAndRecreatedDuringFlock() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockUnlinkRetry")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("instance.lock")
+        let attempts = LockedCounter()
+
+        let lock = InstanceLock(url: lockURL) { descriptor, operation in
+            if attempts.increment() == 1 {
+                _ = unlink(lockURL.path)
+                try? Data().write(to: lockURL)
+            }
+            return flock(descriptor, operation)
+        }
+
+        XCTAssertTrue(try lock.acquire())
+        defer { lock.release() }
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertTrue(lock.isHeld)
+
+        // A second lock must contend on the live on-disk inode, proving the first
+        // lock did not settle for the unlinked orphan inode.
+        let rival = InstanceLock(url: lockURL)
+        XCTAssertFalse(try rival.acquire())
+        XCTAssertFalse(rival.isHeld)
+    }
+
+    func testAcquirePreventsSplitBrainWhenRivalReplacesAndLocksFileDuringFlock() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockSplitBrain")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("instance.lock")
+        let attempts = LockedCounter()
+        let rivalBox = UncheckedBox(InstanceLock(url: lockURL))
+        defer { rivalBox.value.release() }
+
+        let first = InstanceLock(url: lockURL) { descriptor, operation in
+            if attempts.increment() == 1 {
+                _ = unlink(lockURL.path)
+                XCTAssertTrue((try? rivalBox.value.acquire()) == true)
+            }
+            return flock(descriptor, operation)
+        }
+
+        XCTAssertFalse(try first.acquire())
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertFalse(first.isHeld)
+        XCTAssertTrue(rivalBox.value.isHeld)
+    }
+
+    func testAcquireThrowsAfterBoundedRetriesOnPersistentUnlinkRace() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockPersistentRace")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("instance.lock")
+        let attempts = LockedCounter()
+
+        let lock = InstanceLock(url: lockURL) { descriptor, operation in
+            _ = attempts.increment()
+            _ = unlink(lockURL.path)
+            return flock(descriptor, operation)
+        }
+
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(error as? InstanceLock.Failure, .unavailableLockFile)
+        }
+        XCTAssertEqual(attempts.count, InstanceLock.maxAcquireAttempts)
+        XCTAssertFalse(lock.isHeld)
+    }
+
     private func lstatItem(at url: URL) throws -> stat {
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
@@ -210,6 +277,48 @@ final class InstanceIdentityTests: XCTestCase {
         XCTAssertEqual(nameA, nameAEquivalent)
         XCTAssertNotEqual(nameA, nameB)
     }
+
+    func testActivationNotificationNameCanonicalizesSymlinkedAndRealPaths() throws {
+        let root = try makeTestDirectory(prefix: "BuferIdentitySymlink")
+        defer { removeTestDirectory(root) }
+        let realDirectory = root.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDirectory, withIntermediateDirectories: true)
+        let symlinkDirectory = root.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDirectory, withDestinationURL: realDirectory)
+
+        let realName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: [BuferConstants.dataDirectoryEnvironmentKey: realDirectory.path]
+        )
+        let symlinkName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: [BuferConstants.dataDirectoryEnvironmentKey: symlinkDirectory.path]
+        )
+        XCTAssertEqual(realName, symlinkName)
+
+        let realPendingLeaf = realDirectory.appendingPathComponent("pending", isDirectory: true)
+        let symlinkPendingLeaf = symlinkDirectory.appendingPathComponent("pending", isDirectory: true)
+        let realPendingName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: [BuferConstants.dataDirectoryEnvironmentKey: realPendingLeaf.path]
+        )
+        let symlinkPendingName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: [BuferConstants.dataDirectoryEnvironmentKey: symlinkPendingLeaf.path]
+        )
+        XCTAssertEqual(realPendingName, symlinkPendingName)
+
+        let uniqueLeaf = "BuferTmpAlias-\(UUID().uuidString)"
+        let tmpName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: [BuferConstants.dataDirectoryEnvironmentKey: "/tmp/\(uniqueLeaf)"]
+        )
+        let privateTmpName = InstanceIdentity.activationNotificationName(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: [BuferConstants.dataDirectoryEnvironmentKey: "/private/tmp/\(uniqueLeaf)"]
+        )
+        XCTAssertEqual(tmpName, privateTmpName)
+    }
 }
 
 final class DistributedActivationChannelTests: XCTestCase {
@@ -231,6 +340,28 @@ final class DistributedActivationChannelTests: XCTestCase {
 
         center.deliver(name)
         XCTAssertEqual(received.count, 1)
+    }
+
+    func testObserveActivationRequestsReplacesPriorObserverWithoutDuplicates() {
+        let center = NotificationCenterSpy()
+        let name = Notification.Name("dev.gotacat.Bufer.activateRunningInstance.replace")
+        let firstReceived = LockedCounter()
+        let secondReceived = LockedCounter()
+
+        do {
+            let channel = DistributedActivationChannel(name: name, center: center)
+            channel.observeActivationRequests { firstReceived.increment() }
+            XCTAssertEqual(center.activeObserverCount, 1)
+
+            channel.observeActivationRequests { secondReceived.increment() }
+            XCTAssertEqual(center.activeObserverCount, 1)
+
+            center.deliver(name)
+            XCTAssertEqual(firstReceived.count, 0)
+            XCTAssertEqual(secondReceived.count, 1)
+        }
+
+        XCTAssertEqual(center.activeObserverCount, 0)
     }
 }
 
@@ -306,6 +437,40 @@ final class SingleInstanceGateTests: XCTestCase {
         XCTAssertEqual(channel.postedRequests, 0)
         XCTAssertEqual(channel.observerCount, 0)
     }
+
+    func testSleepWithEINTRRetryResumesWithRemainingTime() {
+        var recordedRequests: [(Int, Int)] = []
+        let remainingPlan: [timespec] = [
+            timespec(tv_sec: 0, tv_nsec: 150_000_000),
+            timespec(tv_sec: 0, tv_nsec: 40_000_000)
+        ]
+
+        SingleInstanceGate.sleepWithEINTRRetry(.milliseconds(250)) { request, remaining in
+            recordedRequests.append((request.pointee.tv_sec, request.pointee.tv_nsec))
+            let callIndex = recordedRequests.count - 1
+            if callIndex < remainingPlan.count {
+                remaining?.pointee = remainingPlan[callIndex]
+                errno = EINTR
+                return -1
+            }
+            return 0
+        }
+
+        XCTAssertEqual(recordedRequests.count, 3)
+        XCTAssertEqual(recordedRequests[0].0, 0)
+        XCTAssertEqual(recordedRequests[0].1, 250_000_000)
+        XCTAssertEqual(recordedRequests[1].0, 0)
+        XCTAssertEqual(recordedRequests[1].1, 150_000_000)
+        XCTAssertEqual(recordedRequests[2].0, 0)
+        XCTAssertEqual(recordedRequests[2].1, 40_000_000)
+
+        var zeroCalls = 0
+        SingleInstanceGate.sleepWithEINTRRetry(.zero) { _, _ in
+            zeroCalls += 1
+            return 0
+        }
+        XCTAssertEqual(zeroCalls, 0)
+    }
 }
 
 @MainActor
@@ -319,6 +484,13 @@ private func makeGate(
         channel: channel,
         sleep: sleep
     )
+}
+
+private final class UncheckedBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) {
+        self.value = value
+    }
 }
 
 private final class LockedCounter: @unchecked Sendable {
@@ -397,6 +569,12 @@ private final class NotificationCenterSpy: InstanceNotificationCenter, @unchecke
         lock.lock()
         defer { lock.unlock() }
         return postedNotifications
+    }
+
+    var activeObserverCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return observers.count
     }
 
     func addObserver(

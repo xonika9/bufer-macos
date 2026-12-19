@@ -10,6 +10,8 @@ final class InstanceLock {
         case unavailableLockFile
     }
 
+    static let maxAcquireAttempts = 8
+
     private let url: URL
     private let fileManager: FileManager
     private let expectedOwnerUID: uid_t
@@ -61,51 +63,78 @@ final class InstanceLock {
             throw Failure.unavailableLockFile
         }
 
-        var opened: Int32
-        repeat {
-            opened = openat(
-                directoryDescriptor,
-                fileName,
-                O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-                0o600
-            )
-        } while opened < 0 && errno == EINTR
+        for _ in 0..<Self.maxAcquireAttempts {
+            var opened: Int32
+            repeat {
+                opened = openat(
+                    directoryDescriptor,
+                    fileName,
+                    O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                    0o600
+                )
+            } while opened < 0 && errno == EINTR
 
-        guard opened >= 0 else {
-            throw Failure.unavailableLockFile
-        }
+            guard opened >= 0 else {
+                throw Failure.unavailableLockFile
+            }
 
-        var fileStat = stat()
-        guard fstat(opened, &fileStat) == 0,
-              (fileStat.st_mode & S_IFMT) == S_IFREG,
-              fileStat.st_uid == expectedOwnerUID else {
-            close(opened)
-            throw Failure.unavailableLockFile
-        }
-
-        if (fileStat.st_mode & 0o7777) != 0o600 {
-            guard fchmod(opened, 0o600) == 0 else {
+            var fileStat = stat()
+            guard fstat(opened, &fileStat) == 0,
+                  (fileStat.st_mode & S_IFMT) == S_IFREG,
+                  fileStat.st_uid == expectedOwnerUID else {
                 close(opened)
                 throw Failure.unavailableLockFile
             }
-        }
 
-        var locked: Int32
-        repeat {
-            locked = flockOperation(opened, LOCK_EX | LOCK_NB)
-        } while locked != 0 && errno == EINTR
-
-        if locked != 0 {
-            let error = errno
-            close(opened)
-            guard error == EWOULDBLOCK else {
-                throw Failure.unavailableLockFile
+            if (fileStat.st_mode & 0o7777) != 0o600 {
+                guard fchmod(opened, 0o600) == 0 else {
+                    close(opened)
+                    throw Failure.unavailableLockFile
+                }
             }
-            return false
+
+            var locked: Int32
+            repeat {
+                locked = flockOperation(opened, LOCK_EX | LOCK_NB)
+            } while locked != 0 && errno == EINTR
+
+            if locked != 0 {
+                let error = errno
+                close(opened)
+                guard error == EWOULDBLOCK else {
+                    throw Failure.unavailableLockFile
+                }
+                return false
+            }
+
+            // Re-verify the path still resolves to the locked inode so an unlink/replace
+            // between `openat` and `flock` cannot leave two instances holding distinct inodes.
+            var pathStat = stat()
+            var statResult: Int32
+            repeat {
+                statResult = fstatat(directoryDescriptor, fileName, &pathStat, AT_SYMLINK_NOFOLLOW)
+            } while statResult != 0 && errno == EINTR
+
+            if statResult == 0 {
+                if (pathStat.st_mode & S_IFMT) == S_IFREG,
+                   pathStat.st_dev == fileStat.st_dev,
+                   pathStat.st_ino == fileStat.st_ino {
+                    descriptor = opened
+                    return true
+                }
+                close(opened)
+                continue
+            }
+
+            let statError = errno
+            close(opened)
+            if statError == ENOENT {
+                continue
+            }
+            throw Failure.unavailableLockFile
         }
 
-        descriptor = opened
-        return true
+        throw Failure.unavailableLockFile
     }
 
     func release() {
@@ -137,11 +166,27 @@ enum InstanceIdentity {
         bundleIdentifier: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Notification.Name {
-        let supportPath = BuferConstants.supportDirectoryURL(environment: environment)
-            .standardizedFileURL.path
+        let supportPath = canonicalSupportPath(
+            for: BuferConstants.supportDirectoryURL(environment: environment)
+        )
         let digest = BuferHashing.sha256Hex(supportPath)
         let suffix = String(digest.prefix(16))
         return Notification.Name("\(bundleIdentifier).activateRunningInstance.\(suffix)")
+    }
+
+    private static func canonicalSupportPath(for url: URL) -> String {
+        let fileManager = FileManager.default
+        var current = url.standardizedFileURL
+        var missingComponents: [String] = []
+        while current.path != "/" && !fileManager.fileExists(atPath: current.path) {
+            missingComponents.append(current.lastPathComponent)
+            current.deleteLastPathComponent()
+        }
+        var resolved = current.resolvingSymlinksInPath().standardizedFileURL
+        for component in missingComponents.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path
     }
 }
 
@@ -188,6 +233,10 @@ final class DistributedActivationChannel: InstanceActivationChannel {
     }
 
     func observeActivationRequests(_ handler: @escaping @Sendable () -> Void) {
+        if let existingObserver = observer {
+            center.removeObserver(existingObserver)
+            observer = nil
+        }
         observer = center.addObserver(
             forName: name,
             object: nil,
@@ -262,17 +311,33 @@ final class SingleInstanceGate {
         )
     }
 
+    nonisolated static func sleepWithEINTRRetry(
+        _ duration: Duration,
+        nanosleepOperation: (UnsafePointer<timespec>, UnsafeMutablePointer<timespec>?) -> Int32 = Darwin.nanosleep
+    ) {
+        guard duration > .zero else {
+            return
+        }
+        let (seconds, attoseconds) = duration.components
+        var request = timespec(
+            tv_sec: Int(seconds),
+            tv_nsec: Int(attoseconds / 1_000_000_000)
+        )
+        guard request.tv_sec > 0 || request.tv_nsec > 0 else {
+            return
+        }
+        var remaining = timespec()
+        while nanosleepOperation(&request, &remaining) == -1 && errno == EINTR {
+            request = remaining
+            remaining = timespec()
+        }
+    }
+
     init(
         lock: InstanceLock,
         channel: any InstanceActivationChannel,
         sleep: @escaping @Sendable (Duration) -> Void = { duration in
-            let nanoseconds = duration.components.seconds * 1_000_000_000
-                + duration.components.attoseconds / 1_000_000_000
-            var request = timespec(
-                tv_sec: Int(nanoseconds / 1_000_000_000),
-                tv_nsec: Int(nanoseconds % 1_000_000_000)
-            )
-            nanosleep(&request, nil)
+            SingleInstanceGate.sleepWithEINTRRetry(duration)
         }
     ) {
         self.lock = lock

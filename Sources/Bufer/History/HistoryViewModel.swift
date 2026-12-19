@@ -813,6 +813,15 @@ final class HistoryViewModel {
         activeImageExtractionTask = nil
     }
 
+    func cancelBackgroundWork() {
+        for entry in inFlightLinkMetadataTasks.values {
+            entry.task.cancel()
+        }
+        inFlightLinkMetadataTasks.removeAll()
+        cancelPendingImageExtraction()
+        clearStatusBanner()
+    }
+
     func requestSearchFocus() {
         searchFocusRequestID &+= 1
     }
