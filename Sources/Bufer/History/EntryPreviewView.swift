@@ -85,13 +85,9 @@ struct EntryPreviewView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if preview.isTruncated {
                 Text(
-                    String(
-                        format: appLocalized(
-                            "entry.preview.truncated",
-                            fallback: "Showing first %@ of %@ characters"
-                        ),
-                        String(Self.maxPreviewCharacters),
-                        String(item.characterCount > 0 ? item.characterCount : fullContent.count)
+                    HistoryFormatting.truncatedPreviewNotice(
+                        shown: Self.maxPreviewCharacters,
+                        total: item.characterCount > 0 ? item.characterCount : fullContent.count
                     )
                 )
                 .font(.system(size: 10.5))
@@ -272,14 +268,9 @@ struct EntryPreviewView: View {
                                     .font(.system(size: 11))
                                     .foregroundStyle(AppTheme.textFaint)
                             } else if item.files.count > 1 {
-                                Text(
-                                    String(
-                                        format: appLocalized("entry.multiFileCount", fallback: "%d files"),
-                                        item.files.count
-                                    )
-                                )
-                                .font(.system(size: 11))
-                                .foregroundStyle(AppTheme.textFaint)
+                                Text(HistoryFormatting.multiFileCount(item.files.count))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(AppTheme.textFaint)
                             }
                         }
                         Spacer(minLength: 0)
@@ -316,14 +307,9 @@ struct EntryPreviewView: View {
                                 }
                             }
                             if item.files.count > 6 {
-                                Text(
-                                    String(
-                                        format: appLocalized("entry.multiFileMore", fallback: "+%d more"),
-                                        item.files.count - 6
-                                    )
-                                )
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(AppTheme.textSoft)
+                                Text(HistoryFormatting.multiFileMore(item.files.count - 6))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(AppTheme.textSoft)
                             }
                         }
                         .padding(10)
@@ -465,7 +451,7 @@ private struct ColorFormatCopyRow: View {
         .onHover { hovering in
             isHovering = hovering
         }
-        .help("\(appLocalized("actions.copy", fallback: "Copy")) \(label)")
+        .help(HistoryFormatting.copyColorFormatHelp(label))
         .accessibilityIdentifier("history.colorFormat.\(label.lowercased())")
         .accessibilityLabel(Text("\(label): \(value)"))
     }

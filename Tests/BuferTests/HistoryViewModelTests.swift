@@ -765,6 +765,63 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(HistoryFormatting.typeTitle(.link), appLocalized("type.link", fallback: "Link"))
     }
 
+    @MainActor
+    func testHistoryFormattingUsesLocaleCountsSafeInt32DimensionsAndLocalizedTemplates() {
+        XCTAssertEqual(HistoryFormatting.count(20_000), 20_000.formatted())
+        XCTAssertEqual(
+            HistoryFormatting.truncatedPreviewNotice(shown: 20_000, total: 25_123),
+            String(
+                format: appLocalized("entry.preview.truncated", fallback: "Showing first %@ of %@ characters"),
+                20_000.formatted(),
+                25_123.formatted()
+            )
+        )
+        XCTAssertEqual(
+            HistoryFormatting.multiFileCount(1_250),
+            String(
+                format: appLocalized("entry.multiFileCount", fallback: "%@ files"),
+                1_250.formatted()
+            )
+        )
+        XCTAssertEqual(
+            HistoryFormatting.multiFileMore(1_244),
+            String(
+                format: appLocalized("entry.multiFileMore", fallback: "+%@ more"),
+                1_244.formatted()
+            )
+        )
+        XCTAssertEqual(
+            HistoryFormatting.dimensions(width: 1920, height: 1080),
+            String(
+                format: appLocalized("entry.dimensionsValue", fallback: "%d × %d"),
+                Int32(1920),
+                Int32(1080)
+            )
+        )
+        XCTAssertEqual(
+            HistoryFormatting.imageTitle(width: Int.max, height: 48),
+            String(
+                format: appLocalized("entry.imageTitle", fallback: "Image (%d×%d)"),
+                Int32.max,
+                Int32(48)
+            )
+        )
+        XCTAssertEqual(
+            HistoryFormatting.copyColorFormatHelp("HEX"),
+            String(
+                format: appLocalized("entry.color.copyFormat", fallback: "Copy %@"),
+                "HEX"
+            )
+        )
+        XCTAssertEqual(
+            HistoryFormatting.copiedValueBanner("#336699"),
+            String(
+                format: appLocalized("history.action.copyDoneValue", fallback: "Copied: %@"),
+                "#336699"
+            )
+        )
+    }
+
     // MARK: - HTML-only entries, cache bounds, previews and panel shortcuts
 
     @MainActor
@@ -1160,7 +1217,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = await viewModel.performCopyColorFormat(.oklch, closePanelOnSuccess: false)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, color.color?.oklchString)
         XCTAssertEqual(harness.closePanel.count, closeCountBeforeInline)
-        XCTAssertNotNil(viewModel.statusBannerMessage)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            HistoryFormatting.copiedValueBanner(try XCTUnwrap(color.color?.oklchString))
+        )
 
         viewModel.selectItem(image.id)
         let imageKinds = viewModel.availableActions.map(\.kind)
@@ -1326,7 +1386,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         XCTAssertEqual(
             viewModel.actionsMenuHeaderTitle,
-            String(format: appLocalized("entry.imageTitle", fallback: "Image (%d×%d)"), 64, 48)
+            String(format: appLocalized("entry.imageTitle", fallback: "Image (%d×%d)"), Int32(64), Int32(48))
         )
         let ocrAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .copyTextFromImage }))
         XCTAssertEqual(ocrAction.shortcutKeys, ["⌥", "⌘", "C"])

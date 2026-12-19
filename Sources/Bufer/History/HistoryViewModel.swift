@@ -387,8 +387,7 @@ final class HistoryViewModel {
             return item.displayTitle
         }
         if item.type == .image, let image = item.image {
-            let format = appLocalized("entry.imageTitle", fallback: "Image (%d×%d)")
-            return String(format: format, image.width, image.height)
+            return HistoryFormatting.imageTitle(width: image.width, height: image.height)
         }
         if item.type == .text, item.plainText == nil {
             return appLocalized("entry.richText.title", fallback: "Formatted text")
@@ -1244,7 +1243,7 @@ final class HistoryViewModel {
             closePanelOnSuccess: closePanelOnSuccess
         )
         if !closePanelOnSuccess, outcome == .copiedOnly {
-            showStatusBanner("\(appLocalized("history.action.copyDone", fallback: "Copied")): \(formatted)")
+            showStatusBanner(HistoryFormatting.copiedValueBanner(formatted))
         }
         return outcome
     }

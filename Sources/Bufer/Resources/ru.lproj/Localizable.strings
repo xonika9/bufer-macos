@@ -21,6 +21,7 @@
 "history.action.copyHint" = "Разрешите Универсальный доступ в настройках, чтобы Enter сразу вставлял.";
 "history.action.actions" = "Действия";
 "history.action.copyDone" = "Скопировано";
+"history.action.copyDoneValue" = "Скопировано: %@";
 "history.action.noTarget" = "Нет активного приложения для вставки";
 
 /* Типы записей */
@@ -47,13 +48,14 @@
 "entry.unknownSource" = "Неизвестный источник";
 "entry.imagePreview" = "Превью изображения";
 "entry.color.formats" = "Форматы";
+"entry.color.copyFormat" = "Копировать %@";
 "entry.file.path" = "Путь";
 "entry.file.unavailable" = "Файл недоступен";
 "entry.richText.badge" = "Форматированный текст";
 "entry.richText.title" = "Форматированный текст";
 "entry.preview.truncated" = "Показаны первые %@ из %@ символов";
-"entry.multiFileCount" = "Файлов: %d";
-"entry.multiFileMore" = "Ещё %d";
+"entry.multiFileCount" = "Файлов: %@";
+"entry.multiFileMore" = "Ещё %@";
 "entry.imageTitle" = "Изображение (%d×%d)";
 "entry.files" = "Файлы";
 "entry.preview.unavailable" = "Превью недоступно";

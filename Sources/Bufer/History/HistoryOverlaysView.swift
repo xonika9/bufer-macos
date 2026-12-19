@@ -453,7 +453,7 @@ struct DeleteRecentOverlayView: View {
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(count > 0 ? AppTheme.danger : AppTheme.textSoft)
                             Spacer(minLength: 8)
-                            Text("\(count)")
+                            Text(HistoryFormatting.count(count))
                                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
                                 .foregroundStyle(AppTheme.textFaint)
                                 .padding(.horizontal, 7)
