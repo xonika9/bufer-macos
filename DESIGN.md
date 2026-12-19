@@ -14,9 +14,15 @@ colors:
     hairline: "rgba(0,0,0,0.08)"
     accent: "#28715A"
     accent-soft: "#E5F1EB"
+    accent-button-fill: "#28715A"
+    accent-button-ink: "#FFFFFF"
     danger: "#A93F38"
     danger-soft: "#F8E9E7"
-    warning: "#A3650D"
+    danger-button-fill: "#A93F38"
+    danger-button-ink: "#FFFFFF"
+    disabled-button-fill: "#E6E9E6"
+    disabled-button-ink: "#5A605C"
+    warning: "#965C09"
     warning-soft: "#FDF3DA"
     glass-tint: "rgba(255,255,255,0.32)"
     panel-rim: "rgba(255,255,255,0.55)"
@@ -32,14 +38,20 @@ colors:
     raised: "#3D3F40"
     text: "#F0F2F0"
     text-soft: "#B6BAB7"
-    text-faint: "#909491"
+    text-faint: "#A8ACA9"
     line: "#484C4D"
     line-strong: "#626768"
     hairline: "rgba(255,255,255,0.10)"
     accent: "#5ABC97"
     accent-soft: "#213A2F"
+    accent-button-fill: "#2B7A60"
+    accent-button-ink: "#FFFFFF"
     danger: "#F2766D"
     danger-soft: "#4A2826"
+    danger-button-fill: "#B93E36"
+    danger-button-ink: "#FFFFFF"
+    disabled-button-fill: "#353839"
+    disabled-button-ink: "#A8ACA9"
     warning: "#FBB94E"
     warning-soft: "#47371C"
     glass-tint: "rgba(255,255,255,0.04)"
@@ -124,7 +136,7 @@ Bufer выглядит как нативный инструмент macOS 26, к
 | `raised` | `#FFFFFF` | `#3D3F40` | Вторичные кнопки, подложка клавиш-кейкапов |
 | `text` | `#1D211F` | `#F0F2F0` | Заголовки, названия строк, основной текст |
 | `textSoft` | `#626864` | `#B6BAB7` | Подписи секций, вторичный текст, неактивные действия |
-| `textFaint` | `#6B716D` | `#909491` | Подзаголовки, подсказки, метаданные, версия |
+| `textFaint` | `#6B716D` | `#A8ACA9` | Подзаголовки, подсказки, метаданные, версия |
 | `line` | `#D9DDD9` | `#484C4D` | Границы отключённых элементов |
 | `lineStrong` | `#C6CBC7` | `#626768` | Границы вторичных кнопок и цветовых образцов |
 | `hairline` | `rgba(0,0,0,0.08)` | `rgba(255,255,255,0.10)` | Разделители, границы строк и карточек, обводка кейкапов |
@@ -134,10 +146,16 @@ Bufer выглядит как нативный инструмент macOS 26, к
 | Токен | Светлая | Тёмная | Назначение |
 | --- | --- | --- | --- |
 | `accent` | `#28715A` | `#5ABC97` | Тумблеры, сегментированный переключатель темы, ссылки, активные статусы, иконка ссылки |
-| `accentSoft` | `#E5F1EB` | `#213A2F` | Подложка иконки ссылки и плитки ссылки в превью |
+| `accentSoft` | `#E5F1EB` | `#213A2F` | Подложка иконки ссылки, активного фильтра и плитки ссылки в превью |
+| `accentButtonFill` | `#28715A` | `#2B7A60` | Заливка основной кнопки подтверждения (`Save`) с контрастностью ≥ 4.5:1 |
+| `accentButtonInk` | `#FFFFFF` | `#FFFFFF` | Текст на `accentButtonFill` |
 | `danger` | `#A93F38` | `#F2766D` | Ошибки, разрушительные действия, кнопка выхода при наведении |
 | `dangerSoft` | `#F8E9E7` | `#4A2826` | Баннер ошибки сохранения, фон выхода при наведении |
-| `warning` | `#A3650D` | `#FBB94E` | Баннер доступа к буферу обмена, предупреждения исключённых приложений |
+| `dangerButtonFill` | `#A93F38` | `#B93E36` | Заливка разрушительной кнопки подтверждения (`Clear`) с контрастностью ≥ 4.5:1 |
+| `dangerButtonInk` | `#FFFFFF` | `#FFFFFF` | Текст на `dangerButtonFill` |
+| `disabledButtonFill` | `#E6E9E6` | `#353839` | Заливка неактивной кнопки подтверждения |
+| `disabledButtonInk` | `#5A605C` | `#A8ACA9` | Текст на `disabledButtonFill` с контрастностью ≥ 4.5:1 |
+| `warning` | `#965C09` | `#FBB94E` | Баннер доступа к буферу обмена, предупреждения исключённых приложений |
 | `warningSoft` | `#FDF3DA` | `#47371C` | Фон предупреждающего баннера |
 
 ### Стекло, выделение и плавающие элементы

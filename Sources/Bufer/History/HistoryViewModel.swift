@@ -291,6 +291,7 @@ final class HistoryViewModel {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let configProvider: () -> BuferConfig
+    @ObservationIgnored private let accessibilityAnnouncer: @MainActor (String) -> Void
 
     @ObservationIgnored private let mediaCache: HistoryMediaCache
     @ObservationIgnored private var flatItemIndexByID: [UUID: Int] = [:]
@@ -319,7 +320,8 @@ final class HistoryViewModel {
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         now: @escaping () -> Date = { Date() },
         calendar: Calendar = .current,
-        configProvider: @escaping () -> BuferConfig = { .default }
+        configProvider: @escaping () -> BuferConfig = { .default },
+        accessibilityAnnouncer: @escaping @MainActor (String) -> Void = HistoryViewModel.postAccessibilityAnnouncement
     ) {
         self.store = store
         self.mediaCache = HistoryMediaCache(store: store)
@@ -335,6 +337,7 @@ final class HistoryViewModel {
         self.now = now
         self.calendar = calendar
         self.configProvider = configProvider
+        self.accessibilityAnnouncer = accessibilityAnnouncer
         self.isAccessibilityGranted = accessibilityChecker.isTrusted
         self.targetAppName = nil
         self.targetApplication = nil
@@ -860,6 +863,22 @@ final class HistoryViewModel {
     func selectFilter(_ filter: ClipboardFilterType) {
         selectedFilter = filter
         activeOverlay = nil
+    }
+
+    func resetSearchAndFilter() {
+        let needsReload = !searchQuery.isEmpty || selectedFilter != .all
+        suppressesFilterReload = true
+        if !searchQuery.isEmpty {
+            searchQuery = ""
+        }
+        if selectedFilter != .all {
+            selectedFilter = .all
+        }
+        suppressesFilterReload = false
+        if needsReload {
+            reloadItems()
+        }
+        requestSearchFocus()
     }
 
     // MARK: - Link metadata fetching & caches
@@ -1659,9 +1678,27 @@ final class HistoryViewModel {
 
     // MARK: - Status banner
 
+    static func postAccessibilityAnnouncement(_ message: String) {
+        guard let app = NSApp else {
+            return
+        }
+        let element: Any = app.keyWindow ?? app
+        NSAccessibility.post(
+            element: element,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ]
+        )
+    }
+
     func showStatusBanner(_ message: String) {
         statusBannerTask?.cancel()
         statusBannerMessage = message
+        if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            accessibilityAnnouncer(message)
+        }
         statusBannerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
             guard !Task.isCancelled else { return }

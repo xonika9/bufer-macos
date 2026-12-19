@@ -18,6 +18,7 @@ struct EntryRowView: View {
             HStack(spacing: 10) {
                 leadingVisual
                     .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
 
                 Text(rowTitle)
                     .font(.system(size: 13, weight: .regular))
@@ -30,7 +31,7 @@ struct EntryRowView: View {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(AppTheme.textFaint)
-                        .help(appLocalized("actions.unpin", fallback: "Unpin"))
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, 10)
@@ -48,6 +49,9 @@ struct EntryRowView: View {
         }
         .accessibilityIdentifier("history.row.\(index)")
         .accessibilityLabel(Text(rowTitle))
+        .accessibilityValue(
+            item.isPinned ? Text(appLocalized("entry.pinned", fallback: "Pinned")) : Text("")
+        )
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
     }
 
@@ -105,13 +109,9 @@ struct EntryRowView: View {
             }
         case .email:
             Image(systemName: "at")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(AppTheme.text)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(AppTheme.textSoft)
                 .frame(width: 20, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(AppTheme.selectionFill)
-                )
         case .image:
             if let thumbnail {
                 Image(nsImage: thumbnail)
@@ -150,20 +150,26 @@ struct EntryRowView: View {
 
     private var colorSwatch: some View {
         let payload = item.color
+        let alpha = payload?.alpha ?? 1
         let fill = Color(
             .sRGB,
             red: payload?.red ?? 0.5,
             green: payload?.green ?? 0.5,
             blue: payload?.blue ?? 0.5,
-            opacity: payload?.alpha ?? 1
+            opacity: alpha
         )
-        return RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .fill(fill)
-            .frame(width: 18, height: 18)
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(AppTheme.lineStrong.opacity(0.8), lineWidth: 1)
-            )
-            .frame(width: 20, height: 20)
+        return ZStack {
+            if alpha < 0.999 {
+                AlphaCheckerboardView(tileSize: 4.5)
+            }
+            fill
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .frame(width: 18, height: 18)
+        .overlay(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(AppTheme.lineStrong.opacity(0.8), lineWidth: 1)
+        )
+        .frame(width: 20, height: 20)
     }
 }
