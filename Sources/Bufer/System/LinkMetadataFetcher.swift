@@ -40,13 +40,24 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
 
     private static let sensitiveQueryKeys: Set<String> = [
         "token", "access_token", "id_token", "refresh_token",
-        "api_key", "apikey", "key", "secret", "client_secret",
+        "accesstoken", "idtoken", "refreshtoken", "authtoken", "resettoken", "magictoken",
+        "api_key", "apikey", "key", "secret", "client_secret", "clientsecret",
         "password", "passwd", "pwd", "pass",
         "auth", "authorization", "bearer", "jwt",
-        "sig", "signature", "session", "sessionid", "sid",
-        "cookie", "code", "otp", "nonce",
-        "x-amz-signature", "x-amz-credential", "x-amz-security-token",
-        "x-goog-signature", "x-goog-credential"
+        "sig", "signature", "session", "sessionid", "session_id", "sid",
+        "cookie", "code", "otp", "totp", "hotp", "nonce",
+        "x_amz_signature", "x_amz_credential", "x_amz_security_token",
+        "x_goog_signature", "x_goog_credential"
+    ]
+
+    private static let sensitiveQuerySuffixes: [String] = [
+        "_token", "_secret", "_key", "_password", "_passwd",
+        "_signature", "_credential", "_auth", "_jwt", "_bearer", "_otp", "_session_id"
+    ]
+
+    private static let sensitiveQuerySegments: Set<String> = [
+        "token", "secret", "key", "password", "passwd",
+        "signature", "credential", "auth", "jwt", "bearer", "otp", "totp", "hotp"
     ]
 
     private let session: URLSession
@@ -94,29 +105,38 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             return nil
         }
 
-        let primary = await fetchParsedHTML(from: url)
-        guard !Task.isCancelled else { return nil }
-        let effectiveBaseURL = primary?.finalURL ?? url
-        var resolvedTitle = primary?.parsed.title
-        var resolvedPreviewImageURL = primary?.parsed.previewImageURL
-        var resolvedFaviconURLs = primary?.parsed.faviconURLs ?? Self.fallbackFaviconURLs(for: effectiveBaseURL)
+        guard let primary = await fetchParsedHTML(from: url),
+              !Task.isCancelled else {
+            return nil
+        }
+        let effectiveBaseURL = primary.finalURL
+        var resolvedTitle = primary.parsed.title
+        var resolvedPreviewImageURL = primary.parsed.previewImageURL
+        var resolvedFaviconURLs = primary.parsed.faviconURLs.filter {
+            Self.isAllowedSubresourceURL($0, forBaseURL: effectiveBaseURL)
+        }
 
         if resolvedPreviewImageURL == nil {
             for fallbackURL in Self.fallbackPageURLs(for: effectiveBaseURL) {
                 guard !Task.isCancelled else { break }
-                guard await Self.isSafePublicURLAsync(fallbackURL, resolveHostAddresses: resolveHostAddresses) else {
+                guard Self.isAllowedSubresourceURL(fallbackURL, forBaseURL: effectiveBaseURL),
+                      await Self.isSafePublicURLAsync(fallbackURL, resolveHostAddresses: resolveHostAddresses) else {
                     continue
                 }
                 guard let fallback = await fetchParsedHTML(from: fallbackURL) else {
                     continue
                 }
-                if resolvedPreviewImageURL == nil, let imageURL = fallback.parsed.previewImageURL {
+                if resolvedPreviewImageURL == nil,
+                   let imageURL = fallback.parsed.previewImageURL,
+                   Self.isAllowedSubresourceURL(imageURL, forBaseURL: effectiveBaseURL) {
                     resolvedPreviewImageURL = imageURL
                 }
                 if resolvedTitle == nil, let title = fallback.parsed.title {
                     resolvedTitle = title
                 }
-                for favicon in fallback.parsed.faviconURLs where !resolvedFaviconURLs.contains(favicon) {
+                for favicon in fallback.parsed.faviconURLs
+                where Self.isAllowedSubresourceURL(favicon, forBaseURL: effectiveBaseURL)
+                    && !resolvedFaviconURLs.contains(favicon) {
                     resolvedFaviconURLs.append(favicon)
                 }
                 if resolvedPreviewImageURL != nil {
@@ -126,7 +146,9 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         }
 
         guard !Task.isCancelled else { return nil }
-        let targetPreviewImageURL = resolvedPreviewImageURL
+        let targetPreviewImageURL = resolvedPreviewImageURL.flatMap {
+            Self.isAllowedSubresourceURL($0, forBaseURL: effectiveBaseURL) ? $0 : nil
+        }
         let targetFaviconURLs = resolvedFaviconURLs
 
         async let previewImageTask: Data? = {
@@ -210,6 +232,36 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return mime.contains("html") || mime.contains("xhtml") || mime.contains("xml")
     }
 
+    static func isAllowedImageMIMEType(_ mimeType: String?) -> Bool {
+        guard let raw = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return true
+        }
+        let mediaType = raw.split(separator: ";", maxSplits: 1).first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? raw
+        if mediaType.isEmpty {
+            return true
+        }
+        if mediaType == "image/svg+xml" || mediaType.contains("svg") {
+            return false
+        }
+        if mediaType.hasPrefix("image/") {
+            return true
+        }
+        return mediaType == "application/octet-stream" || mediaType == "binary/octet-stream"
+    }
+
+    fileprivate static func isAllowedSubresourceURL(_ subresourceURL: URL, forBaseURL baseURL: URL) -> Bool {
+        guard let subScheme = subresourceURL.scheme?.lowercased(),
+              subScheme == "http" || subScheme == "https" else {
+            return false
+        }
+        if baseURL.scheme?.lowercased() == "https" {
+            return subScheme == "https"
+        }
+        return true
+    }
+
     static func fallbackPageURLs(for url: URL) -> [URL] {
         guard let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -250,26 +302,59 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk",
         "com.au", "net.au", "org.au", "edu.au", "gov.au",
         "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-        "co.kr", "or.kr", "co.nz", "net.nz", "org.nz",
-        "co.za", "co.in", "net.in", "org.in", "co.il", "co.id",
-        "com.br", "net.br", "org.br", "com.cn", "com.hk", "com.mx",
-        "com.sg", "com.tr", "com.tw", "com.ua", "com.ar", "com.pl",
-        "org.ru", "net.ru", "spb.ru", "msk.ru"
+        "co.kr", "or.kr", "go.kr", "ac.kr",
+        "co.nz", "net.nz", "org.nz", "ac.nz", "govt.nz",
+        "co.za", "org.za", "net.za", "ac.za", "gov.za",
+        "co.in", "net.in", "org.in", "ac.in", "edu.in", "gov.in",
+        "co.il", "org.il", "net.il", "ac.il", "gov.il",
+        "co.id", "or.id", "ac.id", "go.id", "web.id",
+        "co.th", "or.th", "ac.th", "in.th",
+        "com.br", "net.br", "org.br", "gov.br", "edu.br",
+        "com.cn", "org.cn", "net.cn", "gov.cn", "edu.cn",
+        "com.hk", "org.hk", "net.hk", "edu.hk", "gov.hk",
+        "com.mx", "org.mx", "net.mx", "gob.mx", "edu.mx",
+        "com.sg", "org.sg", "net.sg", "edu.sg", "gov.sg",
+        "com.tr", "org.tr", "net.tr", "gov.tr", "edu.tr",
+        "com.tw", "org.tw", "net.tw", "edu.tw", "gov.tw",
+        "com.ua", "org.ua", "net.ua", "kiev.ua", "kyiv.ua",
+        "com.ar", "org.ar", "net.ar", "gob.ar", "edu.ar",
+        "com.pl", "net.pl", "org.pl", "gov.pl", "edu.pl",
+        "com.es", "org.es", "nom.es",
+        "com.co", "com.pe", "com.ve", "com.uy", "com.my", "com.ph",
+        "com.vn", "com.pk", "com.eg", "com.sa", "com.ng", "com.kz", "com.by",
+        "com.ru", "org.ru", "net.ru", "pp.ru", "edu.ru", "gov.ru", "spb.ru", "msk.ru"
     ]
 
     private static let multiTenantHostingDomains: Set<String> = [
-        "github.io", "gitlab.io", "bitbucket.io",
-        "vercel.app", "netlify.app", "pages.dev", "workers.dev",
+        "github.io", "github.dev", "githubusercontent.com", "gitlab.io", "bitbucket.io",
+        "vercel.app", "netlify.app", "pages.dev", "workers.dev", "r2.dev",
         "web.app", "firebaseapp.com", "herokuapp.com", "appspot.com",
-        "cloudfront.net", "amazonaws.com", "azurewebsites.net",
-        "fly.dev", "onrender.com", "railway.app", "deno.dev",
+        "cloudfront.net", "amazonaws.com", "awsapprunner.com", "amplifyapp.com", "elasticbeanstalk.com",
+        "googleapis.com", "googleusercontent.com", "run.app", "cloudfunctions.net",
+        "azurewebsites.net", "azure.com", "azurefd.net", "azureedge.net", "azurestaticapps.net", "windows.net",
+        "digitaloceanspaces.com", "ondigitalocean.app",
+        "fastly.net", "akamaized.net",
+        "fly.dev", "onrender.com", "railway.app", "deno.dev", "koyeb.app", "zeabur.app",
         "substack.com", "medium.com", "notion.site", "blogspot.com",
         "wordpress.com", "tumblr.com", "wixsite.com", "shopify.com",
-        "myshopify.com", "repl.co", "ngrok.io", "ngrok-free.app",
-        "trycloudflare.com"
+        "myshopify.com", "squarespace.com", "webflow.io", "framer.website", "framer.app", "carrd.co",
+        "ghost.io", "beehiiv.com", "hashnode.dev", "itch.io", "bandcamp.com",
+        "atlassian.net", "slack.com", "zendesk.com", "salesforce.com", "force.com",
+        "sharepoint.com", "okta.com", "auth0.com",
+        "gitbook.io", "readthedocs.io", "readthedocs.org", "readme.io",
+        "statuspage.io", "freshdesk.com", "intercom.help", "helpscoutdocs.com",
+        "hubspot.net", "bamboohr.com", "workday.com", "myworkdayjobs.com",
+        "service-now.com", "servicenowservices.com", "databricks.com", "snowflakecomputing.com",
+        "repl.co", "replit.app", "replit.dev", "glitch.me", "surge.sh",
+        "ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok-free.dev",
+        "trycloudflare.com", "loca.lt", "ts.net"
     ]
 
-    private static let nonParentDomainSuffixes = twoLabelPublicSuffixes.union(multiTenantHostingDomains)
+    private static func isMultiTenantHostingDomain(_ host: String) -> Bool {
+        multiTenantHostingDomains.contains { domain in
+            host == domain || host.hasSuffix(".\(domain)")
+        }
+    }
 
     private static func parentRegistrableHost(for host: String) -> String? {
         guard !isIPAddressLiteral(host) else {
@@ -280,7 +365,8 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             return nil
         }
         let parent = labels.dropFirst().joined(separator: ".")
-        guard !nonParentDomainSuffixes.contains(parent) else {
+        guard !twoLabelPublicSuffixes.contains(parent),
+              !isMultiTenantHostingDomain(parent) else {
             return nil
         }
         return parent
@@ -424,13 +510,58 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
 
         if let queryItems = components.queryItems {
             for item in queryItems {
-                let key = item.name.lowercased()
-                if sensitiveQueryKeys.contains(key) {
+                if isSensitiveQueryKey(item.name) {
                     return false
                 }
             }
         }
         return true
+    }
+
+    private static func normalizeQueryKey(_ rawKey: String) -> String {
+        var normalized = ""
+        normalized.reserveCapacity(rawKey.count + 4)
+        let scalars = Array(rawKey.unicodeScalars)
+        for index in scalars.indices {
+            let scalar = scalars[index]
+            if scalar == "-" || scalar == "." {
+                normalized.append("_")
+                continue
+            }
+            let isUpper = ("A"..."Z").contains(scalar)
+            if isUpper, index > 0 {
+                let prev = scalars[index - 1]
+                let prevIsLowerOrDigit = ("a"..."z").contains(prev) || ("0"..."9").contains(prev)
+                let prevIsUpper = ("A"..."Z").contains(prev)
+                let nextIsLower = (index + 1 < scalars.count) && ("a"..."z").contains(scalars[index + 1])
+                if prevIsLowerOrDigit || (prevIsUpper && nextIsLower) {
+                    normalized.append("_")
+                }
+            }
+            normalized.append(String(scalar).lowercased())
+        }
+        return normalized
+    }
+
+    private static func isSensitiveQueryKey(_ rawKey: String) -> Bool {
+        let normalized = normalizeQueryKey(rawKey)
+        if sensitiveQueryKeys.contains(normalized) {
+            return true
+        }
+        if sensitiveQuerySuffixes.contains(where: { normalized.hasSuffix($0) }) {
+            return true
+        }
+        let segments = normalized.split(separator: "_").map(String.init)
+        if segments.contains(where: { sensitiveQuerySegments.contains($0) }) {
+            return true
+        }
+        if segments.count >= 2 {
+            for index in 0..<(segments.count - 1)
+            where segments[index] == "session" && segments[index + 1] == "id" {
+                return true
+            }
+        }
+        return false
     }
 
     private static func isBlockedHostname(_ host: String) -> Bool {
@@ -1134,17 +1265,28 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        let count = lock.withLock { () -> Int in
-            let next = (redirectCounts[task.taskIdentifier] ?? 0) + 1
-            redirectCounts[task.taskIdentifier] = next
-            return next
+        let taskID = task.taskIdentifier
+        let redirectState: (alreadyRejected: Bool, count: Int, originalIsHTTPS: Bool) = lock.withLock {
+            guard let transfer = transfers[taskID], !transfer.rejected else {
+                return (true, 0, false)
+            }
+            let next = (redirectCounts[taskID] ?? 0) + 1
+            redirectCounts[taskID] = next
+            return (false, next, transfer.originalURL.scheme?.lowercased() == "https")
         }
-        guard count <= LinkMetadataFetcher.maxRedirects, let destination = request.url else {
+        guard !redirectState.alreadyRejected else {
             completionHandler(nil)
             return
         }
-        if response.url?.scheme?.lowercased() == "https",
+        guard redirectState.count <= LinkMetadataFetcher.maxRedirects, let destination = request.url else {
+            markRejected(taskIdentifier: taskID)
+            completionHandler(nil)
+            return
+        }
+        let isHTTPSOrigin = redirectState.originalIsHTTPS || response.url?.scheme?.lowercased() == "https"
+        if isHTTPSOrigin,
            destination.scheme?.lowercased() != "https" {
+            markRejected(taskIdentifier: taskID)
             completionHandler(nil)
             return
         }
@@ -1152,8 +1294,19 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         LinkMetadataFetcher.resolveSafePublicURLWithCallback(
             destination,
             resolveHostAddresses: resolveHostAddresses
-        ) { isSafe in
-            guard isSafe else {
+        ) { [weak self] isSafe in
+            guard let self, isSafe else {
+                self?.markRejected(taskIdentifier: taskID)
+                completionBox.value(nil)
+                return
+            }
+            let isStillActive: Bool = self.lock.withLock {
+                guard let transfer = self.transfers[taskID] else {
+                    return false
+                }
+                return !transfer.rejected
+            }
+            guard isStillActive else {
                 completionBox.value(nil)
                 return
             }
@@ -1209,11 +1362,18 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
                         self.transfers[taskID] = transfer
                         return true
                     }
-                } else if expectedContentLength > 0,
-                          expectedContentLength > Int64(transfer.maxBytes) {
-                    transfer.rejected = true
-                    self.transfers[taskID] = transfer
-                    return true
+                } else {
+                    if !LinkMetadataFetcher.isAllowedImageMIMEType(mimeType) {
+                        transfer.rejected = true
+                        self.transfers[taskID] = transfer
+                        return true
+                    }
+                    if expectedContentLength > 0,
+                       expectedContentLength > Int64(transfer.maxBytes) {
+                        transfer.rejected = true
+                        self.transfers[taskID] = transfer
+                        return true
+                    }
                 }
                 transfer.finalURL = finalURL
                 transfer.mimeType = mimeType
