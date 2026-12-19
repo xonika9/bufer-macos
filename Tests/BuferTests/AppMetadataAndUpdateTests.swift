@@ -35,6 +35,53 @@ final class AppMetadataTests: XCTestCase {
         XCTAssertEqual(AppMetadata.canonicalVersion(info: [:]), "—")
         XCTAssertEqual(AppMetadata.menuHeader(info: [:]), "Bufer —")
     }
+
+    @MainActor
+    func testUpdaterFeedURLRejectsCredentialsLocalhostAndSingleLabelHosts() {
+        let validKey = Data(repeating: 0x11, count: 32).base64EncodedString()
+
+        let validFeeds = [
+            "https://github.com/xonika9/bufer-macos/releases/latest/download/appcast.xml",
+            "https://updates.example.com./appcast.xml"
+        ]
+        for feed in validFeeds {
+            XCTAssertEqual(
+                AppDelegate.updaterConfigurationStatus(info: [
+                    "SUFeedURL": feed,
+                    "SUPublicEDKey": validKey
+                ]),
+                .valid,
+                "Expected valid feed URL: \(feed)"
+            )
+        }
+
+        let rejectedFeeds = [
+            "https://user:pass@github.com/appcast.xml",
+            "https://user@github.com/appcast.xml",
+            "https://:pass@github.com/appcast.xml",
+            "https://@github.com/appcast.xml",
+            "https://localhost/appcast.xml",
+            "https://LOCALHOST/appcast.xml",
+            "https://localhost:8443/appcast.xml",
+            "https://localhost./appcast.xml",
+            "https://updates.localhost/appcast.xml",
+            "https://intranet/appcast.xml",
+            "https://intranet:8443/appcast.xml",
+            "https://intranet./appcast.xml",
+            "https://.github.com/appcast.xml",
+            "https://github..com/appcast.xml"
+        ]
+        for feed in rejectedFeeds {
+            XCTAssertEqual(
+                AppDelegate.updaterConfigurationStatus(info: [
+                    "SUFeedURL": feed,
+                    "SUPublicEDKey": validKey
+                ]),
+                .invalid,
+                "Expected invalid feed URL: \(feed)"
+            )
+        }
+    }
 }
 
 final class UpdateErrorMappingTests: XCTestCase {
@@ -185,12 +232,101 @@ final class UpdateErrorMappingTests: XCTestCase {
         for code in [
             NSURLErrorBadURL,
             NSURLErrorCancelled,
-            NSURLErrorServerCertificateUntrusted,
+            NSURLErrorBadServerResponse,
             NSURLErrorCannotParseResponse
         ] {
             let error = NSError(domain: NSURLErrorDomain, code: code)
             XCTAssertEqual(UpdateErrorMapping.report(forError: error), genericFailure)
         }
+    }
+
+    func testTLSCertificateErrorsMapToAuthenticityWarning() {
+        let syntheticURL = "https://updates.example.invalid/feed/appcast.xml?token=secret"
+        let tlsCodes = [
+            NSURLErrorSecureConnectionFailed,
+            NSURLErrorServerCertificateUntrusted,
+            NSURLErrorServerCertificateHasBadDate,
+            NSURLErrorServerCertificateNotYetValid,
+            NSURLErrorServerCertificateHasUnknownRoot,
+            NSURLErrorClientCertificateRejected,
+            NSURLErrorClientCertificateRequired
+        ]
+
+        for tlsCode in tlsCodes {
+            let tlsError = NSError(
+                domain: NSURLErrorDomain,
+                code: tlsCode,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "TLS failure \(tlsCode) for \(syntheticURL)",
+                    NSURLErrorFailingURLErrorKey: URL(string: syntheticURL)!
+                ]
+            )
+
+            let directReport = UpdateErrorMapping.report(forError: tlsError)
+            XCTAssertEqual(directReport, authenticityFailure)
+            XCTAssertEqual(
+                UpdateErrorMapping.report(forErrorCode: tlsCode, domain: NSURLErrorDomain),
+                authenticityFailure
+            )
+
+            for sparkleCode in [
+                Int(SUError.downloadError.rawValue),
+                Int(SUError.appcastError.rawValue),
+                Int(SUError.resumeAppcastError.rawValue),
+                Int(SUError.appcastParseError.rawValue)
+            ] {
+                let wrapped = NSError(
+                    domain: SUSparkleErrorDomain,
+                    code: sparkleCode,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Outer Sparkle error \(syntheticURL)",
+                        NSUnderlyingErrorKey: tlsError
+                    ]
+                )
+                let report = UpdateErrorMapping.report(forError: wrapped)
+                XCTAssertEqual(report, authenticityFailure)
+                guard case let .failed(message) = report else {
+                    return XCTFail("Expected authenticity failure")
+                }
+                XCTAssertFalse(message.contains(syntheticURL))
+                XCTAssertFalse(message.contains("TLS failure"))
+                XCTAssertFalse(message.contains("\(tlsCode)"))
+            }
+        }
+
+        // Multi-level nesting: TLS failure wins even when wrapped behind an intermediate connectivity error.
+        let deepTLS = NSError(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted)
+        let intermediateConnectivity = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotConnectToHost,
+            userInfo: [NSUnderlyingErrorKey: deepTLS]
+        )
+        let deepWrapped = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.downloadError.rawValue),
+            userInfo: [NSUnderlyingErrorKey: intermediateConnectivity]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: deepWrapped), authenticityFailure)
+
+        // Multiple underlying errors list also surfaces TLS failure as authenticity error.
+        let multipleWrapped = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [
+                NSMultipleUnderlyingErrorsKey: [
+                    NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut),
+                    deepTLS
+                ]
+            ]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: multipleWrapped), authenticityFailure)
+
+        // Unrelated domain sharing the numeric code must stay generic.
+        let wrongDomain = NSError(
+            domain: "NSPOSIXErrorDomain",
+            code: NSURLErrorServerCertificateUntrusted
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: wrongDomain), genericFailure)
     }
 
     func testNestedConnectivityErrorsInsideSparkleFeedAndDownloadErrors() {

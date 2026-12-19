@@ -26,17 +26,39 @@ enum UpdateErrorMapping {
         NSURLErrorCallIsActive,
         NSURLErrorDataNotAllowed
     ]
+    private static let tlsCertificateURLErrorCodes: Set<Int> = [
+        NSURLErrorSecureConnectionFailed,
+        NSURLErrorServerCertificateHasBadDate,
+        NSURLErrorServerCertificateUntrusted,
+        NSURLErrorServerCertificateHasUnknownRoot,
+        NSURLErrorServerCertificateNotYetValid,
+        NSURLErrorClientCertificateRejected,
+        NSURLErrorClientCertificateRequired
+    ]
 
     static func report(forError error: NSError) -> UpdateReport {
+        if isTLSCertificateURLError(code: error.code, domain: error.domain) {
+            return authenticityFailureReport()
+        }
         if error.domain == sparkleErrorDomain,
-           feedOrDownloadErrorCodes.contains(error.code),
-           hasUnderlyingConnectivityError(in: error) {
-            return downloadFailureReport()
+           feedOrDownloadErrorCodes.contains(error.code) {
+            if hasUnderlyingTLSError(in: error) {
+                return authenticityFailureReport()
+            }
+            if hasUnderlyingConnectivityError(in: error) {
+                return downloadFailureReport()
+            }
+        } else if error.domain == NSURLErrorDomain,
+                  hasUnderlyingTLSError(in: error) {
+            return authenticityFailureReport()
         }
         return report(forErrorCode: error.code, domain: error.domain)
     }
 
     static func report(forErrorCode code: Int, domain: String) -> UpdateReport {
+        if isTLSCertificateURLError(code: code, domain: domain) {
+            return authenticityFailureReport()
+        }
         if isConnectivityURLError(code: code, domain: domain) {
             return downloadFailureReport()
         }
@@ -82,10 +104,7 @@ enum UpdateErrorMapping {
             return downloadFailureReport()
 
         case 3000...3999:
-            return .failed(message: appLocalized(
-                "update.error.authenticity",
-                fallback: "Couldn't verify the update's authenticity."
-            ))
+            return authenticityFailureReport()
 
         case 4000...4999:
             return .failed(message: appLocalized(
@@ -98,6 +117,13 @@ enum UpdateErrorMapping {
         }
     }
 
+    private static func authenticityFailureReport() -> UpdateReport {
+        .failed(message: appLocalized(
+            "update.error.authenticity",
+            fallback: "Couldn't verify the update's authenticity."
+        ))
+    }
+
     private static func downloadFailureReport() -> UpdateReport {
         .failed(message: appLocalized(
             "update.error.download",
@@ -107,6 +133,38 @@ enum UpdateErrorMapping {
 
     private static func isConnectivityURLError(code: Int, domain: String) -> Bool {
         domain == NSURLErrorDomain && connectivityURLErrorCodes.contains(code)
+    }
+
+    private static func isTLSCertificateURLError(code: Int, domain: String) -> Bool {
+        domain == NSURLErrorDomain && tlsCertificateURLErrorCodes.contains(code)
+    }
+
+    private static func hasUnderlyingTLSError(in error: NSError) -> Bool {
+        var stack: [(error: NSError, depth: Int)] = underlyingErrors(of: error).map { ($0, 1) }
+        var visited = 0
+        while let (current, depth) = stack.popLast(), visited < 32 {
+            visited += 1
+            if isTLSCertificateURLError(code: current.code, domain: current.domain) {
+                return true
+            }
+            if depth < 8 {
+                for next in underlyingErrors(of: current) {
+                    stack.append((next, depth + 1))
+                }
+            }
+        }
+        return false
+    }
+
+    private static func underlyingErrors(of error: NSError) -> [NSError] {
+        var result: [NSError] = []
+        if let single = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            result.append(single)
+        }
+        if let multiple = error.userInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] {
+            result.append(contentsOf: multiple)
+        }
+        return result
     }
 
     private static func hasUnderlyingConnectivityError(in error: NSError) -> Bool {
