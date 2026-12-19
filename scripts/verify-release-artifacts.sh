@@ -23,15 +23,28 @@ if (( $# == 1 )); then
   release_notes_path="$release_dir/RELEASE_NOTES.md"
 fi
 
+if [[ -L "$dmg_path" ]]; then
+  fail "Disk image must be a regular file, not a symlink: $dmg_path"
+fi
 [[ -f "$dmg_path" ]] || fail "Disk image is missing: $dmg_path"
+if [[ -L "$appcast_path" ]]; then
+  fail "Update metadata must be a regular file, not a symlink: $appcast_path"
+fi
 [[ -f "$appcast_path" ]] || fail "Update metadata is missing: $appcast_path"
+if [[ -L "$checksums_path" ]]; then
+  fail "Checksums must be a regular file, not a symlink: $checksums_path"
+fi
 [[ -f "$checksums_path" ]] || fail "Checksums are missing: $checksums_path"
 text_artifacts=("$appcast_path" "$checksums_path")
-if [[ -f "$release_notes_path" ]]; then
+if [[ -L "$release_notes_path" ]]; then
+  fail "Release notes must be a regular file, not a symlink: $release_notes_path"
+elif [[ -f "$release_notes_path" ]]; then
   if (( require_release_notes )) && [[ ! -s "$release_notes_path" ]]; then
     fail "Release notes are empty: $release_notes_path"
   fi
   text_artifacts+=("$release_notes_path")
+elif [[ -e "$release_notes_path" ]]; then
+  fail "Release notes must be a regular file: $release_notes_path"
 elif (( require_release_notes )); then
   fail "Release notes are missing: $release_notes_path"
 fi
@@ -62,7 +75,15 @@ def reject(message):
 
 
 try:
-    root = ET.parse(appcast_path).getroot()
+    appcast_text = Path(appcast_path).read_bytes().decode("utf-8-sig")
+except OSError:
+    reject("Update metadata could not be read")
+except UnicodeDecodeError:
+    reject("Update metadata is not valid UTF-8")
+if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", appcast_text, re.IGNORECASE):
+    reject("Update metadata must not contain XML DOCTYPE or ENTITY declarations")
+try:
+    root = ET.fromstring(appcast_text)
 except ET.ParseError as error:
     if error.position:
         line, column = error.position
@@ -227,6 +248,9 @@ SECRET_PATTERNS = (
 )
 
 
+URL_RE = re.compile(r"https?://[^\s<>\"'()\[\]`]+", re.IGNORECASE)
+
+
 def decode(token):
     if len(token) % 4 == 1:
         return None
@@ -252,8 +276,10 @@ for path in paths:
         if pattern.search(sanitized):
             print(Path(path).name)
             sys.exit(1)
+    base64_scan_text = URL_RE.sub(" ", text)
     for token in re.findall(
-        r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]+={0,2}(?![A-Za-z0-9+/=])", text
+        r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]+={0,2}(?![A-Za-z0-9+/=])",
+        base64_scan_text,
     ):
         if token in allowed_keys:
             continue
