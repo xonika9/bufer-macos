@@ -149,6 +149,138 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedItemID, yesterdayItem.id)
     }
 
+    @MainActor
+    func testSelectionKeyboardScrollTokenTracksKeyboardAndPresentationOnly() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        // Empty list: moveSelection does not increment scroll token.
+        let initialToken = viewModel.selectionKeyboardScrollToken
+        viewModel.moveSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
+
+        let first = try recordText("First entry", source: nil, at: dayDate(day: 19, hour: 12), in: harness.store)
+        let second = try recordText("Second entry", source: nil, at: dayDate(day: 19, hour: 11), in: harness.store)
+        let third = try recordText("Third entry", source: nil, at: dayDate(day: 19, hour: 10), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.selectedItemID, first.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
+
+        // Mouse selection must never trigger keyboard scroll.
+        viewModel.selectItem(third.id)
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
+
+        viewModel.selectItem(second.id)
+        XCTAssertEqual(viewModel.selectedItemID, second.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
+
+        viewModel.selectItem(UUID())
+        XCTAssertEqual(viewModel.selectedItemID, second.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
+
+        // Keyboard navigation increments scroll token (including clamped bounds and nil recovery).
+        viewModel.moveSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 1)
+
+        viewModel.moveSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 2)
+
+        viewModel.selectedItemID = nil
+        viewModel.moveSelection(delta: -1)
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 3)
+
+        // Presentation reset selects first item and increments scroll token.
+        viewModel.prepareForPresentation(target: nil)
+        XCTAssertEqual(viewModel.selectedItemID, first.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 4)
+
+        // Mouse click right after presentation still leaves scroll token unchanged.
+        viewModel.selectItem(third.id)
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 4)
+    }
+
+    @MainActor
+    func testSectionStartOffsetsAndFlatIndicesStayConsistentAcrossMutationsAndFilters() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        func assertIndexConsistency(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(
+                viewModel.flatItemIndexByID.count,
+                viewModel.flatItems.count,
+                file: file,
+                line: line
+            )
+            var runningOffset = 0
+            for section in viewModel.sections {
+                let offset = viewModel.sectionStartOffset(for: section.id)
+                XCTAssertEqual(offset, runningOffset, file: file, line: line)
+                for (localIndex, item) in section.items.enumerated() {
+                    let expectedFlatIndex = offset + localIndex
+                    XCTAssertEqual(viewModel.flatItemIndexByID[item.id], expectedFlatIndex, file: file, line: line)
+                    XCTAssertEqual(viewModel.flatItems[expectedFlatIndex].id, item.id, file: file, line: line)
+                }
+                runningOffset += section.items.count
+            }
+            XCTAssertEqual(runningOffset, viewModel.flatItems.count, file: file, line: line)
+        }
+
+        let older = try recordText("Older alpha", source: nil, at: dayDate(day: 15, hour: 9), in: harness.store)
+        let yesterday = try recordLink("https://example.com/yesterday", source: nil, at: dayDate(day: 18, hour: 10), in: harness.store)
+        let today = try recordText("Today alpha", source: nil, at: dayDate(day: 19, hour: 10), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [today.id, yesterday.id, older.id])
+        assertIndexConsistency()
+
+        // Insert a newer item into Today and verify downstream offsets shift cleanly.
+        let inserted = try recordText("Today newest", source: nil, at: dayDate(day: 19, hour: 12), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [inserted.id, today.id, yesterday.id, older.id])
+        assertIndexConsistency()
+
+        // Pin an older item so a new Pinned section appears at index 0.
+        viewModel.selectItem(older.id)
+        XCTAssertTrue(viewModel.performTogglePin())
+        XCTAssertEqual(viewModel.sections.first?.kind, .pinned)
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id, inserted.id, today.id, yesterday.id])
+        assertIndexConsistency()
+
+        // Filter by type and by search query (including no-match).
+        viewModel.selectedFilter = .link
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [yesterday.id])
+        assertIndexConsistency()
+
+        viewModel.selectedFilter = .all
+        viewModel.searchQuery = "alpha"
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id, today.id])
+        assertIndexConsistency()
+
+        viewModel.searchQuery = "no-such-match"
+        XCTAssertTrue(viewModel.flatItems.isEmpty)
+        assertIndexConsistency()
+
+        viewModel.searchQuery = ""
+        assertIndexConsistency()
+
+        // Delete a middle item and then unpin the pinned item.
+        viewModel.selectItem(today.id)
+        viewModel.performDeleteSelected()
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id, inserted.id, yesterday.id])
+        assertIndexConsistency()
+
+        viewModel.selectItem(older.id)
+        XCTAssertTrue(viewModel.performTogglePin())
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [inserted.id, yesterday.id, older.id])
+        assertIndexConsistency()
+    }
+
     // MARK: - Primary action label
 
     @MainActor

@@ -297,12 +297,12 @@ struct ClipboardHistoryView: View {
                 )
             )
             .accessibilityIdentifier("history.list")
-            .onChange(of: model.selectedItemID) { _, newID in
-                guard let newID else {
+            .onChange(of: model.selectionKeyboardScrollToken) { _, _ in
+                guard let selectedID = model.selectedItemID else {
                     return
                 }
                 withAnimation(.easeInOut(duration: 0.12)) {
-                    proxy.scrollTo(newID, anchor: .center)
+                    proxy.scrollTo(selectedID, anchor: nil)
                 }
             }
         }
@@ -311,8 +311,7 @@ struct ClipboardHistoryView: View {
     private func sectionView(_ section: HistorySection) -> some View {
         let offset = model.sectionStartOffset(for: section.id)
         return Section {
-            ForEach(section.items.indices, id: \.self) { localIndex in
-                let item = section.items[localIndex]
+            ForEach(Array(section.items.enumerated()), id: \.element.id) { localIndex, item in
                 let index = offset + localIndex
                 EntryRowView(
                     item: item,
