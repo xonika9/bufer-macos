@@ -18,6 +18,7 @@
 "history.emptySearch.detail" = "Попробуйте изменить запрос или фильтр.";
 "history.action.pasteTo" = "Вставить в %@";
 "history.action.copy" = "Копировать";
+"history.action.copyHint" = "Разрешите Универсальный доступ в настройках, чтобы Enter сразу вставлял.";
 "history.action.actions" = "Действия";
 "history.action.copyDone" = "Скопировано";
 "history.action.noTarget" = "Нет активного приложения для вставки";
@@ -74,16 +75,17 @@
 "actions.pasteAsPNG" = "Вставить как PNG";
 "actions.pasteKeepOpen" = "Вставить и не закрывать окно";
 "actions.copy" = "Копировать";
+"actions.enableAutoPaste" = "Включить автовставку…";
 "actions.share" = "Поделиться…";
 "actions.copyHex" = "Копировать HEX";
 "actions.copyRGB" = "Копировать RGB";
 "actions.copyHSL" = "Копировать HSL";
-"actions.copyTextFromImage" = "Копировать текст с изображения";
-"actions.copyTextFromQRCode" = "Копировать текст из QR-кода";
+"actions.copyTextFromImage" = "Текст с изображения";
+"actions.copyTextFromQRCode" = "Текст из QR-кода";
 "actions.saveImage" = "Сохранить изображение…";
 "actions.annotateInPreview" = "Открыть в Просмотре";
 "actions.quickLook" = "Быстрый просмотр";
-"actions.editContent" = "Редактировать содержимое…";
+"actions.editContent" = "Редактировать…";
 "actions.rename" = "Переименовать…";
 "actions.pin" = "Закрепить";
 "actions.unpin" = "Открепить";
@@ -91,7 +93,7 @@
 "actions.composeEmail" = "Написать письмо";
 "actions.showInFinder" = "Показать в Finder";
 "actions.delete" = "Удалить запись";
-"actions.deleteRecent" = "Удалить недавние записи…";
+"actions.deleteRecent" = "Удалить недавние…";
 "actions.clearHistory" = "Очистить историю";
 
 /* Удаление недавних записей */

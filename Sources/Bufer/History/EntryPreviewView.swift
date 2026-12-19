@@ -14,6 +14,8 @@ struct EntryPreviewView: View {
                 imagePreview
             } else if item.type == .link, let ogImage = model.linkPreviewImage(for: item) {
                 linkHeroImagePreview(ogImage)
+            } else if item.type == .color {
+                colorPreview
             } else {
                 ScrollView {
                     previewContent
@@ -63,7 +65,6 @@ struct EntryPreviewView: View {
         let fullContent = Self.displayText(for: item)
         let preview = Self.previewDisplayText(for: fullContent)
         let content = preview.text
-        let isCodeLike = Self.looksCodeLike(content)
         return VStack(alignment: .leading, spacing: 10) {
             if item.richText != nil {
                 Text(appLocalized("entry.richText.badge", fallback: "Formatted text"))
@@ -74,15 +75,9 @@ struct EntryPreviewView: View {
                     .background(AppTheme.surface, in: Capsule())
             }
             Text(content)
-                .font(
-                    .system(
-                        size: isCodeLike ? 13 : 14,
-                        weight: .regular,
-                        design: isCodeLike ? .monospaced : .default
-                    )
-                )
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
                 .foregroundStyle(AppTheme.text)
-                .lineSpacing(isCodeLike ? 2 : 4)
+                .lineSpacing(3)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -102,36 +97,7 @@ struct EntryPreviewView: View {
                 .accessibilityIdentifier("history.preview.truncated")
             }
         }
-        .padding(isCodeLike ? 12 : 2)
-        .background {
-            if isCodeLike {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(AppTheme.surface.opacity(0.55))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(AppTheme.hairline, lineWidth: 1)
-                    )
-            }
-        }
-    }
-
-    static func looksCodeLike(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return false
-        }
-        let words = trimmed.split(whereSeparator: { $0.isWhitespace })
-        if words.count <= 1 {
-            return true
-        }
-        let codeMarkers = ["{", "}", "[", "]", "(", ")", ";", "=", "<", ">", "\\", "|", "`"]
-        if codeMarkers.contains(where: { trimmed.contains($0) }) && !trimmed.contains("://") {
-            return true
-        }
-        if trimmed.contains("://") || trimmed.contains("func ") || trimmed.contains("let ") || trimmed.contains("var ") {
-            return true
-        }
-        return false
+        .padding(.horizontal, 2)
     }
 
     // MARK: - Link
@@ -150,9 +116,9 @@ struct EntryPreviewView: View {
                     maxWidth: image.size.width > 0 ? image.size.width : .infinity,
                     maxHeight: image.size.height > 0 ? image.size.height : .infinity
                 )
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 14)
+                .padding(.top, 2)
+                .padding(.bottom, 6)
                 .accessibilityLabel(Text(item.linkMetadata?.pageTitle ?? item.displayTitle))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -215,32 +181,21 @@ struct EntryPreviewView: View {
     private var emailPreview: some View {
         let address = item.title
         let rawValue = item.plainText ?? address
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "envelope.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(AppTheme.accentSoft)
-                    )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(address)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AppTheme.text)
-                        .textSelection(.enabled)
-                    if rawValue != address {
-                        Text(rawValue)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(AppTheme.textSoft)
-                            .textSelection(.enabled)
-                    }
-                }
-                Spacer(minLength: 0)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(address)
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                .foregroundStyle(AppTheme.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if rawValue != address {
+                Text(rawValue)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(AppTheme.textSoft)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .padding(.horizontal, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -261,8 +216,8 @@ struct EntryPreviewView: View {
                         maxWidth: image.size.width > 0 ? image.size.width : .infinity,
                         maxHeight: image.size.height > 0 ? image.size.height : .infinity
                     )
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
                     .accessibilityLabel(Text(appLocalized("entry.imagePreview", fallback: "Image preview")))
             } else {
                 VStack(spacing: 8) {
@@ -282,7 +237,20 @@ struct EntryPreviewView: View {
 
     private var filePreview: some View {
         Group {
-            if let first = item.files.first {
+            if let textContent = model.fileTextPreview(for: item) {
+                Text(textContent)
+                    .font(.system(size: 12.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(AppTheme.text)
+                    .lineSpacing(2.5)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(AppTheme.surface.opacity(0.42))
+                    )
+            } else if let first = item.files.first {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .center, spacing: 12) {
                         Image(nsImage: model.fileIcon(forPath: first.path))
@@ -396,55 +364,40 @@ struct EntryPreviewView: View {
         let green = payload?.green ?? 0.5
         let blue = payload?.blue ?? 0.5
         let alpha = payload?.alpha ?? 1
-        let hex = payload?.hexString ?? item.title
-        let rgb = payload?.rgbString ?? item.title
-        let hsl = payload?.hslString ?? item.title
+        let label = payload?.rawValue ?? payload?.hexString ?? item.title
 
-        return VStack(alignment: .leading, spacing: 8) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha))
-                .frame(height: 62)
-                .frame(maxWidth: .infinity)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(AppTheme.lineStrong.opacity(0.75), lineWidth: 1)
-                )
+        return ZStack {
+            WindowDragArea()
 
-            VStack(spacing: 4) {
-                colorFormatRow(label: "HEX", value: hex)
-                colorFormatRow(label: "RGB", value: rgb)
-                colorFormatRow(label: "HSL", value: hsl)
+            VStack(alignment: .leading, spacing: 10) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha))
+                    .frame(width: 184, height: 134)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(AppTheme.hairline, lineWidth: 1)
+                    )
+
+                Text(label)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 4)
             }
+            .padding(6)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(AppTheme.raised)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(AppTheme.hairline, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(AppTheme.surface.opacity(0.55))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
-        )
-    }
-
-    private func colorFormatRow(label: String, value: String) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.4)
-                .foregroundStyle(AppTheme.textFaint)
-                .frame(width: 34, alignment: .leading)
-            Text(value)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(AppTheme.text)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(AppTheme.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

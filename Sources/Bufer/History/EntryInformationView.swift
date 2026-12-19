@@ -83,7 +83,7 @@ struct EntryInformationView: View {
     private func informationRow(_ row: InformationRow, isStriped: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Text(row.label)
-                .font(.system(size: 12.5, weight: .regular))
+                .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(AppTheme.textSoft)
                 .lineLimit(1)
 
@@ -94,11 +94,11 @@ struct EntryInformationView: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 16, height: 16)
+                    .frame(width: 15, height: 15)
             }
 
             Text(row.value)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(row.isError ? AppTheme.danger : AppTheme.text)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(row.lineLimit)
@@ -107,7 +107,7 @@ struct EntryInformationView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5.5)
+        .padding(.vertical, 4.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -181,15 +181,6 @@ struct EntryInformationView: View {
                     value: item.title
                 )
             )
-            let characters = item.characterCount > 0
-                ? item.characterCount
-                : (item.plainText?.count ?? 0)
-            result.append(
-                InformationRow(
-                    label: appLocalized("entry.characters", fallback: "Characters"),
-                    value: "\(characters)"
-                )
-            )
         case .image:
             if let image = item.image {
                 let dimensionsFormat = appLocalized("entry.dimensionsValue", fallback: "%d × %d")
@@ -226,11 +217,14 @@ struct EntryInformationView: View {
                     )
                 )
             } else {
+                let formattedPaths = item.files
+                    .map { ($0.path as NSString).abbreviatingWithTildeInPath }
+                    .joined(separator: "\n")
                 result.append(
                     InformationRow(
                         label: appLocalized("entry.file.path", fallback: "Path"),
-                        value: item.files.map(\.path).joined(separator: "\n"),
-                        lineLimit: 3
+                        value: formattedPaths,
+                        lineLimit: item.files.count > 1 ? 2 : 1
                     )
                 )
                 result.append(
@@ -264,17 +258,19 @@ struct EntryInformationView: View {
             )
         }
 
-        result.append(
-            InformationRow(
-                label: appLocalized("entry.timesCopied", fallback: "Times copied"),
-                value: "\(item.timesCopied)"
+        if item.timesCopied > 1 {
+            result.append(
+                InformationRow(
+                    label: appLocalized("entry.timesCopied", fallback: "Times copied"),
+                    value: "\(item.timesCopied)"
+                )
             )
-        )
+        }
         result.append(
             InformationRow(
                 label: appLocalized("entry.lastCopied", fallback: "Last copied"),
                 value: HistoryFormatting.lastCopiedText(for: item.lastCopiedAt),
-                lineLimit: 2
+                lineLimit: 1
             )
         )
         return result

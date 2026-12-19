@@ -406,14 +406,14 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(
             actions.map(\.kind),
             [
-                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy,
+                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy, .enableAutoPaste,
                 .share, .quickLook, .editContent, .rename, .togglePin, .openLink,
                 .delete, .deleteRecent, .clearHistory
             ]
         )
         XCTAssertEqual(
             actions.map(\.shortcutDisplay),
-            ["↵", "⇧ ↵", "⌥ ↵", "⌘ C", "", "⌘ Y", "⌘ E", "⇧ ⌘ R", "⇧ ⌘ P", "⌘ O", "⌃ X", "⇧ ⌘ X", "⌃ ⇧ X"]
+            ["↵", "⇧ ↵", "⌥ ↵", "⌘ C", "", "", "⌘ Y", "⌘ E", "⇧ ⌘ R", "⇧ ⌘ P", "⌘ O", "⌃ X", "⇧ ⌘ X", "⌃ ⇧ X"]
         )
         XCTAssertEqual(actions.filter(\.isDestructive).map(\.kind), [.delete, .deleteRecent, .clearHistory])
     }
@@ -560,7 +560,7 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(
             viewModel.availableActions.map(\.kind),
             [
-                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy,
+                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy, .enableAutoPaste,
                 .share, .quickLook, .editContent, .rename, .togglePin,
                 .delete, .deleteRecent, .clearHistory
             ]
@@ -578,7 +578,7 @@ final class HistoryViewModelTests: XCTestCase {
         viewModel.moveActionSelection(delta: -10)
         XCTAssertEqual(viewModel.selectedActionIndex, 0)
         viewModel.moveActionSelection(delta: 20)
-        XCTAssertEqual(viewModel.selectedActionIndex, 11)
+        XCTAssertEqual(viewModel.selectedActionIndex, 12)
 
         viewModel.toggleActionsMenu()
         XCTAssertFalse(viewModel.isActionsMenuOpen)
@@ -1195,12 +1195,18 @@ final class HistoryViewModelTests: XCTestCase {
         let ocrText = await viewModel.performCopyTextFromImage()
         XCTAssertEqual(ocrText, "Hello OCR")
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "Hello OCR")
+        XCTAssertEqual(viewModel.flatItems.first?.plainText, "Hello OCR")
+        XCTAssertEqual(viewModel.selectedItem?.plainText, "Hello OCR")
 
+        viewModel.selectItem(image.id)
         let qrText = await viewModel.performCopyTextFromQRCode()
         XCTAssertEqual(qrText, "https://qr.example.com")
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "https://qr.example.com")
+        XCTAssertEqual(viewModel.selectedItem?.urlString, "https://qr.example.com")
+        XCTAssertTrue(viewModel.flatItems.contains(where: { $0.urlString == "https://qr.example.com" }))
 
         // Empty OCR/QR shows status banner and does not overwrite clipboard.
+        viewModel.selectItem(image.id)
         let countBeforeEmpty = harness.writer.payloads.count
         extractor.ocrResult = nil
         extractor.qrResult = nil
@@ -1211,6 +1217,64 @@ final class HistoryViewModelTests: XCTestCase {
         let missingQR = await viewModel.performCopyTextFromQRCode()
         XCTAssertNil(missingQR)
         XCTAssertEqual(viewModel.statusBannerMessage, appLocalized("status.qr.none", fallback: "No QR code found in image"))
+    }
+
+    @MainActor
+    func testSingleLineSanitizationEnableAutoPasteAndFileTextPreview() async throws {
+        let directory = try makeDirectory()
+        var currentConfig = BuferConfig.default
+        let extractor = FakeImageTextExtractor(ocrResult: "Paused OCR")
+        let harness = try makeHarness(
+            directory: directory,
+            trustInitially: false,
+            configProvider: { currentConfig },
+            imageTextExtractor: extractor
+        )
+        let viewModel = harness.viewModel
+
+        // Multiline queries collapse newlines into spaces so single-line inputs stay clean.
+        viewModel.searchQuery = "Line one\nLine two\r\n\nLine three"
+        XCTAssertEqual(viewModel.searchQuery, "Line one Line two Line three")
+        viewModel.actionSearchQuery = "Copy\nText"
+        XCTAssertEqual(viewModel.actionSearchQuery, "Copy Text")
+        viewModel.renameDraft = "Title\nSubtitle"
+        XCTAssertEqual(viewModel.renameDraft, "Title Subtitle")
+        viewModel.searchQuery = ""
+        viewModel.actionSearchQuery = ""
+
+        // Enable Auto-Paste action appears only when Accessibility is not granted, and prompts + opens settings.
+        let mdFile = try recordFile(named: "notes.md", in: directory, at: date(14, 0), store: harness.store)
+        let binURL = directory.appendingPathComponent("binary.dat")
+        try Data([0x00, 0xFF, 0x10]).write(to: binURL)
+        let binFile = try record(
+            PasteboardSnapshot(fileURLs: [binURL], pasteboardTypes: ["public.file-url"]),
+            at: date(13, 55),
+            in: harness.store
+        )
+        let image = try recordImage(width: 24, height: 24, source: nil, at: date(13, 50), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(mdFile.id)
+
+        XCTAssertEqual(viewModel.fileTextPreview(for: mdFile), "sample file contents")
+        XCTAssertNil(viewModel.fileTextPreview(for: binFile))
+        XCTAssertTrue(viewModel.availableActions.contains(where: { $0.kind == .enableAutoPaste }))
+
+        await viewModel.performAction(.enableAutoPaste)
+        XCTAssertEqual(harness.trust.promptCount, 1)
+        XCTAssertEqual(harness.urlOpener.openedURLs, [AccessibilitySettingsLink.url])
+
+        harness.trust.isTrusted = true
+        viewModel.refreshAccessibility()
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .enableAutoPaste }))
+
+        // When tracking is paused, OCR copies to clipboard without appending to history.
+        currentConfig.isTrackingPaused = true
+        let countBeforePausedOCR = harness.store.itemCount
+        viewModel.selectItem(image.id)
+        let extractedWhilePaused = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(extractedWhilePaused, "Paused OCR")
+        XCTAssertEqual(harness.store.itemCount, countBeforePausedOCR)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Paused OCR")
     }
 
     @MainActor
@@ -1561,9 +1625,14 @@ private struct HistoryViewModelHarness {
 @MainActor
 private final class FakeHistoryTrustChecker: AccessibilityTrustChecking {
     var isTrusted: Bool
+    private(set) var promptCount: Int = 0
 
     init(isTrusted: Bool) {
         self.isTrusted = isTrusted
+    }
+
+    func requestTrustPrompt() {
+        promptCount += 1
     }
 }
 

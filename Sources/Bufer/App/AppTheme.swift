@@ -85,8 +85,13 @@ enum AppTheme {
 
     /// Subtle wash layered over native HUD glass material.
     static let glassTint = adaptive(
-        light: srgb(1.0, 1.0, 1.0, 0.24),
+        light: srgb(1.0, 1.0, 1.0, 0.32),
         dark: srgb(1.0, 1.0, 1.0, 0.04)
+    )
+    /// Soft opaque-leaning wash backing floating menus so text stays crisp over dark previews.
+    static let menuBackdrop = adaptive(
+        light: srgb(0.985, 0.988, 0.988, 0.72),
+        dark: srgb(0.145, 0.153, 0.161, 0.76)
     )
     /// Crisp inner specular highlight along the floating panel perimeter.
     static let panelRim = adaptive(

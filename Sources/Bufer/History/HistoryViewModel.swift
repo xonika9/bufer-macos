@@ -155,6 +155,7 @@ enum HistoryActionKind: String, CaseIterable, Sendable, Hashable {
     case pasteAsPNG
     case pasteAndKeepOpen
     case copy
+    case enableAutoPaste
     case share
     case copyColorHEX
     case copyColorRGB
@@ -214,8 +215,34 @@ struct HistoryActionItem: Identifiable, Equatable {
 @Observable
 @MainActor
 final class HistoryViewModel {
+    static func sanitizeSingleLineQuery(_ raw: String) -> String {
+        guard raw.contains(where: { $0.isNewline }) else {
+            return raw
+        }
+        var result = ""
+        result.reserveCapacity(raw.count)
+        var previousWasNewline = false
+        for character in raw {
+            if character.isNewline {
+                if !previousWasNewline {
+                    result.append(" ")
+                    previousWasNewline = true
+                }
+            } else {
+                result.append(character)
+                previousWasNewline = false
+            }
+        }
+        return result
+    }
+
     var searchQuery: String = "" {
         didSet {
+            let sanitized = Self.sanitizeSingleLineQuery(searchQuery)
+            if sanitized != searchQuery {
+                searchQuery = sanitized
+                return
+            }
             guard !suppressesFilterReload, searchQuery != oldValue else {
                 return
             }
@@ -243,6 +270,11 @@ final class HistoryViewModel {
     var isActionsMenuOpen: Bool = false
     var actionSearchQuery: String = "" {
         didSet {
+            let sanitized = Self.sanitizeSingleLineQuery(actionSearchQuery)
+            if sanitized != actionSearchQuery {
+                actionSearchQuery = sanitized
+                return
+            }
             if actionSearchQuery != oldValue {
                 selectedActionIndex = 0
                 clampActionSelection()
@@ -257,7 +289,14 @@ final class HistoryViewModel {
     var selectedDeleteRecentIndex: Int = 0
     var isQuickLookPresented: Bool = false
     var isRenameOverlayPresented: Bool = false
-    var renameDraft: String = ""
+    var renameDraft: String = "" {
+        didSet {
+            let sanitized = Self.sanitizeSingleLineQuery(renameDraft)
+            if sanitized != renameDraft {
+                renameDraft = sanitized
+            }
+        }
+    }
     var isEditOverlayPresented: Bool = false
     var editDraft: String = ""
     private(set) var isSavePanelPresented: Bool = false
@@ -305,6 +344,7 @@ final class HistoryViewModel {
     @ObservationIgnored private var attemptedLinkMetadataIDs: Set<UUID> = []
     @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var appIconCache: [String: NSImage] = [:]
+    @ObservationIgnored private var fileTextPreviewCache: [UUID: String?] = [:]
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
     @ObservationIgnored private var suppressesFilterReload = false
 
@@ -502,6 +542,19 @@ final class HistoryViewModel {
             )
         )
 
+        if !isAccessibilityGranted {
+            actions.append(
+                HistoryActionItem(
+                    kind: .enableAutoPaste,
+                    title: appLocalized("actions.enableAutoPaste", fallback: "Enable Auto-Paste…"),
+                    systemImage: "hand.raised",
+                    shortcutKeys: [],
+                    isDestructive: false,
+                    group: .primary
+                )
+            )
+        }
+
         actions.append(
             HistoryActionItem(
                 kind: .share,
@@ -698,6 +751,7 @@ final class HistoryViewModel {
         let validIDs = Set(allItems.map(\.id))
         thumbnailCache = thumbnailCache.filter { validIDs.contains($0.key) }
         linkFaviconCache = linkFaviconCache.filter { validIDs.contains($0.key) }
+        fileTextPreviewCache = fileTextPreviewCache.filter { validIDs.contains($0.key) }
         attemptedLinkMetadataIDs.formIntersection(validIDs)
         for id in fullImageCacheKeys where !validIDs.contains(id) {
             fullImageCache.removeObject(forKey: id as NSUUID)
@@ -1023,8 +1077,71 @@ final class HistoryViewModel {
     func clearCaches() {
         thumbnailCache.removeAll()
         linkFaviconCache.removeAll()
+        fileTextPreviewCache.removeAll()
         releaseFullImageCache()
         appIconCache.removeAll()
+    }
+
+    func fileTextPreview(for item: ClipboardItem) -> String? {
+        guard item.type == .file, item.files.count == 1, let file = item.files.first else {
+            return nil
+        }
+        if let cached = fileTextPreviewCache[item.id] {
+            return cached
+        }
+        let preview = Self.readTextFilePreview(atPath: file.path)
+        fileTextPreviewCache[item.id] = preview
+        return preview
+    }
+
+    private static let previewableTextExtensions: Set<String> = [
+        "txt", "md", "markdown", "json", "yaml", "yml", "toml", "xml", "html", "htm",
+        "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "swift", "py", "rb",
+        "go", "rs", "c", "h", "cpp", "hpp", "m", "mm", "java", "kt", "sh", "zsh",
+        "bash", "fish", "sql", "csv", "tsv", "ini", "conf", "cfg", "env", "log",
+        "gitignore", "dockerfile", "makefile", "strings", "plist"
+    ]
+
+    private static func readTextFilePreview(atPath path: String) -> String? {
+        let url = URL(fileURLWithPath: path)
+        let ext = url.pathExtension.lowercased()
+        let baseName = url.lastPathComponent.lowercased()
+        let isKnownTextName = previewableTextExtensions.contains(ext)
+            || baseName == "readme" || baseName == "license" || baseName == "makefile"
+            || baseName == "dockerfile" || baseName == "agents.md"
+        guard isKnownTextName else {
+            return nil
+        }
+
+        let fd = Darwin.open(path, O_RDONLY)
+        guard fd >= 0 else {
+            return nil
+        }
+        defer { Darwin.close(fd) }
+
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0,
+              info.st_size <= 512 * 1024 else {
+            return nil
+        }
+
+        let maxBytes = min(Int(info.st_size), 8 * 1024)
+        var buffer = [UInt8](repeating: 0, count: maxBytes)
+        let bytesRead = Darwin.read(fd, &buffer, maxBytes)
+        guard bytesRead > 0 else {
+            return nil
+        }
+        let slice = buffer.prefix(bytesRead)
+        guard !slice.contains(0) else {
+            return nil
+        }
+        guard let decoded = String(bytes: slice, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : decoded
     }
 
     var cachedThumbnailCount: Int {
@@ -1110,6 +1227,8 @@ final class HistoryViewModel {
             _ = await performPasteAndKeepOpen()
         case .copy:
             _ = await performCopy()
+        case .enableAutoPaste:
+            performEnableAutoPaste()
         case .share:
             _ = performShare()
         case .copyColorHEX:
@@ -1285,6 +1404,15 @@ final class HistoryViewModel {
         return await pasteDispatcher.copyText(formatted, target: targetApplication)
     }
 
+    func performEnableAutoPaste() {
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
+        if !accessibilityChecker.isTrusted {
+            accessibilityChecker.requestTrustPrompt()
+        }
+        _ = urlOpener.open(AccessibilitySettingsLink.url)
+    }
+
     @discardableResult
     func performCopyTextFromImage() async -> String? {
         guard let item = selectedItem, item.type == .image,
@@ -1298,6 +1426,7 @@ final class HistoryViewModel {
             showStatusBanner(appLocalized("status.ocr.noText", fallback: "No text found in image"))
             return nil
         }
+        recordDerivedText(extracted)
         _ = await pasteDispatcher.copyText(extracted, target: targetApplication)
         return extracted
     }
@@ -1315,8 +1444,28 @@ final class HistoryViewModel {
             showStatusBanner(appLocalized("status.qr.none", fallback: "No QR code found in image"))
             return nil
         }
+        recordDerivedText(extracted)
         _ = await pasteDispatcher.copyText(extracted, target: targetApplication)
         return extracted
+    }
+
+    private func recordDerivedText(_ text: String) {
+        let currentConfig = configProvider()
+        guard !currentConfig.isTrackingPaused else {
+            return
+        }
+        let snapshot = PasteboardSnapshot(
+            plainText: text,
+            sourceApp: ClipboardSourceApp(
+                bundleIdentifier: BuferConstants.appBundleIdentifier,
+                name: BuferConstants.appName
+            ),
+            pasteboardTypes: ["public.utf8-plain-text"]
+        )
+        if let recorded = try? store.record(snapshot: snapshot, config: currentConfig, now: now()) {
+            reloadItems()
+            selectedItemID = recorded.id
+        }
     }
 
     @discardableResult

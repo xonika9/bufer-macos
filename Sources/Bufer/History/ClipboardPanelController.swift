@@ -755,6 +755,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         isReturn: Bool
     ) -> PanelCommand? {
         if isReturn {
+            if modifiers == .command {
+                return .copy
+            }
             if modifiers == .shift {
                 return .pasteSecondary
             }

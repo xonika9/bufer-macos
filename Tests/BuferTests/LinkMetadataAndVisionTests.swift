@@ -207,7 +207,102 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         )
     }
 
+    func testVisionPreservesSingleLetterWordsAndCyrillicWhileStrippingMenuIcons() throws {
+        let prosePNG = try makeMultilineProseImagePNG([
+            "A quick brown fox",
+            "I am a developer",
+            "С новым годом",
+            "• Regular bullet"
+        ])
+        let prose = try XCTUnwrap(VisionImageExtractor.recognizeTextSync(from: prosePNG))
+        XCTAssertTrue(prose.contains("A quick brown fox"), "Unexpected prose OCR: \(prose)")
+        XCTAssertTrue(prose.contains("I am a developer"), "Unexpected prose OCR: \(prose)")
+        XCTAssertTrue(prose.contains("С новым годом"), "Unexpected Cyrillic OCR: \(prose)")
+        XCTAssertTrue(prose.contains("Regular bullet"), "Unexpected bullet OCR: \(prose)")
+
+        let iconMenuPNG = try makeIconMenuImagePNG([
+            "Save as File...",
+            "Copy Text from Image",
+            "Delete Entry"
+        ])
+        let menuText = try XCTUnwrap(VisionImageExtractor.recognizeTextSync(from: iconMenuPNG))
+        let menuLines = menuText.split(separator: "\n").map(String.init)
+        XCTAssertTrue(menuLines.contains("Save as File..."), "Expected clean line without leading icon, got: \(menuLines)")
+        XCTAssertTrue(menuLines.contains("Copy Text from Image"), "Expected clean line without leading icon, got: \(menuLines)")
+        XCTAssertTrue(menuLines.contains("Delete Entry"), "Expected clean line without leading icon, got: \(menuLines)")
+    }
+
     // MARK: - Helpers
+
+    private func makeMultilineProseImagePNG(_ lines: [String]) throws -> Data {
+        let size = NSSize(width: 560, height: 220)
+        let rep = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(size.width),
+                pixelsHigh: Int(size.height),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 22, weight: .regular),
+            .foregroundColor: NSColor.black
+        ]
+        for (idx, line) in lines.enumerated() {
+            NSAttributedString(string: line, attributes: attributes)
+                .draw(at: NSPoint(x: 24, y: 170 - idx * 44))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    private func makeIconMenuImagePNG(_ labels: [String]) throws -> Data {
+        let size = NSSize(width: 520, height: 190)
+        let rep = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(size.width),
+                pixelsHigh: Int(size.height),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 22, weight: .regular),
+            .foregroundColor: NSColor.black
+        ]
+        for (idx, label) in labels.enumerated() {
+            let y = CGFloat(134 - idx * 50)
+            // Draw a realistic menu icon (SF Symbol proportions + menu gutter) to the left of the text.
+            NSColor.black.setStroke()
+            let iconPath = NSBezierPath(roundedRect: NSRect(x: 20, y: y + 1, width: 24, height: 24), xRadius: 5, yRadius: 5)
+            iconPath.lineWidth = 2.2
+            iconPath.stroke()
+            NSAttributedString(string: label, attributes: attributes)
+                .draw(at: NSPoint(x: 68, y: y))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
 
     private func makeQRCodePNG(for payload: String) throws -> Data {
         let filter = try XCTUnwrap(CIFilter(name: "CIQRCodeGenerator"))

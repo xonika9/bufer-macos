@@ -18,6 +18,7 @@
 "history.emptySearch.detail" = "Try a different search or filter.";
 "history.action.pasteTo" = "Paste to %@";
 "history.action.copy" = "Copy";
+"history.action.copyHint" = "Grant Accessibility in Settings so Return pastes directly.";
 "history.action.actions" = "Actions";
 "history.action.copyDone" = "Copied";
 "history.action.noTarget" = "No active app to paste into";
@@ -74,6 +75,7 @@
 "actions.pasteAsPNG" = "Paste as PNG";
 "actions.pasteKeepOpen" = "Paste and Keep Window Open";
 "actions.copy" = "Copy";
+"actions.enableAutoPaste" = "Enable Auto-Paste…";
 "actions.share" = "Share…";
 "actions.copyHex" = "Copy HEX";
 "actions.copyRGB" = "Copy RGB";

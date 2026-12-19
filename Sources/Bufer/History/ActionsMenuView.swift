@@ -25,7 +25,9 @@ struct HistoryKeycapView: View {
 
 struct ActionsMenuView: View {
     let model: HistoryViewModel
-    @FocusState private var isActionSearchFocused: Bool
+    @State private var searchFocusRequestID = 1
+    @State private var lastHoverPoint: CGPoint?
+    @State private var hoverArmed = false
 
     var body: some View {
         let actions = model.filteredActions
@@ -36,7 +38,7 @@ struct ActionsMenuView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .padding(.horizontal, 14)
-                .padding(.top, 11)
+                .padding(.top, 10)
                 .padding(.bottom, 6)
 
             ScrollViewReader { proxy in
@@ -55,7 +57,7 @@ struct ActionsMenuView: View {
                                         .fill(AppTheme.hairline)
                                         .frame(height: 1)
                                         .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
+                                        .padding(.vertical, 4)
                                 }
                                 actionRow(action, index: index)
                                     .id(index)
@@ -65,10 +67,21 @@ struct ActionsMenuView: View {
                         .padding(.bottom, 6)
                     }
                 }
+                .defaultScrollAnchor(.top)
                 .scrollIndicators(.automatic)
-                .frame(maxHeight: 288)
+                .frame(maxHeight: 264)
+                .onAppear {
+                    if !actions.isEmpty {
+                        proxy.scrollTo(0, anchor: .top)
+                    }
+                }
                 .onChange(of: model.selectedActionIndex) { _, newIndex in
                     proxy.scrollTo(newIndex, anchor: .center)
+                }
+                .onChange(of: model.actionSearchQuery) { _, _ in
+                    if !actions.isEmpty {
+                        proxy.scrollTo(0, anchor: .top)
+                    }
                 }
             }
 
@@ -77,32 +90,19 @@ struct ActionsMenuView: View {
                 .frame(height: 1)
 
             HStack(spacing: 8) {
-                ZStack(alignment: .leading) {
-                    if model.actionSearchQuery.isEmpty {
-                        Text(appLocalized("actions.searchPlaceholder", fallback: "Search for actions…"))
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(AppTheme.textFaint)
-                            .lineLimit(1)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-
-                    TextField(
-                        "",
-                        text: Binding(
-                            get: { model.actionSearchQuery },
-                            set: { model.actionSearchQuery = $0 }
-                        )
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13.5, weight: .regular))
-                    .foregroundStyle(AppTheme.text)
-                    .focused($isActionSearchFocused)
-                    .accessibilityIdentifier("history.actionsSearchField")
-                    .accessibilityLabel(
-                        Text(appLocalized("actions.searchPlaceholder", fallback: "Search for actions…"))
-                    )
-                }
+                SingleLineSearchField(
+                    text: Binding(
+                        get: { model.actionSearchQuery },
+                        set: { model.actionSearchQuery = HistoryViewModel.sanitizeSingleLineQuery($0) }
+                    ),
+                    placeholder: appLocalized("actions.searchPlaceholder", fallback: "Search for actions…"),
+                    fontSize: 13,
+                    focusRequestID: searchFocusRequestID,
+                    accessibilityIdentifier: "history.actionsSearchField",
+                    accessibilityLabel: appLocalized("actions.searchPlaceholder", fallback: "Search for actions…")
+                )
+                .frame(height: 22)
+                .accessibilityIdentifier("history.actionsSearchField")
 
                 if !model.actionSearchQuery.isEmpty {
                     Button {
@@ -116,9 +116,13 @@ struct ActionsMenuView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .frame(height: 40)
+            .frame(height: 38)
         }
-        .frame(width: 344)
+        .frame(width: 384)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(AppTheme.menuBackdrop)
+        )
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -126,10 +130,25 @@ struct ActionsMenuView: View {
         )
         .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
         .accessibilityIdentifier("history.actionsMenu")
-        .onAppear {
-            Task { @MainActor in
-                isActionSearchFocused = true
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            switch phase {
+            case let .active(location):
+                if let previous = lastHoverPoint {
+                    if hypot(location.x - previous.x, location.y - previous.y) >= 3 {
+                        hoverArmed = true
+                        lastHoverPoint = location
+                    }
+                } else {
+                    lastHoverPoint = location
+                }
+            case .ended:
+                lastHoverPoint = nil
             }
+        }
+        .onAppear {
+            hoverArmed = false
+            lastHoverPoint = nil
+            searchFocusRequestID &+= 1
         }
     }
 
@@ -139,17 +158,17 @@ struct ActionsMenuView: View {
                 await model.performAction(action.kind)
             }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 actionIcon(for: action)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 17, height: 17)
 
                 Text(action.title)
-                    .font(.system(size: 13.5, weight: .regular))
+                    .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 10)
 
                 if !action.shortcutKeys.isEmpty {
                     HStack(spacing: 3) {
@@ -160,19 +179,19 @@ struct ActionsMenuView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 36)
+            .frame(height: 32)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(index == model.selectedActionIndex ? AppTheme.selectionFill : Color.clear)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("history.action.\(action.id)")
         .accessibilityLabel(Text(action.title))
         .onHover { hovering in
-            if hovering {
+            if hovering && hoverArmed {
                 model.selectedActionIndex = index
             }
         }
@@ -185,11 +204,11 @@ struct ActionsMenuView: View {
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 18, height: 18)
+                .frame(width: 17, height: 17)
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         } else {
             Image(systemName: action.systemImage)
-                .font(.system(size: 14, weight: .regular))
+                .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.text)
         }
     }
@@ -198,6 +217,8 @@ struct ActionsMenuView: View {
 struct TypeFilterMenuView: View {
     let model: HistoryViewModel
     let titleProvider: (ClipboardFilterType) -> String
+    @State private var lastHoverPoint: CGPoint?
+    @State private var hoverArmed = false
 
     var body: some View {
         let filters = ClipboardFilterType.allCases
@@ -237,7 +258,7 @@ struct TypeFilterMenuView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("history.filterOption.\(filter.rawValue)")
                 .onHover { hovering in
-                    if hovering {
+                    if hovering && hoverArmed {
                         model.selectedFilterIndex = index
                     }
                 }
@@ -245,6 +266,10 @@ struct TypeFilterMenuView: View {
         }
         .padding(6)
         .frame(width: 186)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(AppTheme.menuBackdrop)
+        )
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -252,6 +277,25 @@ struct TypeFilterMenuView: View {
         )
         .shadow(color: .black.opacity(0.20), radius: 16, y: 8)
         .accessibilityIdentifier("history.typeFilterMenu")
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            switch phase {
+            case let .active(location):
+                if let previous = lastHoverPoint {
+                    if hypot(location.x - previous.x, location.y - previous.y) >= 3 {
+                        hoverArmed = true
+                        lastHoverPoint = location
+                    }
+                } else {
+                    lastHoverPoint = location
+                }
+            case .ended:
+                lastHoverPoint = nil
+            }
+        }
+        .onAppear {
+            hoverArmed = false
+            lastHoverPoint = nil
+        }
     }
 
     private func symbolName(for filter: ClipboardFilterType) -> String {
@@ -293,10 +337,11 @@ struct RenameEntryOverlayView: View {
                 "",
                 text: Binding(
                     get: { model.renameDraft },
-                    set: { model.renameDraft = $0 }
+                    set: { model.renameDraft = HistoryViewModel.sanitizeSingleLineQuery($0) }
                 ),
                 prompt: Text(appLocalized("rename.placeholder", fallback: "Custom title (leave empty to reset)"))
             )
+            .lineLimit(1)
             .textFieldStyle(.plain)
             .font(.system(size: 13))
             .foregroundStyle(AppTheme.text)

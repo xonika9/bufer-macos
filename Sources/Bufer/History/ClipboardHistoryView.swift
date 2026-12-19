@@ -20,10 +20,104 @@ struct WindowDragArea: NSViewRepresentable {
     }
 }
 
+struct SingleLineSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let fontSize: CGFloat
+    let focusRequestID: Int
+    let accessibilityIdentifier: String
+    let accessibilityLabel: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byClipping
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.font = .systemFont(ofSize: fontSize, weight: .regular)
+        field.textColor = NSColor(AppTheme.text)
+        field.placeholderAttributedString = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
+                .foregroundColor: NSColor(AppTheme.textFaint)
+            ]
+        )
+        field.delegate = context.coordinator
+        field.setAccessibilityIdentifier(accessibilityIdentifier)
+        field.setAccessibilityLabel(accessibilityLabel)
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.text = $text
+        let sanitized = HistoryViewModel.sanitizeSingleLineQuery(text)
+        if nsView.stringValue != sanitized {
+            let hadMarkedText = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+            if !hadMarkedText {
+                nsView.stringValue = sanitized
+            }
+        }
+        nsView.textColor = NSColor(AppTheme.text)
+        nsView.placeholderAttributedString = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
+                .foregroundColor: NSColor(AppTheme.textFaint)
+            ]
+        )
+        if context.coordinator.lastFocusRequestID != focusRequestID {
+            context.coordinator.lastFocusRequestID = focusRequestID
+            DispatchQueue.main.async {
+                guard let window = nsView.window, window.isVisible else { return }
+                if window.firstResponder !== nsView.currentEditor() {
+                    window.makeFirstResponder(nsView)
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        var lastFocusRequestID: Int = -1
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else {
+                return
+            }
+            let raw = field.stringValue
+            let sanitized = HistoryViewModel.sanitizeSingleLineQuery(raw)
+            if sanitized != raw {
+                let editor = field.currentEditor() as? NSTextView
+                let selection = editor?.selectedRange()
+                field.stringValue = sanitized
+                if let editor, let selection {
+                    let clamped = min(selection.location, (sanitized as NSString).length)
+                    editor.setSelectedRange(NSRange(location: clamped, length: 0))
+                }
+            }
+            if text.wrappedValue != sanitized {
+                text.wrappedValue = sanitized
+            }
+        }
+    }
+}
+
 struct ClipboardHistoryView: View {
     let model: HistoryViewModel
 
-    @FocusState private var isSearchFocused: Bool
     @State private var isAppPillHovering = false
     @State private var isFilterHovering = false
 
@@ -137,12 +231,6 @@ struct ClipboardHistoryView: View {
         .animation(.easeOut(duration: 0.12), value: model.isDeleteRecentPresented)
         .animation(.easeOut(duration: 0.12), value: model.isClearConfirmationPresented)
         .animation(.easeOut(duration: 0.14), value: model.statusBannerMessage)
-        .onAppear {
-            focusSearchField()
-        }
-        .onChange(of: model.searchFocusRequestID) { _, _ in
-            focusSearchField()
-        }
     }
 
     // MARK: - Top bar
@@ -154,34 +242,19 @@ struct ClipboardHistoryView: View {
                     .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(AppTheme.textFaint)
 
-                ZStack(alignment: .leading) {
-                    if model.searchQuery.isEmpty {
-                        Text(
-                            appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…")
-                        )
-                        .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(AppTheme.textFaint)
-                        .lineLimit(1)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    }
-
-                    TextField(
-                        "",
-                        text: Binding(
-                            get: { model.searchQuery },
-                            set: { model.searchQuery = $0 }
-                        )
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(AppTheme.text)
-                    .focused($isSearchFocused)
-                    .accessibilityIdentifier("history.searchField")
-                    .accessibilityLabel(
-                        Text(appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…"))
-                    )
-                }
+                SingleLineSearchField(
+                    text: Binding(
+                        get: { model.searchQuery },
+                        set: { model.searchQuery = HistoryViewModel.sanitizeSingleLineQuery($0) }
+                    ),
+                    placeholder: appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…"),
+                    fontSize: 17,
+                    focusRequestID: model.searchFocusRequestID,
+                    accessibilityIdentifier: "history.searchField",
+                    accessibilityLabel: appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…")
+                )
+                .frame(height: 24)
+                .accessibilityIdentifier("history.searchField")
 
                 if !model.searchQuery.isEmpty {
                     Button {
@@ -306,6 +379,7 @@ struct ClipboardHistoryView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 68)
             }
+            .scrollIndicators(.hidden)
             .mask(
                 LinearGradient(
                     stops: [
@@ -389,15 +463,15 @@ struct ClipboardHistoryView: View {
                     EntryInformationView(item: item, model: model)
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: 216)
+                .frame(height: 196)
                 .mask(
                     LinearGradient(
                         stops: [
                             .init(color: .black, location: 0.0),
-                            .init(color: .black, location: 0.58),
-                            .init(color: .black.opacity(0.28), location: 0.76),
-                            .init(color: .black.opacity(0.05), location: 0.88),
-                            .init(color: .clear, location: 0.96)
+                            .init(color: .black, location: 0.72),
+                            .init(color: .black.opacity(0.32), location: 0.86),
+                            .init(color: .black.opacity(0.05), location: 0.94),
+                            .init(color: .clear, location: 0.99)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -483,6 +557,14 @@ struct ClipboardHistoryView: View {
             .buttonStyle(.plain)
             .disabled(model.selectedItem == nil)
             .opacity(model.selectedItem == nil ? 0.5 : 1)
+            .help(
+                model.isAccessibilityGranted
+                    ? model.primaryActionTitle
+                    : appLocalized(
+                        "history.action.copyHint",
+                        fallback: "Grant Accessibility in Settings so Return pastes directly."
+                    )
+            )
             .accessibilityIdentifier("history.primaryAction")
             .accessibilityLabel(Text(model.primaryActionTitle))
 
@@ -537,11 +619,5 @@ struct ClipboardHistoryView: View {
             fallback = "Colors"
         }
         return appLocalized("history.filter.\(filter.rawValue)", fallback: fallback)
-    }
-
-    private func focusSearchField() {
-        Task { @MainActor in
-            isSearchFocused = true
-        }
     }
 }

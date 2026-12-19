@@ -248,6 +248,9 @@ final class SettingsViewModel {
     }
 
     func openAccessibilitySettings() {
+        if !accessibilityChecker.isTrusted {
+            accessibilityChecker.requestTrustPrompt()
+        }
         _ = urlOpener.open(AccessibilitySettingsLink.url)
     }
 

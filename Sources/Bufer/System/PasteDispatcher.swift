@@ -154,15 +154,26 @@ final class SystemPasteboardWriter: PasteboardWriting {
 @MainActor
 protocol AccessibilityTrustChecking: AnyObject {
     var isTrusted: Bool { get }
+    func requestTrustPrompt()
+}
+
+extension AccessibilityTrustChecking {
+    func requestTrustPrompt() {}
 }
 
 @MainActor
 final class SystemAccessibilityTrustChecker: AccessibilityTrustChecking {
     var isTrusted: Bool {
-        // Passing the prompt option as false never triggers a system dialog;
-        // the documented key value is stable across macOS releases.
+        // Passing the prompt option as false queries live TCC state without triggering
+        // a dialog. Avoid gating on `CGPreflightPostEventAccess()`, which caches `false`
+        // for the process lifetime after the user grants Accessibility in System Settings.
         let options = ["AXTrustedCheckOptionPrompt": false] as CFDictionary
-        return AXIsProcessTrustedWithOptions(options) && CGPreflightPostEventAccess()
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    func requestTrustPrompt() {
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
     }
 }
 

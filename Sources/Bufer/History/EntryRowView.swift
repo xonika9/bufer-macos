@@ -66,8 +66,17 @@ struct EntryRowView: View {
             let format = appLocalized("entry.imageTitle", fallback: "Image (%d×%d)")
             return String(format: format, image.width, image.height)
         }
-        if item.type == .text, item.plainText == nil {
-            return appLocalized("entry.richText.title", fallback: "Formatted text")
+        if item.type == .text {
+            guard let plainText = item.plainText else {
+                return appLocalized("entry.richText.title", fallback: "Formatted text")
+            }
+            let flattened = plainText
+                .prefix(240)
+                .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+                .joined(separator: " ")
+            if !flattened.isEmpty {
+                return flattened
+            }
         }
         return item.title
     }
@@ -95,10 +104,14 @@ struct EntryRowView: View {
                     .frame(width: 20, height: 20)
             }
         case .email:
-            Image(systemName: "envelope")
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(AppTheme.textSoft)
+            Image(systemName: "at")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(AppTheme.text)
                 .frame(width: 20, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(AppTheme.selectionFill)
+                )
         case .image:
             if let thumbnail {
                 Image(nsImage: thumbnail)
