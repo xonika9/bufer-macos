@@ -89,7 +89,7 @@ require_owned_running() {
 launched_pid=
 launch_instance() {
   local pid token
-  env BUFER_DATA_DIR="$bufer_data_dir" BUFER_DISABLE_UPDATER=1 "$executable" >/dev/null 2>&1 &
+  env BUFER_DATA_DIR="$bufer_data_dir" BUFER_DISABLE_UPDATER=1 BUFER_DISABLE_LINK_PREVIEWS=1 "$executable" >/dev/null 2>&1 &
   pid=$!
   [[ "$pid" == <-> && "$pid" != 0 ]] || fail "Could not start application: $target_app_path"
   smoke_pids+=("$pid")
@@ -100,6 +100,7 @@ launch_instance() {
 }
 
 session_is_busy() {
+  [[ ! -L "$instance_lock" ]] || fail "Refusing to use symlinked session lock: $instance_lock"
   [[ -e "$instance_lock" ]] || return 1
   local lock_fd
   if zsystem flock -t 0 -f lock_fd "$instance_lock" 2>/dev/null; then
@@ -224,6 +225,13 @@ verify_localization_bundle() {
     || fail "${label}/InfoPlist.strings is missing CFBundleDisplayName"
   [[ "$display_name" == "$expected_display_name" ]] \
     || fail "${label}/InfoPlist.strings CFBundleDisplayName must be '${expected_display_name}', got '${display_name}'"
+
+  local expected_bundle_name=Bufer
+  local bundle_name
+  bundle_name=$(plutil -extract CFBundleName raw -o - "$lproj_dir/InfoPlist.strings" 2>/dev/null) \
+    || fail "${label}/InfoPlist.strings is missing CFBundleName"
+  [[ "$bundle_name" == "$expected_bundle_name" ]] \
+    || fail "${label}/InfoPlist.strings CFBundleName must be '${expected_bundle_name}', got '${bundle_name}'"
 }
 
 is_installed_app_path() {
@@ -328,6 +336,14 @@ require_str(
 require_str(
     host_info, "CFBundleDisplayName", "Bufer",
     label="Packaged Info.plist", message="Unexpected CFBundleDisplayName",
+)
+require_str(
+    host_info, "CFBundleName", "Bufer",
+    label="Packaged Info.plist", message="Unexpected CFBundleName",
+)
+require_str(
+    host_info, "CFBundleDevelopmentRegion", "ru",
+    label="Packaged Info.plist", message="Unexpected CFBundleDevelopmentRegion",
 )
 require_str(
     host_info, "CFBundleExecutable", "Bufer",
@@ -611,7 +627,18 @@ if [[ "${BUFER_SMOKE_STATIC_ONLY:-0}" == "1" ]]; then
 fi
 
 if [[ -n "${BUFER_SMOKE_DATA_DIR:-}" ]]; then
-  bufer_data_dir=${BUFER_SMOKE_DATA_DIR:A}
+  smoke_data_dir_raw=${BUFER_SMOKE_DATA_DIR%/}
+  [[ -n "$smoke_data_dir_raw" ]] || smoke_data_dir_raw=/
+  if [[ -L "$smoke_data_dir_raw" ]]; then
+    fail "Refusing to use symlinked BUFER_SMOKE_DATA_DIR: $BUFER_SMOKE_DATA_DIR"
+  fi
+  if [[ -e "$smoke_data_dir_raw" && ! -d "$smoke_data_dir_raw" ]]; then
+    fail "BUFER_SMOKE_DATA_DIR is not a directory: $BUFER_SMOKE_DATA_DIR"
+  fi
+  bufer_data_dir=${smoke_data_dir_raw:A}
+  if [[ "$bufer_data_dir" == "/" ]]; then
+    fail "Refusing to use root directory as BUFER_SMOKE_DATA_DIR"
+  fi
   install -d -m 700 "$bufer_data_dir"
 else
   smoke_temp_root=$(mktemp -d "${TMPDIR:-/tmp}/bufer-smoke.XXXXXX")
@@ -619,6 +646,9 @@ else
   mkdir -m 700 "$bufer_data_dir"
 fi
 instance_lock="$bufer_data_dir/$bundle_identifier.instance.lock"
+if [[ -L "$instance_lock" ]]; then
+  fail "Refusing to use symlinked session lock: $instance_lock"
+fi
 if session_is_busy; then
   print -u2 "Another copy of Bufer already owns this user session (bundle $bundle_identifier)."
   print -u2 "Session lock is held: $instance_lock"
@@ -628,11 +658,28 @@ fi
 
 launch_instance
 primary_pid=$launched_pid
-sleep 1
+primary_ready=0
+deadline=$((SECONDS + 5))
+while true; do
+  if [[ -L "$instance_lock" ]]; then
+    fail "Refusing to use symlinked session lock: $instance_lock"
+  fi
+  if session_is_busy; then
+    primary_ready=1
+    break
+  fi
+  if ! primary_state=$(process_state "$primary_pid") || [[ "$primary_state" == Z* ]]; then
+    fail "Application exited during smoke test: $target_app_path"
+  fi
+  if (( SECONDS >= deadline )); then
+    break
+  fi
+  sleep 0.05
+done
 if ! require_owned_running "$primary_pid" "Application exited during smoke test: $target_app_path"; then
   exit 1
 fi
-if ! session_is_busy; then
+if (( ! primary_ready )); then
   fail "Application did not claim the user session lock: $instance_lock"
 fi
 
