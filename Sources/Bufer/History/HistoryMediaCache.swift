@@ -2,6 +2,7 @@ import AppKit
 import BuferCore
 import Darwin
 import Foundation
+import ImageIO
 
 @MainActor
 final class HistoryMediaCache {

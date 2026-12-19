@@ -627,7 +627,10 @@ if [[ "${BUFER_SMOKE_STATIC_ONLY:-0}" == "1" ]]; then
 fi
 
 if [[ -n "${BUFER_SMOKE_DATA_DIR:-}" ]]; then
-  smoke_data_dir_raw=${BUFER_SMOKE_DATA_DIR%/}
+  smoke_data_dir_raw=$BUFER_SMOKE_DATA_DIR
+  while [[ "$smoke_data_dir_raw" == */ && "$smoke_data_dir_raw" != "/" ]]; do
+    smoke_data_dir_raw=${smoke_data_dir_raw%/}
+  done
   [[ -n "$smoke_data_dir_raw" ]] || smoke_data_dir_raw=/
   if [[ -L "$smoke_data_dir_raw" ]]; then
     fail "Refusing to use symlinked BUFER_SMOKE_DATA_DIR: $BUFER_SMOKE_DATA_DIR"

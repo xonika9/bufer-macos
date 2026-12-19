@@ -2035,12 +2035,16 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         let now = fixedDate()
         let chunk = String(repeating: "z", count: BuferConstants.maxTextPayloadBytes)
         var seeded: [ClipboardItem] = []
+        // Pin all seeded items so manifest budget eviction cannot drop them and
+        // exceeding maxHistoryManifestBytes deterministically triggers rollback.
         for index in 0..<31 {
             seeded.append(
                 makeItem(
                     title: "filler-\(index)",
                     plainText: chunk,
-                    lastCopiedAt: now.addingTimeInterval(Double(index))
+                    lastCopiedAt: now.addingTimeInterval(Double(index)),
+                    pinned: true,
+                    pinnedAt: now.addingTimeInterval(Double(index))
                 )
             )
         }
@@ -2049,14 +2053,18 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             title: "https://example.com/rollback",
             plainText: "https://example.com/rollback",
             urlString: "https://example.com/rollback",
-            lastCopiedAt: now.addingTimeInterval(50)
+            lastCopiedAt: now.addingTimeInterval(50),
+            pinned: true,
+            pinnedAt: now.addingTimeInterval(50)
         )
         let targetText = makeItem(
             type: .text,
             contentHash: testSHA256Hex("dedup-target"),
             title: "dedup-target",
             plainText: "dedup-target",
-            lastCopiedAt: now.addingTimeInterval(60)
+            lastCopiedAt: now.addingTimeInterval(60),
+            pinned: true,
+            pinnedAt: now.addingTimeInterval(60)
         )
         seeded.append(targetLink)
         seeded.append(targetText)
@@ -2066,7 +2074,9 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         let padPlaceholder = makeItem(
             title: "pad",
             plainText: "",
-            lastCopiedAt: now.addingTimeInterval(70)
+            lastCopiedAt: now.addingTimeInterval(70),
+            pinned: true,
+            pinnedAt: now.addingTimeInterval(70)
         )
         seeded.append(padPlaceholder)
         try writeManifest(seeded, into: directory)

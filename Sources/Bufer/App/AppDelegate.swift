@@ -201,11 +201,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             initialPanelOrigin: settings.config.panelOrigin,
             accessibilityChecker: accessibilityChecker,
             urlOpener: urlOpener,
-            imageTextExtractor: imageTextExtractor,
             imageAnnotator: SystemImageAnnotator(
                 workspace: workspace,
                 previewDirectoryURL: resolvedPreviewDirectoryURL
             ),
+            imageTextExtractor: imageTextExtractor,
             linkMetadataFetcher: resolvedLinkMetadataFetcher,
             pasteDispatcher: dispatcher,
             configProvider: { settings.config },

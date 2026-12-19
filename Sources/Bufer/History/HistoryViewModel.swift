@@ -299,7 +299,9 @@ final class HistoryViewModel {
     }
     var targetApplication: TargetApplication? {
         didSet {
-            if targetApplication != oldValue {
+            if targetApplication?.processIdentifier != oldValue?.processIdentifier
+                || targetApplication?.bundleIdentifier != oldValue?.bundleIdentifier
+                || targetApplication?.localizedName != oldValue?.localizedName {
                 invalidateCachedActions()
             }
         }

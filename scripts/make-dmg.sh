@@ -11,7 +11,10 @@ require_matching_host_version
 require_packaged_app_version "$app_path"
 BUFER_SMOKE_STATIC_ONLY=1 "$release_repo_root/scripts/smoke-test-app.sh" "$app_path"
 
-release_dir_check=${release_dir%/}
+release_dir_check=$release_dir
+while [[ "$release_dir_check" == */ && "$release_dir_check" != "/" ]]; do
+  release_dir_check=${release_dir_check%/}
+done
 [[ -n "$release_dir_check" ]] || release_dir_check=/
 if [[ -L "$release_dir_check" ]]; then
   fail "Refusing to write disk image into symlinked release directory: $release_dir"

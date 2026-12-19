@@ -1402,13 +1402,18 @@ exec /bin/mv "$@"
             victim_dir.mkdir()
             symlink_dir = self.root / "symlink-release-dir"
             symlink_dir.symlink_to(victim_dir)
-            result = self.run_script(
-                "make-dmg.sh",
-                env=dict(env, BUFER_RELEASE_DIR=str(symlink_dir) + "/"),
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("symlinked release directory", result.stderr)
-            self.assertFalse(hdiutil_marker.exists())
+            for candidate in (
+                str(symlink_dir),
+                str(symlink_dir) + "/",
+                str(symlink_dir) + "///",
+            ):
+                result = self.run_script(
+                    "make-dmg.sh",
+                    env=dict(env, BUFER_RELEASE_DIR=candidate),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("symlinked release directory", result.stderr)
+                self.assertFalse(hdiutil_marker.exists())
 
         with self.subTest("transient resource busy succeeds on retry"):
             attempts_file = self.root / "hdiutil-attempts.txt"
@@ -3542,7 +3547,11 @@ exit 0
             victim_dir.mkdir(mode=0o700)
             symlink_dir = self.root / "symlink-smoke-data"
             symlink_dir.symlink_to(victim_dir)
-            for candidate in (str(symlink_dir), str(symlink_dir) + "/"):
+            for candidate in (
+                str(symlink_dir),
+                str(symlink_dir) + "/",
+                str(symlink_dir) + "///",
+            ):
                 result = self.run_smoke(
                     "normal", extra_env={"BUFER_SMOKE_DATA_DIR": candidate}
                 )

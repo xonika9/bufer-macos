@@ -2238,6 +2238,138 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testDeletingOrClearingImageEvictsImageExtractionCacheAndBlocksStaleCacheWrites() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Sensitive OCR", qrResult: "https://sensitive.qr")
+        let harness = try makeHarness(
+            directory: directory,
+            imageTextExtractor: extractor
+        )
+        let viewModel = harness.viewModel
+        let first = try recordImage(width: 40, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(first.id)
+
+        let firstResult = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(firstResult, "Sensitive OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+
+        // Deleting the image calls reloadItems() (not clearCaches()); its cache entry must be evicted.
+        viewModel.selectItem(first.id)
+        viewModel.performDeleteSelected()
+        let reRecorded = try recordImage(width: 40, height: 24, source: nil, at: date(14, 1), in: harness.store)
+        XCTAssertEqual(reRecorded.contentHash, first.contentHash)
+        viewModel.reloadItems()
+        viewModel.selectItem(reRecorded.id)
+
+        let secondResult = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(secondResult, "Sensitive OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 2)
+
+        // Clearing history outside confirmClearHistory (e.g. menu bar / Settings) + reloadItems() also evicts.
+        _ = try harness.store.clearUnpinned()
+        viewModel.reloadItems()
+        let afterClear = try recordImage(width: 40, height: 24, source: nil, at: date(14, 2), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(afterClear.id)
+
+        let thirdResult = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(thirdResult, "Sensitive OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 3)
+
+        // An in-flight extraction whose image is deleted before completion must not populate the cache.
+        final class TwoShotExtractor: ImageTextExtracting, @unchecked Sendable {
+            private let lock = NSLock()
+            private var callCount = 0
+            private var firstStarted = false
+            private var firstStartWaiter: CheckedContinuation<Void, Never>?
+            private var firstContinuation: CheckedContinuation<String?, Never>?
+
+            var ocrCalls: Int {
+                lock.withLock { callCount }
+            }
+
+            func extractText(from imageData: Data) async -> String? {
+                _ = imageData
+                let currentCall: Int = lock.withLock {
+                    callCount += 1
+                    return callCount
+                }
+                if currentCall == 1 {
+                    return await withCheckedContinuation { continuation in
+                        let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                            firstStarted = true
+                            firstContinuation = continuation
+                            let current = firstStartWaiter
+                            firstStartWaiter = nil
+                            return current
+                        }
+                        waiter?.resume()
+                    }
+                }
+                return "Fresh OCR"
+            }
+
+            func extractQRCode(from imageData: Data) async -> String? {
+                _ = imageData
+                return nil
+            }
+
+            func waitForFirstStart() async {
+                await withCheckedContinuation { continuation in
+                    let alreadyStarted: Bool = lock.withLock {
+                        if firstStarted { return true }
+                        firstStartWaiter = continuation
+                        return false
+                    }
+                    if alreadyStarted {
+                        continuation.resume()
+                    }
+                }
+            }
+
+            func completeFirst(with value: String?) {
+                let continuation: CheckedContinuation<String?, Never>? = lock.withLock {
+                    let current = firstContinuation
+                    firstContinuation = nil
+                    return current
+                }
+                continuation?.resume(returning: value)
+            }
+        }
+
+        let twoShot = TwoShotExtractor()
+        let gatedHarness = try makeHarness(
+            directory: try makeDirectory(),
+            imageTextExtractor: twoShot
+        )
+        let gatedVM = gatedHarness.viewModel
+        let target = try recordImage(width: 44, height: 28, source: nil, at: date(14, 3), in: gatedHarness.store)
+        gatedVM.reloadItems()
+        gatedVM.selectItem(target.id)
+
+        let pendingTask = Task { @MainActor in
+            await gatedVM.performCopyTextFromImage()
+        }
+        await twoShot.waitForFirstStart()
+        _ = try gatedHarness.store.delete(id: target.id)
+        twoShot.completeFirst(with: "Should Not Be Cached")
+        let staleResult = await pendingTask.value
+        XCTAssertNil(staleResult)
+        XCTAssertEqual(twoShot.ocrCalls, 1)
+
+        // Re-recording the same image bytes must invoke the extractor again rather than hitting a stale cache entry.
+        let replacement = try recordImage(width: 44, height: 28, source: nil, at: date(14, 4), in: gatedHarness.store)
+        XCTAssertEqual(replacement.contentHash, target.contentHash)
+        gatedVM.reloadItems()
+        gatedVM.selectItem(replacement.id)
+
+        let freshResult = await gatedVM.performCopyTextFromImage()
+        XCTAssertEqual(freshResult, "Fresh OCR")
+        XCTAssertEqual(twoShot.ocrCalls, 2)
+    }
+
+    @MainActor
     func testActionsMenuImageExtractionIsCancelledByCancelPendingImageExtraction() async throws {
         let directory = try makeDirectory()
         let gated = GatedImageTextExtractor()
@@ -3997,7 +4129,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             fileRevealer: harness.fileRevealer,
             pasteDispatcher: harness.dispatcher,
             now: { self.defaultNow },
-            calendar: fixedCalendar()
+            calendar: fixedCalendar(),
+            isAppActive: { true }
         )
         defer { controller.hide() }
         let vm = controller.viewModel
@@ -4022,7 +4155,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(vm.activeOverlay, .rename)
         XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
         vm.renameDraft = "Custom Recent"
-        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
         XCTAssertEqual(vm.activeOverlay, .rename)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
         XCTAssertNil(vm.activeOverlay)
@@ -4034,7 +4167,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
         XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
         vm.editDraft = "Edited Recent\nLine 2"
-        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command, isRepeat: true))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command, isRepeat: true))
         XCTAssertEqual(vm.activeOverlay, .editContent)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command))
         XCTAssertNil(vm.activeOverlay)

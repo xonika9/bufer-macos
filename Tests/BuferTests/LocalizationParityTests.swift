@@ -124,7 +124,7 @@ final class LocalizationParityTests: XCTestCase {
     }
 
     func testSourceLocalizationScannerCoversAllCalleeFormsAndDetectsFallbackDrift() {
-        let sample = #"""
+        let sample = ##"""
         // text("commented.line", "Ignored")
         /* text("commented.block", "Ignored") */
         let fake = "text(\"in.string\", \"Ignored\")"
@@ -140,7 +140,7 @@ final class LocalizationParityTests: XCTestCase {
         let e = appLocalized("dynamic.\(value)", fallback: "Ignored")
         let f = "\(appLocalized("interp.key", fallback: "Interp")) (⌘,)"
         let g = #"\#(text("raw.interp", "Raw Interp"))"#
-        """#
+        """##
 
         let calls = SourceLocalizationScanner.scan(sample, file: "Sample.swift")
         XCTAssertEqual(
