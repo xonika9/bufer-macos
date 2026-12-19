@@ -493,17 +493,20 @@ final class ClipboardMonitorTests: XCTestCase {
             reader: reader,
             frontmostAppProvider: app,
             store: store,
-            recordCapture: { snapshot, config, generation in
+            recordCapture: { snapshot, config, capturedAt, generation in
                 started.signal()
                 proceed.wait()
-                _ = try? store.record(
+                return try store.record(
                     snapshot: snapshot,
                     config: config,
+                    now: capturedAt,
                     expectedClearGeneration: generation
-                )
+                ) != nil
             }
         )
         defer { monitor.stop() }
+        var changedCount = 0
+        monitor.onItemsChanged = { changedCount += 1 }
         monitor.start()
 
         reader.changeCount = 1
@@ -520,6 +523,7 @@ final class ClipboardMonitorTests: XCTestCase {
         proceed.signal()
         await monitor.flushPendingCaptures()
 
+        XCTAssertEqual(changedCount, 0)
         XCTAssertTrue(store.items.isEmpty)
         let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
@@ -541,16 +545,17 @@ final class ClipboardMonitorTests: XCTestCase {
             reader: reader,
             frontmostAppProvider: app,
             store: store,
-            recordCapture: { snapshot, config, generation in
+            recordCapture: { snapshot, config, capturedAt, generation in
                 if snapshot.rtfData == rtfFirst {
                     firstStarted.signal()
                     releaseFirst.wait()
                 }
-                _ = try? store.record(
+                return try store.record(
                     snapshot: snapshot,
                     config: config,
+                    now: capturedAt,
                     expectedClearGeneration: generation
-                )
+                ) != nil
             }
         )
         defer { monitor.stop() }
@@ -714,6 +719,238 @@ final class ClipboardMonitorTests: XCTestCase {
         await monitor.flushPendingCaptures()
         XCTAssertEqual(store.items.count, 1)
         XCTAssertEqual(store.items.first?.plainText, "normal-text")
+    }
+
+    func testDeallocatingRunningMonitorInvalidatesPollingTimer() throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorDeinitTimer")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let app = FakeFrontmostAppProvider()
+
+        let timer: Timer
+        do {
+            let monitor = makeMonitor(reader: reader, appProvider: app, store: store)
+            monitor.start()
+            timer = try XCTUnwrap(monitor.pollingTimer)
+            XCTAssertTrue(timer.isValid)
+        }
+
+        XCTAssertFalse(timer.isValid)
+    }
+
+    func testOversizedImageDoesNotFireOnItemsChanged() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorOversized")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let app = FakeFrontmostAppProvider()
+        let monitor = makeMonitor(reader: reader, appProvider: app, store: store)
+        defer { monitor.stop() }
+
+        var changedCount = 0
+        monitor.onItemsChanged = { changedCount += 1 }
+        monitor.start()
+
+        reader.changeCount = 1
+        reader.snapshot = PasteboardSnapshot(
+            imageData: Data(count: BuferConstants.maxImagePayloadBytes + 1),
+            imageIsPNG: true,
+            pasteboardTypes: ["public.png"]
+        )
+        monitor.pollOnce()
+        await monitor.flushPendingCaptures()
+
+        XCTAssertEqual(changedCount, 0)
+        XCTAssertTrue(store.items.isEmpty)
+    }
+
+    func testDelayedCapturePreservesPollTimeTimestamp() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorTimestamp")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let app = FakeFrontmostAppProvider()
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(5)
+        var currentNow = t0
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+
+        let monitor = ClipboardMonitor(
+            reader: reader,
+            frontmostAppProvider: app,
+            store: store,
+            now: { currentNow },
+            recordCapture: { snapshot, config, capturedAt, generation in
+                if snapshot.plainText == "first" {
+                    firstStarted.signal()
+                    releaseFirst.wait()
+                }
+                return try store.record(
+                    snapshot: snapshot,
+                    config: config,
+                    now: capturedAt,
+                    expectedClearGeneration: generation
+                ) != nil
+            }
+        )
+        defer { monitor.stop() }
+        monitor.start()
+
+        reader.changeCount = 1
+        reader.snapshot = PasteboardSnapshot(plainText: "first")
+        monitor.pollOnce()
+        XCTAssertEqual(firstStarted.wait(timeout: .now() + 2), .success)
+
+        currentNow = t1
+        reader.changeCount = 2
+        reader.snapshot = PasteboardSnapshot(plainText: "second")
+        monitor.pollOnce()
+
+        currentNow = t0.addingTimeInterval(60)
+        releaseFirst.signal()
+        await monitor.flushPendingCaptures()
+
+        let byText = Dictionary(uniqueKeysWithValues: store.items.compactMap { item in
+            item.plainText.map { ($0, item) }
+        })
+        XCTAssertEqual(byText["first"]?.firstCopiedAt, t0)
+        XCTAssertEqual(byText["first"]?.lastCopiedAt, t0)
+        XCTAssertEqual(byText["second"]?.firstCopiedAt, t1)
+        XCTAssertEqual(byText["second"]?.lastCopiedAt, t1)
+    }
+
+    func testRecordErrorFiresOnRecordErrorWithoutFiringOnItemsChanged() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorRecordError")
+        defer { removeTestDirectory(directory) }
+        let blockingFile = directory.appendingPathComponent("not-a-directory", isDirectory: false)
+        try Data("block".utf8).write(to: blockingFile)
+        let store = HistoryStore(directoryURL: blockingFile)
+        let reader = FakePasteboardReader()
+        let app = FakeFrontmostAppProvider()
+        let monitor = makeMonitor(reader: reader, appProvider: app, store: store)
+        defer { monitor.stop() }
+
+        var changedCount = 0
+        var recordedErrors: [any Error] = []
+        var errorRanOnMain = false
+        monitor.onItemsChanged = { changedCount += 1 }
+        monitor.onRecordError = { error in
+            errorRanOnMain = Thread.isMainThread
+            recordedErrors.append(error)
+        }
+        monitor.start()
+
+        reader.changeCount = 1
+        reader.snapshot = PasteboardSnapshot(plainText: "will fail to persist")
+        monitor.pollOnce()
+        await monitor.flushPendingCaptures()
+
+        XCTAssertEqual(changedCount, 0)
+        XCTAssertEqual(recordedErrors.count, 1)
+        XCTAssertTrue(errorRanOnMain)
+        XCTAssertEqual(recordedErrors.first as? HistoryStoreError, .unreadableHistoryPreserved)
+    }
+
+    func testLargeRTFSkipsMainActorFallbackWhileContentClassifierStillExtractsText() throws {
+        let smallRTF = Data("{\\rtf1\\ansi Hello Small RTF}".utf8)
+        let smallItem = NSPasteboardItem()
+        smallItem.setData(smallRTF, forType: .rtf)
+        let smallSnapshot = SystemPasteboardReader.extractSnapshot(from: [smallItem], sourceApp: nil)
+        XCTAssertNil(smallSnapshot.plainText)
+        XCTAssertEqual(smallSnapshot.rtfPlainTextFallback?.trimmingCharacters(in: .whitespacesAndNewlines), "Hello Small RTF")
+
+        let padding = String(repeating: "00", count: (SystemPasteboardReader.maxMainActorRTFFallbackBytes / 2) + 1024)
+        let largeRTF = Data("{\\rtf1\\ansi {\\*\\pict \(padding)}Hello Large RTF}".utf8)
+        XCTAssertGreaterThan(largeRTF.count, SystemPasteboardReader.maxMainActorRTFFallbackBytes)
+
+        let largeItem = NSPasteboardItem()
+        largeItem.setData(largeRTF, forType: .rtf)
+        let snapshot = SystemPasteboardReader.extractSnapshot(from: [largeItem], sourceApp: nil)
+        XCTAssertEqual(snapshot.rtfData, largeRTF)
+        XCTAssertNil(snapshot.plainText)
+        XCTAssertNil(snapshot.rtfPlainTextFallback)
+
+        let classified = try XCTUnwrap(ContentClassifier.classify(snapshot))
+        XCTAssertEqual(classified.type, .text)
+        XCTAssertEqual(classified.plainText?.trimmingCharacters(in: .whitespacesAndNewlines), "Hello Large RTF")
+    }
+
+    func testFileURLItemSkipsTIFFIconBlobWhileStandaloneTIFFIsStillRead() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let reader = SystemPasteboardReader(pasteboard: pasteboard)
+
+        let fileURL = URL(fileURLWithPath: "/tmp/bufer-icon-skip.txt")
+        let tiffIcon = Data("fake-finder-icon-tiff".utf8)
+        pasteboard.clearContents()
+        let fileItem = NSPasteboardItem()
+        fileItem.setString(fileURL.absoluteString, forType: .fileURL)
+        fileItem.setData(tiffIcon, forType: .tiff)
+        pasteboard.writeObjects([fileItem])
+
+        let fileOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false }
+        )
+        guard case let .snapshot(fileSnapshot) = fileOutcome else {
+            return XCTFail("Expected file snapshot, got \(fileOutcome)")
+        }
+        XCTAssertEqual(fileSnapshot.fileURLs, [fileURL])
+        XCTAssertNil(fileSnapshot.imageData)
+
+        pasteboard.clearContents()
+        let tiffOnlyItem = NSPasteboardItem()
+        tiffOnlyItem.setData(tiffIcon, forType: .tiff)
+        pasteboard.writeObjects([tiffOnlyItem])
+
+        let tiffOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false }
+        )
+        guard case let .snapshot(tiffSnapshot) = tiffOutcome else {
+            return XCTFail("Expected TIFF snapshot, got \(tiffOutcome)")
+        }
+        XCTAssertEqual(tiffSnapshot.imageData, tiffIcon)
+        XCTAssertFalse(tiffSnapshot.imageIsPNG)
+    }
+
+    func testStartReflectsInitialAlwaysDenyAndDefaultResetRestoresAllowed() throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorInitialDenyReset")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        reader.accessBehavior = .alwaysDeny
+        let monitor = makeMonitor(reader: reader, appProvider: FakeFrontmostAppProvider(), store: store)
+        defer { monitor.stop() }
+
+        var transitions: [PasteboardAccessState] = []
+        monitor.onAccessStateChanged = { transitions.append($0) }
+
+        monitor.start()
+        XCTAssertEqual(monitor.accessState, .denied)
+        XCTAssertEqual(transitions, [.denied])
+
+        reader.accessBehavior = .default
+        monitor.refreshAccessState()
+        XCTAssertEqual(monitor.accessState, .allowed)
+        XCTAssertEqual(transitions, [.denied, .allowed])
+
+        monitor.pause()
+        reader.accessBehavior = .ask
+        monitor.resume()
+        XCTAssertEqual(monitor.accessState, .requiresApproval)
+        XCTAssertEqual(transitions, [.denied, .allowed, .requiresApproval])
+
+        monitor.pause()
+        reader.accessBehavior = .default
+        monitor.resume()
+        XCTAssertEqual(monitor.accessState, .allowed)
+        XCTAssertEqual(transitions, [.denied, .allowed, .requiresApproval, .allowed])
     }
 }
 

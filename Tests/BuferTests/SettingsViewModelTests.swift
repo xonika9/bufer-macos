@@ -137,8 +137,9 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             startMonitor: true
         )
         defer { sut.monitor.stop() }
-        XCTAssertEqual(sut.model.pasteboardAccessState, .allowed)
-        XCTAssertFalse(sut.model.pasteboardAccessNeedsAttention)
+        XCTAssertEqual(sut.monitor.accessState, .denied)
+        XCTAssertEqual(sut.model.pasteboardAccessState, .denied)
+        XCTAssertTrue(sut.model.pasteboardAccessNeedsAttention)
         XCTAssertFalse(sut.model.isAccessibilityGranted)
 
         sut.reader.changeCount = 1
@@ -158,6 +159,12 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(sut.model.isAccessibilityGranted)
         XCTAssertEqual(sut.model.pasteboardAccessState, .requiresApproval)
         XCTAssertEqual(sut.trust.checkCount, 2)
+
+        sut.reader.accessBehavior = .default
+        sut.model.refreshPermissions()
+        XCTAssertEqual(sut.monitor.accessState, .allowed)
+        XCTAssertEqual(sut.model.pasteboardAccessState, .allowed)
+        XCTAssertFalse(sut.model.pasteboardAccessNeedsAttention)
     }
 
     // MARK: - Global shortcut
