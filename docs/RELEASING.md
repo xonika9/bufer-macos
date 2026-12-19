@@ -56,12 +56,13 @@ and verifies the release artifacts.
 framework tree, assembles `dist/Bufer.app` with `Sparkle.framework`, thins every
 Sparkle Mach-O to `arm64`, removes Sparkle headers and modules, strips local
 symbols from the executable, copies `Info.plist`, `Bufer.icns` and explicit
-`ru.lproj`/`en.lproj` string tables, and signs the bundle inner-to-outer without
-`--deep`: Sparkle helpers (preserving `--options runtime` on
-`XPCServices/*.xpc`, `Updater.app` and `Autoupdate`) and the framework first,
-then the host app. Deep-signing the host would re-sign Sparkle's helpers and
-overwrite their hardened runtime flag. The script finishes with
-`codesign --verify --deep --strict` and the static bundle checks.
+`ru.lproj`/`en.lproj` string tables, and signs the bundle inner-to-outer via
+`BUFER_SIGN_IDENTITY` (default `-`, ad-hoc) without `--deep`: Sparkle helpers
+(preserving `--options runtime` on `XPCServices/*.xpc`, `Updater.app` and
+`Autoupdate`) and the framework first, then the host app. Deep-signing the host
+would re-sign Sparkle's helpers and overwrite their hardened runtime flag. The
+script finishes with `codesign --verify --deep --strict` and the static bundle
+checks.
 
 `scripts/smoke-test-app.sh` runs the static checks by default and then launches
 the packaged copy. It verifies that the bundle carries exactly the expected
@@ -84,7 +85,8 @@ The live smoke test never reads the user's real history: its temporary
 `BUFER_DATA_DIR` holds `config.json`, `history.json`, `blobs/` and the session
 lock. `BUFER_SMOKE_DATA_DIR` can supply a pre-created isolated directory for
 lock and failure scenarios. `BUFER_DISABLE_UPDATER=1` skips Sparkle startup and
-is also set by the smoke script and useful for development copies.
+`BUFER_DISABLE_LINK_PREVIEWS=1` disables outbound link preview fetches; both are
+useful for isolated smoke and development runs.
 
 `BUFER_DATA_DIR` is the validated runtime override for the support directory:
 when set to an absolute, non-root, NUL-free path it scopes configuration,
@@ -228,9 +230,10 @@ moved or overwritten; a mistake is corrected by the next version.
 
 Three changes, none of which breaks installed copies:
 
-1. in `scripts/package-app.sh`, replace `--sign -` with a "Developer ID
-   Application" certificate and `--options runtime`; keep signing inner-to-outer
-   without `--deep` so Sparkle's helpers keep their hardened runtime flag;
+1. pass a "Developer ID Application" certificate via `BUFER_SIGN_IDENTITY` (and
+   add `--options runtime` + timestamping to the framework and host commands in
+   `scripts/package-app.sh`); keep signing inner-to-outer without `--deep` so
+   Sparkle's helpers keep their hardened runtime flag;
 2. add notarization (`notarytool`) and `stapler` for the finished `.dmg` to the
    release process;
 3. leave the EdDSA signature alone — Sparkle checks both, and the key and the
