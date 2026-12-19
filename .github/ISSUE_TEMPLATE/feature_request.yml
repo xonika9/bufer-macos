@@ -1,0 +1,41 @@
+name: Idea or improvement
+description: Suggest a change to existing behavior
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Bufer stays focused: a private, local menu-bar clipboard history with a
+        floating glass panel, five entry types, pinning, keyboard actions and a
+        Settings popover. Ideas that sharpen those flows land far more easily
+        than ideas that turn it into a different utility.
+
+        **Never attach real clipboard contents, passwords, secrets, personal
+        file paths or unredacted clipboard screenshots.** Use synthetic examples
+        and redact screenshots.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What goes wrong today, in terms of what you were trying to do.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you already tried or considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This keeps Bufer focused on private local clipboard history and does not add a second unrelated product or network dependency.
+          required: true
+        - label: I have not included real clipboard contents, secrets or unredacted clipboard screenshots.
+          required: true

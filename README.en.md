@@ -1,0 +1,156 @@
+<p align="center">
+  Language: <a href="README.md">Русский</a> · <strong>English</strong>
+</p>
+
+# Bufer
+
+[![Latest release](https://img.shields.io/github/v/release/xonika9/bufer-macos?label=release)](https://github.com/xonika9/bufer-macos/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/xonika9/bufer-macos/total?label=downloads)](https://github.com/xonika9/bufer-macos/releases)
+[![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple&logoColor=white)](#installation)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Clipboard history in the macOS menu bar: a native glass panel with instant search, previews and actions that keeps what you copy on your Mac only.
+
+- Five entry types: text (including formatted text), links, images, files and colors (`hex`, `rgb`, `hsl`). Each type has its own preview and `Information` table.
+- By default `⌥V` (`Option + V`) opens and closes the floating history panel in the centre of the screen. Search is focused immediately, with a type filter, date grouping and a pinned section.
+- `⌘K` opens the actions menu: paste, paste without formatting, copy, pin, open link or show in Finder, delete entry, clear history. All core actions work from the keyboard.
+- The menu-bar icon opens a compact Settings popover: pause tracking, change the shortcut, Accessibility status, storage limits, excluded applications, theme, Launch at Login and updates.
+- The interface follows the system Light or Dark appearance (or the one chosen in Settings), and strings are localized into Russian and English.
+- Updates arrive through [Sparkle](https://sparkle-project.org) over HTTPS with EdDSA signature verification.
+
+## Installation
+
+Requires macOS 26 or newer on Apple Silicon.
+
+1. Download `Bufer-<version>.dmg` from the [latest release](https://github.com/xonika9/bufer-macos/releases/latest).
+2. Open the disk image and drag Bufer into Applications.
+3. Launch Bufer from Applications. macOS will refuse the first launch — that is expected, see below.
+
+The application carries a local ad-hoc signature and no Apple Developer ID certificate, so the first launch is unblocked by hand, once:
+
+1. try to open Bufer from Applications;
+2. open System Settings → Privacy & Security;
+3. under Security, click "Open Anyway" and confirm with your password.
+
+After that it opens on a double click like anything else. The limits of this arrangement are described under [Signing and Gatekeeper](#signing-and-gatekeeper).
+
+Accessibility permission is needed only for automatic pasting. Without it Bufer still works: `↵` copies the selected entry to the clipboard, closes the panel and returns focus to the previous application, and you paste it yourself. If you want `↵` to paste right away, grant access in System Settings → Privacy & Security → Accessibility. The status and an "Open System Settings" button are in the Settings popover. The application shows no permission prompts at launch.
+
+Keep Bufer in Applications: updates cannot be installed from a mounted disk image or a quarantined copy, and "Launch at Login" only works for a copy in Applications.
+
+## Usage
+
+The Bufer icon appears in the menu bar. Left-clicking opens the Settings popover anchored under the icon; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Settings…" (`⌘,`), "Clear History…" and "Quit Bufer" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol.
+
+### Clipboard History
+
+Press `⌥V` (`Option + V`) to open the floating panel. Search is focused immediately and the first entry is selected. The panel closes on `Esc`, on a click outside it, or after an action completes.
+
+- **Search and filter.** Typing in the search field filters entries immediately by text, link, file name and other data. To the right of the search field is the type menu: "All Types", "Text", "Links", "Images", "Files", "Colors".
+- **List.** On the left entries are grouped into sections: pinned entries at the top, then "Today", "Yesterday" and dates. Each entry has an icon or thumbnail, a one-line summary and a pin symbol when pinned.
+- **Preview and Information.** On the right the selected entry shows its content: text, a local link card, an image, a file with its path or a color with `HEX`, `RGB` and `HSL` formats. Below the preview is the Information table: source, type, dimensions or character and word counts, times copied, last copied time.
+- **Copying the same content again.** Copying identical content again does not create a duplicate: the entry moves to the top, its copy count increases and its last-copied time updates.
+
+Entry types:
+
+- **Text** — plain and formatted. Formatting is preserved for pasting, and the preview shows a "Formatted text" badge when present.
+- **Link** — web addresses and URIs with open support. The link card is built strictly locally from the URL's parts, without fetching the page or a site icon.
+- **Image** — raster images up to 25 MB; a thumbnail is generated for the list. Images larger than 25 MB are skipped whole.
+- **File** — one or more files from Finder with system icons and paths. If a file is no longer available, the panel says so.
+- **Color** — strings such as `#RRGGBB`, `rgb(...)` and `hsl(...)` with a color swatch and format breakdown.
+
+Keys in the panel:
+
+- `↑` / `↓` — move to the previous or next entry;
+- `↵` — perform the primary action: paste into the active application (or copy when Accessibility is not granted);
+- `⇧↵` — paste without formatting (for text, links and colors);
+- `⌘C` — copy the selection without pasting;
+- `⇧⌘P` — pin or unpin the entry;
+- `⌘O` — open the link or show the file in Finder;
+- `⌃X` — delete the entry;
+- `⌘1`–`⌘9` — perform the primary action for the entry at that position in the list;
+- `⌘K` — open the actions menu;
+- `Esc` — clear the search, or close the panel when the search is empty.
+
+The actions menu (`⌘K`) repeats the core commands for the selected entry: "Paste", "Paste Without Formatting", "Copy", "Pin" or "Unpin", "Open Link" or "Show in Finder" (when applicable), "Delete Entry" and "Clear History". Arrow keys move through the menu and `↵` runs the item. Clearing history asks for confirmation and removes only unpinned entries together with their attachments; pinned entries stay. The same action is available from the menu-bar menu and Settings.
+
+### Settings
+
+The popover opens when you click the Bufer icon in the menu bar:
+
+- **Tracking** — the pause switch. While tracking is paused new copies are not saved, and the menu-bar icon shows the paused state.
+- **Global Shortcut** — record a new shortcut (requires at least one of `⌘`, `⌃`, `⌥`), reset to `⌥V`, and see messages when another application holds the shortcut or macOS disallows it. Next to it is the Accessibility block with status and an "Open System Settings" button.
+- **Storage** — history limit (100, 200, 500 or 1000 entries; 500 by default), retention period (7, 30, 90 days or Forever; 30 days by default) and a "Clear History…" button with confirmation. Pinned entries are never removed by limits or clearing; images are saved up to 25 MB.
+- **Excluded Applications** — applications whose copies never enter history. Add an application from Applications, remove any entry or reset the list to the default set.
+- **System** — theme "System", "Light" or "Dark" and the "Launch at Login" switch. If macOS requires approval for login launch, a button to open System Settings appears next to it.
+- **Updates** — the "Check for Updates" button and the state of the check.
+- The header has "Open History" and status refresh buttons; the footer shows the version and "Quit Bufer".
+
+If macOS restricts clipboard access and requires confirmation or denies reading, the popover shows a warning banner with the current state.
+
+Two habits worth knowing in advance:
+
+- **One instance per session.** A second launch shows the running copy's Settings and exits immediately — no second menu bar icon appears.
+- **Changes apply immediately.** Settings save automatically, the shortcut re-registers without a restart, and the open panel and following openings use the new theme and limits.
+
+## Updates
+
+The "Check for Updates" button lives in the Updates block of the popover; next to it you can see whether a check is running, the latest version is installed, a new version is available or the check failed. Just after launch, update preparation may appear briefly; checking is unavailable until it finishes. Once a day the application quietly checks the channel on its own and never interrupts your work; the update window only opens on an explicit click.
+
+Updates run on [Sparkle](https://sparkle-project.org), the standard update mechanism for macOS applications distributed outside the App Store:
+
+- metadata and the image are fetched over HTTPS only;
+- the image is verified by an EdDSA signature before it is unpacked, and a modified file is not installed;
+- the owner confirms the installation, after which the application relaunches;
+- quarantine is cleared from a verified update, so the unblocking step from Installation is not repeated.
+
+Updating is refused while the application runs from a mounted disk image or a quarantined copy: move it to Applications first. The application says so explicitly in that case.
+
+## Privacy and storage
+
+- Everything runs locally: there is no telemetry, analytics, account, advertising or cloud sync. Copied content is never sent anywhere.
+- The network is used only for optional Sparkle update checks over HTTPS. The request carries no clipboard history, settings, paths or file names.
+- The link card in the preview is built strictly locally from the URL's parts and a system icon: no page, favicon or site metadata is fetched.
+- **Sensitive data stays out of history.** The application ignores pasteboard items marked as concealed, transient or auto-generated (`org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`, `org.nspasteboard.AutoGeneratedType` and legacy password-manager markers) and copies from excluded applications. By default Apple Passwords, Keychain Access, 1Password, 1Password 7, Bitwarden, KeePassXC, Proton Pass, Enpass, Dashlane and LastPass are excluded; the list can be changed in Settings. The source of a copy is determined by the application active at the time of copying; if an application does not mark its data as confidential, exclude it manually.
+- History and settings live in `~/Library/Application Support/Bufer/` (`0700` directory): `config.json`, `history.json` and the `blobs/` folder for images and formatted text, created atomically with `0600` permissions. The single-instance lock file `dev.gotacat.Bufer.instance.lock` (`0600`) lives there too. Copied content, file paths and metadata are readable only by your account; enable FileVault to encrypt the disk.
+- The application never writes clipboard contents, paths or file names to logs, diagnostics, error text or the update channel.
+- If you enable "Launch at Login" for a copy in Applications and macOS's standard mechanism does not find the application, Bufer creates `~/Library/LaunchAgents/dev.gotacat.Bufer.plist` (`0600` permissions) and removes it when you turn "Launch at Login" off.
+- If macOS restricts clipboard access, Bufer does not bypass the restriction and reports the access state in Settings. Accessibility permission is needed only for automatic pasting with `⌘V`; without it the application only copies the selection to the clipboard.
+
+## Signing and Gatekeeper
+
+The project has no Apple Developer ID certificate and no notarization. What follows from that:
+
+| | Current state |
+| --- | --- |
+| First launch | Gatekeeper blocks the ad-hoc signature; unblocked by hand, once |
+| Updates | Verified by EdDSA; quarantine is cleared, so no repeat unblocking |
+| What replaces Developer ID | The application trusts only images signed with the owner's private key |
+| macOS protections | Nothing is disabled: Gatekeeper, quarantine and signature checks work normally |
+| Architecture | Built for Apple Silicon and marked `arm64`; Intel Macs will not receive updates |
+| Signing key | Without Developer ID, `SUPublicEDKey` cannot be rotated through an update |
+
+Obtaining a certificate later breaks nothing for installed copies.
+
+## Building from source
+
+The project deliberately stays a compact Swift Package with no Xcode project.
+
+```sh
+swift build
+swift test
+scripts/package-app.sh
+BUFER_SMOKE_STATIC_ONLY=1 scripts/smoke-test-app.sh dist/Bufer.app
+```
+
+The bundle lands in `dist/Bufer.app`. Environment details, checks and the rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Contributing and security
+
+Bug reports, reproducible compatibility findings and focused improvements are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md). Never attach real clipboard contents, passwords, secrets or unredacted screenshots of clipboard history to public issues, pull requests or screenshots. Report vulnerabilities through [SECURITY.md](SECURITY.md) rather than a public issue. Conduct is covered by the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+Version history lives in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[MIT](LICENSE).

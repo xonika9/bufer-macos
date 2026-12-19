@@ -1,0 +1,106 @@
+name: Bug report
+description: Something behaves differently from what the README describes
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never attach real clipboard contents, passwords, secrets, personal
+        file paths, or unredacted screenshots of the Clipboard History panel
+        or Settings previews.** Replace examples with synthetic data and redact
+        any screenshot before uploading it.
+
+        If the report is about a vulnerability or leaked credentials, close
+        this and follow
+        [SECURITY.md](https://github.com/xonika9/bufer-macos/blob/main/SECURITY.md)
+        instead.
+  - type: input
+    id: version
+    attributes:
+      label: Application version
+      description: Right-click the Bufer icon in the menu bar; the version is at the top of the menu. It is also shown at the bottom of Settings.
+      placeholder: "26.12.19.1"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "26.1, Apple Silicon"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where it happened
+      options:
+        - Clipboard capture or tracking
+        - Clipboard History panel
+        - Search or type filter
+        - Preview or Information table
+        - Actions menu (⌘K)
+        - Pinning or Clear History
+        - Settings popover
+        - Menu-bar menu
+        - Updates
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Exact wording of any error message, the entry type involved, and a redacted screenshot only if the panel or Settings window is involved. Never include real clipboard contents or secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use synthetic copied text, images or files only.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: permissions
+    attributes:
+      label: Accessibility permission
+      options:
+        - Not granted (Copy mode)
+        - Granted (Paste mode)
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it was installed
+      options:
+        - Disk image from a release
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: sensitive
+    attributes:
+      label: Sensitive data check
+      options:
+        - label: I replaced all real clipboard contents, passwords, secrets and personal file paths with synthetic examples.
+          required: true
+        - label: Any attached screenshot is redacted and contains no real clipboard history, secrets or personal data.
+          required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Relevant excluded applications, shortcut conflict details or update state. Remove personal paths and data.
