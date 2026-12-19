@@ -1833,6 +1833,128 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testDeletingImageDuringOCRPreventsRecordingAndCopyingDerivedText() async throws {
+        let directory = try makeDirectory()
+        let gatedOCR = GatedImageTextExtractor()
+        let harness = try makeHarness(
+            directory: directory,
+            imageTextExtractor: gatedOCR
+        )
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let task = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await gatedOCR.waitForStart()
+
+        // Direct store deletion does not increment clearGeneration; post-OCR item check must still abort.
+        let generationBefore = harness.store.currentClearGeneration()
+        XCTAssertNotNil(try harness.store.delete(id: image.id))
+        XCTAssertEqual(harness.store.currentClearGeneration(), generationBefore)
+
+        gatedOCR.complete(with: "Sensitive Secret Text")
+        let result = await task.value
+
+        XCTAssertNil(result)
+        XCTAssertEqual(harness.store.itemCount, 0)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertNil(viewModel.statusBannerMessage)
+    }
+
+    @MainActor
+    func testOpenLinkAndComposeEmailEnforceURLSchemeAllowlists() throws {
+        let directory = try makeDirectory()
+        let now = date(14, 0)
+        let disallowedLinks: [ClipboardItem] = [
+            makeManifestItem(type: .link, urlString: "file:///etc/passwd", plainText: "file:///etc/passwd", at: now),
+            makeManifestItem(type: .link, urlString: "javascript:alert(1)", plainText: "javascript:alert(1)", at: now.addingTimeInterval(-1)),
+            makeManifestItem(type: .link, urlString: "smb://server.local/share", plainText: "smb://server.local/share", at: now.addingTimeInterval(-2)),
+            makeManifestItem(type: .link, urlString: "customapp://launch?arg=1", plainText: "customapp://launch?arg=1", at: now.addingTimeInterval(-3))
+        ]
+        let allowedLinks: [ClipboardItem] = [
+            makeManifestItem(type: .link, urlString: "http://example.com/a", plainText: "http://example.com/a", at: now.addingTimeInterval(-4)),
+            makeManifestItem(type: .link, urlString: "HTTPS://example.com/b", plainText: "HTTPS://example.com/b", at: now.addingTimeInterval(-5)),
+            makeManifestItem(type: .link, urlString: "ftp://files.example.com/c", plainText: "ftp://files.example.com/c", at: now.addingTimeInterval(-6)),
+            makeManifestItem(type: .link, urlString: "ftps://files.example.com/d", plainText: "ftps://files.example.com/d", at: now.addingTimeInterval(-7)),
+            makeManifestItem(type: .link, urlString: "mailto:info@example.com", plainText: "mailto:info@example.com", at: now.addingTimeInterval(-8)),
+            makeManifestItem(type: .link, urlString: "tel:+15551234567", plainText: "tel:+15551234567", at: now.addingTimeInterval(-9)),
+            makeManifestItem(type: .link, urlString: "sms:+15551234567", plainText: "sms:+15551234567", at: now.addingTimeInterval(-10))
+        ]
+        let disallowedEmails: [ClipboardItem] = [
+            makeManifestItem(type: .email, urlString: "file:///etc/passwd", plainText: "alex@example.com", at: now.addingTimeInterval(-11)),
+            makeManifestItem(type: .email, urlString: "https://evil.example/phish", plainText: "alex@example.com", at: now.addingTimeInterval(-12)),
+            makeManifestItem(type: .email, urlString: "javascript:alert(1)", plainText: "alex@example.com", at: now.addingTimeInterval(-13))
+        ]
+        let allowedEmail = makeManifestItem(
+            type: .email,
+            urlString: "MAILTO:alex@example.com",
+            plainText: "alex@example.com",
+            at: now.addingTimeInterval(-14)
+        )
+
+        let allItems = disallowedLinks + allowedLinks + disallowedEmails + [allowedEmail]
+        let manifestData = try JSONEncoder().encode(allItems)
+        try BuferPrivateStorage.writeAtomically(
+            manifestData,
+            to: directory.appendingPathComponent("history.json", isDirectory: false)
+        )
+
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        viewModel.reloadItems()
+
+        for item in disallowedLinks {
+            viewModel.selectItem(item.id)
+            viewModel.performOpenLink()
+        }
+        XCTAssertTrue(harness.urlOpener.openedURLs.isEmpty)
+
+        for item in disallowedEmails {
+            viewModel.selectItem(item.id)
+            viewModel.performComposeEmail()
+        }
+        XCTAssertTrue(harness.urlOpener.openedURLs.isEmpty)
+
+        for item in allowedLinks {
+            viewModel.selectItem(item.id)
+            viewModel.performOpenLink()
+        }
+        XCTAssertEqual(harness.urlOpener.openedURLs.count, allowedLinks.count)
+
+        viewModel.selectItem(allowedEmail.id)
+        viewModel.performComposeEmail()
+        XCTAssertEqual(harness.urlOpener.openedURLs.last?.absoluteString, "MAILTO:alex@example.com")
+    }
+
+    @MainActor
+    func testConfirmClearHistoryPurgesPreviewDirectoryFiles() throws {
+        let directory = try makeDirectory()
+        let previewDirectory = directory.appendingPathComponent("bufer-preview", isDirectory: true)
+        try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
+        let recentPreview = previewDirectory.appendingPathComponent("recent.png")
+        let stalePreview = previewDirectory.appendingPathComponent("stale.png")
+        try Data("recent".utf8).write(to: recentPreview)
+        try Data("stale".utf8).write(to: stalePreview)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-36 * 60 * 60)],
+            ofItemAtPath: stalePreview.path
+        )
+
+        let annotator = SystemImageAnnotator(previewDirectoryURL: previewDirectory)
+        let harness = try makeHarness(directory: directory, imageAnnotator: annotator)
+        let viewModel = harness.viewModel
+        _ = try recordText("Clear me", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        XCTAssertEqual(viewModel.confirmClearHistory(), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recentPreview.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stalePreview.path))
+    }
+
+    @MainActor
     func testPanelControllerFocusGuardEscPrecedenceAndRepeatSuppression() throws {
         let directory = try makeDirectory()
         let store = HistoryStore(directoryURL: directory)
@@ -2087,6 +2209,24 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             ),
             at: date,
             in: store
+        )
+    }
+
+    private func makeManifestItem(
+        type: ClipboardItemType,
+        urlString: String?,
+        plainText: String?,
+        at date: Date
+    ) -> ClipboardItem {
+        ClipboardItem(
+            id: UUID(),
+            type: type,
+            contentHash: UUID().uuidString,
+            title: urlString ?? plainText ?? "",
+            plainText: plainText,
+            urlString: urlString,
+            firstCopiedAt: date,
+            lastCopiedAt: date
         )
     }
 }
