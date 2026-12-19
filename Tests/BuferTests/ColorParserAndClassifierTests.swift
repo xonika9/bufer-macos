@@ -240,8 +240,13 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(https.title, "https://example.com/a?b=c#d")
 
         let mailto = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: "mailto:test@example.com")))
-        XCTAssertEqual(mailto.type, .link)
+        XCTAssertEqual(mailto.type, .email)
+        XCTAssertEqual(mailto.title, "test@example.com")
         XCTAssertEqual(mailto.urlString, "mailto:test@example.com")
+
+        let tel = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: "tel:+15551234567")))
+        XCTAssertEqual(tel.type, .link)
+        XCTAssertEqual(tel.urlString, "tel:+15551234567")
 
         let spaceText = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: "hello world")))
         XCTAssertEqual(spaceText.type, .text)
@@ -342,6 +347,28 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(result.characterCount, 14)
         XCTAssertEqual(result.wordCount, 1)
         XCTAssertEqual(result.contentHash, testSHA256Hex("rgb(255, 0, 0)"))
+    }
+
+    func testEmailClassificationAcceptsValidEmailsAndRejectsInvalidOnes() throws {
+        let plain = try XCTUnwrap(
+            ContentClassifier.classify(PasteboardSnapshot(plainText: "  alice.smith+dev@sub.example.com  "))
+        )
+        XCTAssertEqual(plain.type, .email)
+        XCTAssertEqual(plain.title, "alice.smith+dev@sub.example.com")
+        XCTAssertEqual(plain.plainText, "alice.smith+dev@sub.example.com")
+        XCTAssertEqual(plain.urlString, "mailto:alice.smith+dev@sub.example.com")
+
+        for nonEmail in [
+            "user@localhost",
+            "@example.com",
+            "user@",
+            "user..name@example.com",
+            "user@-example.com",
+            "hello user@example.com"
+        ] {
+            let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: nonEmail)))
+            XCTAssertEqual(result.type, .text, "Expected plain text for '\(nonEmail)'")
+        }
     }
 
     // MARK: - Helpers

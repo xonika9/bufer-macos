@@ -268,4 +268,54 @@ final class HistoryQueryTests: XCTestCase {
         XCTAssertEqual(boundarySections[0].items.map(\.id), [startOfToday.id])
         XCTAssertEqual(boundarySections[1].items.map(\.id), [endOfYesterday.id])
     }
+
+    func testEmailFilterAndSearchAcrossCustomTitleAndLinkPageTitle() {
+        var link = makeItem(
+            type: .link,
+            title: "https://example.com/a",
+            plainText: "https://example.com/a",
+            urlString: "https://example.com/a",
+            lastCopiedAt: date(day: 19, hour: 10)
+        )
+        link.linkMetadata = LinkPreviewMetadata(
+            pageTitle: "Raycast Clipboard Guide",
+            previewImageFilename: nil,
+            faviconFilename: nil,
+            fetchedAt: date(day: 19, hour: 10)
+        )
+
+        var renamed = makeItem(
+            type: .text,
+            title: "ssh prod@10.0.0.1",
+            plainText: "ssh prod@10.0.0.1",
+            lastCopiedAt: date(day: 19, hour: 11)
+        )
+        renamed.customTitle = "Production Bastion Login"
+
+        let email = makeItem(
+            type: .email,
+            title: "team@example.org",
+            plainText: "team@example.org",
+            urlString: "mailto:team@example.org",
+            lastCopiedAt: date(day: 19, hour: 11, minute: 30)
+        )
+
+        let items = [email, renamed, link]
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, filter: .email).map(\.id),
+            [email.id]
+        )
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "bastion").map(\.id),
+            [renamed.id]
+        )
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "raycast guide").map(\.id),
+            [link.id]
+        )
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "team@example").map(\.id),
+            [email.id]
+        )
+    }
 }

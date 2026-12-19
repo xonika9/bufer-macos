@@ -2,7 +2,7 @@
 name: release
 description: Use for this repository when the owner asks to prepare or publish a version of Bufer — «подготовь релиз», «сделай релиз», «выпусти релиз», "prepare a release", "publish the release". Do not use for an ordinary changelog edit, commit, push, build, packaging run, or check that is not explicitly a release.
 metadata:
-  internal: "true"
+  internal: true
 ---
 
 # Release
@@ -36,7 +36,7 @@ Reconcile every user-visible change since the latest public tag with the release
 
 Follow the source ownership defined in the repository instructions. Trace every changed behaviour, command, address and claim in the candidate to its owning section. A changed public contract needs an accurate section or an evidence-backed determination that it has no documentation impact; the absence of a documentation file from the diff is not that evidence.
 
-Correct the repository contracts when the candidate changes what they describe. In particular, keep `README.md` and `README.en.md` in step on the five entry types, the `Option + V` panel and keyboard flow, the `⌘K` actions, pinning and Clear History, the Settings popover, privacy filtering and local storage, the optional Accessibility permission and copy-only fallback, updates, and the limits of a build without Developer ID. Update `DESIGN.md` when color tokens, typography, layout metrics or interaction behavior change, and `docs/RELEASING.md` when the release process changes.
+Correct the repository contracts when the candidate changes what they describe. In particular, keep `README.md` and `README.en.md` in step on the six entry types, the `Option + V` panel and keyboard flow, the `⌘K` actions, pinning and Clear History, the Settings popover, privacy filtering, link previews and local storage, the optional Accessibility permission and copy-only fallback, updates, and the limits of a build without Developer ID. Update `DESIGN.md` when color tokens, typography, layout metrics or interaction behavior change, and `docs/RELEASING.md` when the release process changes.
 
 Load the installed `humanizer-ru` skill for the final Russian prose and apply its documentation-level rules without changing facts, commands, identifiers, links or supported-behaviour claims. Resolve the skill from the live runtime rather than a personal absolute path.
 
@@ -78,7 +78,7 @@ Name the release `Bufer <version>` — `Bufer 26.12.19.1`. The release list is a
 
 Never force-push, delete or move a published tag, overwrite an existing release, absorb unrelated changes, publish while a required check fails, commit keys or tokens, hide the limits of a build without Developer ID, replace inner-to-outer signing with `--deep`, or buy a certificate or touch the Apple account.
 
-The private EdDSA key stays in the Keychain. It never appears in the repository, the artifacts, the logs or the report. Never weaken the static zero-network and zero-clipboard-logging guards to make the gate pass.
+The private EdDSA key stays in the Keychain. It never appears in the repository, the artifacts, the logs or the report. Never weaken the static network-boundary and zero-clipboard-logging guards to make the gate pass.
 
 When the branch, the remote, the signing key, the checks or the publication route make a safe continuation impossible, stop and name the concrete blocker. A partially completed cycle is `BLOCKED`, never a release.
 

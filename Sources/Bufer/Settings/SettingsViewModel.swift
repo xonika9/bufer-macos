@@ -36,6 +36,7 @@ final class SettingsViewModel {
     private(set) var retentionPeriod: RetentionPeriodOption
     private(set) var excludedApps: [ExcludedApp]
     private(set) var appearance: AppearanceMode
+    private(set) var fetchLinkPreviews: Bool
     private(set) var loginItemStatus: LoginItemController.Status
     private(set) var loginItemErrorMessage: String?
     private(set) var excludedAppErrorMessage: String?
@@ -46,6 +47,7 @@ final class SettingsViewModel {
     @ObservationIgnored var onTrackingPausedChanged: ((Bool) -> Void)?
     @ObservationIgnored var onHistoryCleared: (() -> Void)?
     @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
+    @ObservationIgnored var onFetchLinkPreviewsChanged: ((Bool) -> Void)?
     @ObservationIgnored var onOpenHistory: (() -> Void)?
 
     @ObservationIgnored private let configStore: BuferConfigStore
@@ -86,6 +88,7 @@ final class SettingsViewModel {
         retentionPeriod = loadedConfig.retentionPeriod
         excludedApps = loadedConfig.excludedApps
         appearance = loadedConfig.appearanceMode
+        fetchLinkPreviews = loadedConfig.fetchLinkPreviews
         loginItemStatus = loginItem.status
         loginItemErrorMessage = nil
         excludedAppErrorMessage = nil
@@ -357,6 +360,19 @@ final class SettingsViewModel {
         }
         appearance = mode
         onAppearanceChanged?(mode)
+    }
+
+    func setFetchLinkPreviews(_ enabled: Bool) {
+        guard enabled != fetchLinkPreviews else {
+            return
+        }
+        var updated = config
+        updated.fetchLinkPreviews = enabled
+        guard persist(updated) else {
+            return
+        }
+        fetchLinkPreviews = enabled
+        onFetchLinkPreviewsChanged?(enabled)
     }
 
     func setPanelOrigin(_ origin: PanelOrigin?) {

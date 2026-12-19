@@ -70,6 +70,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         accessibilityChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
         urlOpener: any URLOpening = SystemURLOpener(),
         fileRevealer: any FileRevealing = SystemFileRevealer(),
+        imageSaver: any ImageSaving = SystemImageSaver(),
+        imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
+        linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         pasteDispatcher: PasteDispatcher? = nil,
         now: @escaping () -> Date = { Date() },
         calendar: Calendar = .current,
@@ -94,6 +97,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             pasteDispatcher: resolvedDispatcher,
             urlOpener: urlOpener,
             fileRevealer: fileRevealer,
+            imageSaver: imageSaver,
+            imageTextExtractor: imageTextExtractor,
+            linkMetadataFetcher: linkMetadataFetcher,
             now: now,
             calendar: calendar,
             configProvider: configProvider
@@ -378,12 +384,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard !viewModel.isClearConfirmationPresented else {
+        guard !viewModel.suppressesAutoDismiss else {
             return
         }
-        // In-app popups such as the Type Filter NSMenu briefly take key status
-        // while Bufer itself remains active; closing on external clicks is
-        // handled by didResignActiveNotification (and here once inactive).
+        // In-app popups briefly take key status while Bufer itself remains active;
+        // closing on external clicks is handled by didResignActiveNotification
+        // (and here once inactive).
         if NSApp.isActive {
             return
         }
@@ -402,7 +408,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated {
                 guard let self,
                       self.panel.isVisible,
-                      !self.viewModel.isClearConfirmationPresented else {
+                      !self.viewModel.suppressesAutoDismiss else {
                     return
                 }
                 self.hide(restoreFocus: false)
@@ -461,15 +467,21 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     enum PanelCommand: Equatable {
         case paste
-        case pasteWithoutFormatting
+        case pasteSecondary
         case copy
         case togglePin
         case openOrReveal
         case delete
+        case clearHistory
+        case quickLook
+        case editContent
+        case rename
+        case saveImage
+        case openSettings
     }
 
-    /// Shared keyboard router used both in normal mode and while the actions
-    /// menu is open. Returns `true` when the event was consumed.
+    /// Shared keyboard router used across normal mode, filter menu, actions menu,
+    /// Quick Look, and inline editors. Returns `true` when the event was consumed.
     func handlePanelKeyDown(
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags,
@@ -485,6 +497,58 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 _ = viewModel.confirmClearHistory()
             }
             return true
+        }
+
+        if viewModel.isRenameOverlayPresented {
+            if isEscape {
+                viewModel.cancelRename()
+                return true
+            }
+            if isReturn && modifiers.isEmpty {
+                _ = viewModel.confirmRename()
+                return true
+            }
+            return false
+        }
+
+        if viewModel.isEditOverlayPresented {
+            if isEscape {
+                viewModel.cancelEditContent()
+                return true
+            }
+            if isReturn && modifiers == .command {
+                _ = viewModel.confirmEditContent()
+                return true
+            }
+            return false
+        }
+
+        if viewModel.isQuickLookPresented {
+            if isEscape || (keyCode == 16 && modifiers == .command) {
+                viewModel.toggleQuickLook()
+                return true
+            }
+            return true
+        }
+
+        if viewModel.isFilterMenuOpen {
+            if isEscape || (keyCode == 35 && modifiers == .command) {
+                viewModel.isFilterMenuOpen = false
+                return true
+            }
+            if modifiers.isEmpty && keyCode == 126 {
+                viewModel.moveFilterSelection(delta: -1)
+                return true
+            }
+            if modifiers.isEmpty && keyCode == 125 {
+                viewModel.moveFilterSelection(delta: 1)
+                return true
+            }
+            if isReturn && modifiers.isEmpty {
+                viewModel.confirmFilterSelection()
+                return true
+            }
+            return false
         }
 
         if viewModel.isActionsMenuOpen {
@@ -531,6 +595,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             return true
         }
 
+        if keyCode == 35 && modifiers == .command {
+            viewModel.toggleFilterMenu()
+            return true
+        }
+
         if let command = actionCommand(
             keyCode: keyCode,
             modifiers: modifiers,
@@ -570,7 +639,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     ) -> PanelCommand? {
         if isReturn {
             if modifiers == .shift {
-                return .pasteWithoutFormatting
+                return .pasteSecondary
             }
             if modifiers.isEmpty {
                 return .paste
@@ -594,6 +663,24 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         if keyCode == 7 && modifiers == .control {
             return .delete
         }
+        if keyCode == 7 && modifiers == [.control, .shift] {
+            return .clearHistory
+        }
+        if keyCode == 16 && modifiers == .command {
+            return .quickLook
+        }
+        if keyCode == 14 && modifiers == .command {
+            return .editContent
+        }
+        if keyCode == 15 && modifiers == [.command, .shift] {
+            return .rename
+        }
+        if keyCode == 1 && modifiers == .command {
+            return .saveImage
+        }
+        if keyCode == 43 && modifiers == .command {
+            return .openSettings
+        }
         return nil
     }
 
@@ -606,9 +693,13 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             Task { @MainActor in
                 _ = await viewModel.performPrimaryAction()
             }
-        case .pasteWithoutFormatting:
+        case .pasteSecondary:
             Task { @MainActor in
-                _ = await viewModel.performPasteWithoutFormatting()
+                if viewModel.selectedItem?.type == .image {
+                    _ = await viewModel.performPasteAsPNG()
+                } else {
+                    _ = await viewModel.performPasteWithoutFormatting()
+                }
             }
         case .copy:
             Task { @MainActor in
@@ -620,6 +711,18 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             viewModel.performOpenOrReveal()
         case .delete:
             viewModel.performDeleteSelected()
+        case .clearHistory:
+            viewModel.requestClearHistory()
+        case .quickLook:
+            viewModel.toggleQuickLook()
+        case .editContent:
+            viewModel.beginEditContent()
+        case .rename:
+            viewModel.beginRename()
+        case .saveImage:
+            _ = viewModel.performSaveImage()
+        case .openSettings:
+            viewModel.openSettings()
         }
     }
 }

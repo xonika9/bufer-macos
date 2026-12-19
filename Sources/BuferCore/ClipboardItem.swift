@@ -3,6 +3,7 @@ import Foundation
 public enum ClipboardItemType: String, Codable, CaseIterable, Sendable, Equatable {
     case text
     case link
+    case email
     case image
     case file
     case color
@@ -12,6 +13,7 @@ public enum ClipboardFilterType: String, Codable, CaseIterable, Sendable, Equata
     case all
     case text
     case link
+    case email
     case image
     case file
     case color
@@ -22,6 +24,8 @@ public enum ClipboardFilterType: String, Codable, CaseIterable, Sendable, Equata
             self = .text
         case .link:
             self = .link
+        case .email:
+            self = .email
         case .image:
             self = .image
         case .file:
@@ -39,6 +43,8 @@ public enum ClipboardFilterType: String, Codable, CaseIterable, Sendable, Equata
             return type == .text
         case .link:
             return type == .link
+        case .email:
+            return type == .email
         case .image:
             return type == .image
         case .file:
@@ -93,6 +99,25 @@ public struct RichTextPayloadReference: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct LinkPreviewMetadata: Codable, Sendable, Equatable, Hashable {
+    public var pageTitle: String?
+    public var previewImageFilename: String?
+    public var faviconFilename: String?
+    public var fetchedAt: Date
+
+    public init(
+        pageTitle: String? = nil,
+        previewImageFilename: String? = nil,
+        faviconFilename: String? = nil,
+        fetchedAt: Date = Date()
+    ) {
+        self.pageTitle = pageTitle
+        self.previewImageFilename = previewImageFilename
+        self.faviconFilename = faviconFilename
+        self.fetchedAt = fetchedAt
+    }
+}
+
 public struct ClipboardSourceApp: Codable, Sendable, Equatable, Hashable {
     public var bundleIdentifier: String
     public var name: String
@@ -108,12 +133,14 @@ public struct ClipboardItem: Codable, Sendable, Equatable, Identifiable {
     public var type: ClipboardItemType
     public var contentHash: String
     public var title: String
+    public var customTitle: String?
     public var plainText: String?
     public var urlString: String?
     public var color: ColorPayload?
     public var image: ImageMetadata?
     public var files: [FileEntryMetadata]
     public var richText: RichTextPayloadReference?
+    public var linkMetadata: LinkPreviewMetadata?
     public var sourceApp: ClipboardSourceApp?
     public var characterCount: Int
     public var wordCount: Int
@@ -123,17 +150,28 @@ public struct ClipboardItem: Codable, Sendable, Equatable, Identifiable {
     public var isPinned: Bool
     public var pinnedAt: Date?
 
+    public var displayTitle: String {
+        let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? title : trimmed
+    }
+
+    public var hasCustomTitle: Bool {
+        !(customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+    }
+
     public init(
         id: UUID = UUID(),
         type: ClipboardItemType,
         contentHash: String,
         title: String,
+        customTitle: String? = nil,
         plainText: String? = nil,
         urlString: String? = nil,
         color: ColorPayload? = nil,
         image: ImageMetadata? = nil,
         files: [FileEntryMetadata] = [],
         richText: RichTextPayloadReference? = nil,
+        linkMetadata: LinkPreviewMetadata? = nil,
         sourceApp: ClipboardSourceApp? = nil,
         characterCount: Int = 0,
         wordCount: Int = 0,
@@ -147,12 +185,14 @@ public struct ClipboardItem: Codable, Sendable, Equatable, Identifiable {
         self.type = type
         self.contentHash = contentHash
         self.title = title
+        self.customTitle = customTitle
         self.plainText = plainText
         self.urlString = urlString
         self.color = color
         self.image = image
         self.files = files
         self.richText = richText
+        self.linkMetadata = linkMetadata
         self.sourceApp = sourceApp
         self.characterCount = characterCount
         self.wordCount = wordCount

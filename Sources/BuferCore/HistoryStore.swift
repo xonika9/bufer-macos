@@ -273,6 +273,141 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Sets or clears a user-assigned display name for an entry.
+    @discardableResult
+    public func rename(id: UUID, customTitle: String?) throws -> ClipboardItem? {
+        try lock.withLock {
+            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+                return nil
+            }
+            let previousItems = storedItems
+            let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let normalized: String? = trimmed.isEmpty ? nil : String(trimmed.prefix(200))
+            storedItems[index].customTitle = normalized
+            let updated = storedItems[index]
+            try persistOrRollbackLocked(previousItems: previousItems)
+            return updated
+        }
+    }
+
+    /// Replaces the text content of an editable entry (`.text`, `.link`, `.email`, `.color`),
+    /// re-classifying type, metrics, and color/URL payloads while preserving pinning and custom title.
+    @discardableResult
+    public func updateContent(id: UUID, newText: String) throws -> ClipboardItem? {
+        try lock.withLock {
+            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+                return nil
+            }
+            let existing = storedItems[index]
+            guard existing.type != .image, existing.type != .file else {
+                return nil
+            }
+            guard !newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  newText.utf8.count <= BuferConstants.maxTextPayloadBytes else {
+                return nil
+            }
+            let snapshot = PasteboardSnapshot(
+                plainText: newText,
+                sourceApp: existing.sourceApp,
+                pasteboardTypes: ["public.utf8-plain-text"]
+            )
+            guard let classified = ContentClassifier.classify(snapshot) else {
+                return nil
+            }
+
+            let previousItems = storedItems
+            let previousItem = existing
+            var updated = existing
+            updated.type = classified.type
+            updated.contentHash = classified.contentHash
+            updated.title = classified.title
+            updated.plainText = classified.plainText
+            updated.urlString = classified.urlString
+            updated.color = classified.color
+            updated.characterCount = classified.characterCount
+            updated.wordCount = classified.wordCount
+            updated.richText = nil
+            if updated.type != .link || updated.urlString != existing.urlString {
+                updated.linkMetadata = nil
+            }
+
+            storedItems[index] = updated
+            try persistOrRollbackLocked(previousItems: previousItems)
+            deleteBlobsLocked(for: [previousItem])
+            return updated
+        }
+    }
+
+    /// Attaches fetched website metadata (title, preview image, favicon) to a `.link` entry.
+    @discardableResult
+    public func updateLinkMetadata(
+        id: UUID,
+        pageTitle: String?,
+        previewImageData: Data?,
+        faviconData: Data?,
+        fetchedAt: Date = Date()
+    ) throws -> ClipboardItem? {
+        try lock.withLock {
+            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+                return nil
+            }
+            let existing = storedItems[index]
+            guard existing.type == .link else {
+                return nil
+            }
+
+            let cleanedTitle: String? = {
+                guard let raw = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty else {
+                    return nil
+                }
+                return String(raw.prefix(240))
+            }()
+
+            let previousItems = storedItems
+            let previousItem = existing
+            var newlyWrittenBlobs: [String] = []
+
+            do {
+                var previewFilename: String?
+                if let previewImageData,
+                   !previewImageData.isEmpty,
+                   previewImageData.count <= BuferConstants.maxLinkPreviewImageBytes {
+                    let filename = "\(id.uuidString).\(UUID().uuidString).linkpreview.png"
+                    try writeBlobLocked(previewImageData, named: filename, written: &newlyWrittenBlobs)
+                    previewFilename = filename
+                }
+
+                var faviconFilename: String?
+                if let faviconData,
+                   !faviconData.isEmpty,
+                   faviconData.count <= BuferConstants.maxFaviconBytes {
+                    let filename = "\(id.uuidString).\(UUID().uuidString).favicon.png"
+                    try writeBlobLocked(faviconData, named: filename, written: &newlyWrittenBlobs)
+                    faviconFilename = filename
+                }
+
+                var updated = existing
+                updated.linkMetadata = LinkPreviewMetadata(
+                    pageTitle: cleanedTitle,
+                    previewImageFilename: previewFilename,
+                    faviconFilename: faviconFilename,
+                    fetchedAt: fetchedAt
+                )
+                storedItems[index] = updated
+                try persistOrRollbackLocked(previousItems: previousItems)
+                deleteBlobsLocked(for: [previousItem])
+                return updated
+            } catch {
+                storedItems = previousItems
+                for name in newlyWrittenBlobs {
+                    _ = BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL)
+                }
+                throw error
+            }
+        }
+    }
+
     @discardableResult
     public func delete(id: UUID) throws -> ClipboardItem? {
         try lock.withLock {
@@ -379,6 +514,20 @@ public final class HistoryStore: @unchecked Sendable {
 
     public func readHTMLData(for item: ClipboardItem) -> Data? {
         guard let filename = item.richText?.htmlBlobFilename else {
+            return nil
+        }
+        return readBlobLocked(named: filename)
+    }
+
+    public func readLinkPreviewImageData(for item: ClipboardItem) -> Data? {
+        guard let filename = item.linkMetadata?.previewImageFilename else {
+            return nil
+        }
+        return readBlobLocked(named: filename)
+    }
+
+    public func readLinkFaviconData(for item: ClipboardItem) -> Data? {
+        guard let filename = item.linkMetadata?.faviconFilename else {
             return nil
         }
         return readBlobLocked(named: filename)
@@ -492,6 +641,14 @@ public final class HistoryStore: @unchecked Sendable {
             }
             if let html = richText.htmlBlobFilename {
                 names.insert(html)
+            }
+        }
+        if let linkMetadata = item.linkMetadata {
+            if let preview = linkMetadata.previewImageFilename {
+                names.insert(preview)
+            }
+            if let favicon = linkMetadata.faviconFilename {
+                names.insert(favicon)
             }
         }
     }

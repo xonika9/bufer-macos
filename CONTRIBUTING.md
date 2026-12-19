@@ -71,12 +71,17 @@ without a very good reason stated in the pull request.
   `Bufer` is the `LSUIElement` menu-bar executable with AppKit/SwiftUI, Carbon
   hotkeys, the Clipboard History panel and Sparkle. There is no Xcode project
   and no Finder extension.
-- **Privacy and zero network outside Sparkle.** No telemetry. Link previews are
-  strictly local from URL components and system icons — never
-  `LPMetadataProvider`, favicon fetches, `URLSession` or `AsyncImage`.
-  Clipboard contents and file paths never reach logs, diagnostics, error text or
-  the update channel. `scripts/release-checks.sh` enforces static guards for the
-  forbidden network APIs and clipboard logging calls.
+- **Privacy and scoped network boundary.** No telemetry, analytics, or cloud
+  sync. Network traffic is restricted to optional Sparkle updates and website
+  link previews (`og:image`, page title, `favicon`) inside
+  `Sources/Bufer/System/LinkMetadataFetcher.swift` (ephemeral cookie-free
+  `URLSession`, private-IP/DNS/redirect/SSRF and sensitive-query guards,
+  toggleable in Settings). OCR and QR extraction run strictly offline via Apple
+  Vision. Clipboard contents, URLs, extracted text, and file paths never reach
+  logs, diagnostics, error text, or the update channel. `scripts/release-checks.sh`
+  enforces static guards forbidding `LPMetadataProvider`/`AsyncImage`, any
+  `URLSession` outside `LinkMetadataFetcher.swift`, and logging calls in
+  clipboard-handling files.
 - **Sensitive pasteboard filtering.** Ignore concealed, transient,
   auto-generated and legacy password-manager pasteboard types, and copies from
   excluded applications, before reading payload data. Respect macOS clipboard

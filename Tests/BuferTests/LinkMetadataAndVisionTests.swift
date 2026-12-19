@@ -1,0 +1,167 @@
+import AppKit
+import BuferCore
+import CoreImage
+import Foundation
+import XCTest
+@testable import Bufer
+
+final class LinkMetadataAndVisionTests: XCTestCase {
+    // MARK: - LinkMetadataFetcher SSRF & privacy guards
+
+    func testLinkMetadataSafetyAcceptsPublicURLsAndRejectsPrivateAndSensitiveOnes() throws {
+        let publicResolver: @Sendable (String) -> [String] = { _ in ["93.184.216.34"] }
+        let publicURL = try XCTUnwrap(URL(string: "https://app.t3.codes/threads/8048c859"))
+        XCTAssertTrue(LinkMetadataFetcher.isSafePublicURL(publicURL, resolveHostAddresses: publicResolver))
+
+        let blockedURLs = [
+            "file:///etc/passwd",
+            "ftp://example.com/file.txt",
+            "https://user:pass@example.com/private",
+            "http://localhost:3000/secret",
+            "http://my-mac.local/dashboard",
+            "http://service.internal/admin",
+            "http://intranet/path",
+            "http://127.0.0.1/status",
+            "http://10.0.0.5/internal",
+            "http://172.16.0.10/internal",
+            "http://192.168.1.1/router",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/cgnat",
+            "http://[::1]/loopback",
+            "http://[fc00::1]/ula",
+            "http://[fe80::1]/link-local",
+            "http://[::ffff:127.0.0.1]/mapped",
+            "https://example.com/callback?token=secret123",
+            "https://example.com/api?api_key=abc",
+            "https://s3.amazonaws.com/bucket/key?X-Amz-Signature=deadbeef",
+            "https://example.com/reset?password=123"
+        ]
+        for raw in blockedURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertFalse(
+                LinkMetadataFetcher.isSafePublicURL(url, resolveHostAddresses: publicResolver),
+                "Expected URL to be rejected: \(raw)"
+            )
+        }
+
+        // DNS rebinding / mixed private answer must be rejected.
+        let mixedResolver: @Sendable (String) -> [String] = { _ in ["93.184.216.34", "127.0.0.1"] }
+        XCTAssertFalse(LinkMetadataFetcher.isSafePublicURL(publicURL, resolveHostAddresses: mixedResolver))
+
+        let emptyResolver: @Sendable (String) -> [String] = { _ in [] }
+        XCTAssertFalse(LinkMetadataFetcher.isSafePublicURL(publicURL, resolveHostAddresses: emptyResolver))
+    }
+
+    func testHTMLMetadataParserExtractsOGTitleImageFaviconsAndDecodesEntities() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://app.t3.codes/threads/abc"))
+        let html = """
+        <!doctype html>
+        <html>
+          <head>
+            <title>Fallback &amp; Title</title>
+            <meta property="og:title" content="T3 Code &mdash; Control Plane &#39;Live&#39;">
+            <meta property="og:image" content="/og-banner.png?v=2">
+            <link rel="icon" type="image/svg+xml" href="/icon.svg">
+            <link rel="icon" type="image/png" href="/icon-32.png">
+            <link rel="apple-touch-icon" href="https://cdn.t3.codes/apple-touch.png">
+          </head>
+          <body><h1>Body</h1></body>
+        </html>
+        """
+        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        XCTAssertEqual(parsed.title, "T3 Code — Control Plane 'Live'")
+        XCTAssertEqual(parsed.previewImageURL?.absoluteString, "https://app.t3.codes/og-banner.png?v=2")
+        XCTAssertEqual(
+            parsed.faviconURLs.map(\.absoluteString),
+            [
+                "https://cdn.t3.codes/apple-touch.png",
+                "https://app.t3.codes/icon-32.png",
+                "https://app.t3.codes/favicon.ico"
+            ]
+        )
+    }
+
+    func testHTMLMetadataParserFallsBackToDocumentTitleAndTwitterImage() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://example.org/docs/start"))
+        let html = """
+        <html><head>
+          <title>  Example   Docs &amp; Guide </title>
+          <meta name="twitter:image" content="//images.example.org/card.jpg">
+        </head></html>
+        """
+        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        XCTAssertEqual(parsed.title, "Example Docs & Guide")
+        XCTAssertEqual(parsed.previewImageURL?.absoluteString, "https://images.example.org/card.jpg")
+        XCTAssertEqual(parsed.faviconURLs.map(\.absoluteString), ["https://example.org/favicon.ico"])
+    }
+
+    func testNormalizeRasterImageDownscalesAndReencodesPNG() throws {
+        let largeJPEG = makeTestJPEG(width: 1200, height: 600)
+        let normalized = try XCTUnwrap(
+            LinkMetadataFetcher.normalizeRasterImage(
+                largeJPEG,
+                maxDimension: 600,
+                maxBytes: BuferConstants.maxLinkPreviewImageBytes
+            )
+        )
+        XCTAssertEqual(Array(normalized.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let image = try XCTUnwrap(NSImage(data: normalized))
+        let rep = try XCTUnwrap(image.representations.first)
+        XCTAssertEqual(rep.pixelsWide, 600)
+        XCTAssertEqual(rep.pixelsHigh, 300)
+
+        XCTAssertNil(LinkMetadataFetcher.normalizeRasterImage(Data([0x00, 0x01]), maxDimension: 64, maxBytes: 1024))
+    }
+
+    // MARK: - Vision offline OCR & QR
+
+    func testVisionDetectsQRCodeOffline() throws {
+        let payload = "https://bufer.gotacat.dev/qr-check"
+        let qrPNG = try makeQRCodePNG(for: payload)
+        let detected = VisionImageExtractor.detectQRCodeSync(from: qrPNG)
+        XCTAssertEqual(detected, payload)
+    }
+
+    func testVisionRecognizesHighContrastTextOffline() throws {
+        let textPNG = try makeTextImagePNG("HELLO BUFER 2026")
+        let recognized = try XCTUnwrap(VisionImageExtractor.recognizeTextSync(from: textPNG))
+        XCTAssertTrue(
+            recognized.uppercased().contains("BUFER"),
+            "Expected OCR to recognize 'BUFER', got: \(recognized)"
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func makeQRCodePNG(for payload: String) throws -> Data {
+        let filter = try XCTUnwrap(CIFilter(name: "CIQRCodeGenerator"))
+        filter.setValue(Data(payload.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        let output = try XCTUnwrap(filter.outputImage)
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        let paddedRect = scaled.extent.insetBy(dx: -24, dy: -24)
+        let whiteBackground = CIImage(color: .white).cropped(to: paddedRect)
+        let composited = scaled.composited(over: whiteBackground)
+        let context = CIContext()
+        let cgImage = try XCTUnwrap(context.createCGImage(composited, from: paddedRect))
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    private func makeTextImagePNG(_ text: String) throws -> Data {
+        let size = NSSize(width: 480, height: 140)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 42, weight: .bold),
+            .foregroundColor: NSColor.black
+        ]
+        NSAttributedString(string: text, attributes: attributes).draw(at: NSPoint(x: 24, y: 44))
+        image.unlockFocus()
+        let tiff = try XCTUnwrap(image.tiffRepresentation)
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+}

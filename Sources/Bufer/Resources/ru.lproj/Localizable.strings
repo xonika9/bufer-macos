@@ -5,6 +5,7 @@
 "history.filter.all" = "Все типы";
 "history.filter.text" = "Текст";
 "history.filter.link" = "Ссылки";
+"history.filter.email" = "Почта";
 "history.filter.image" = "Изображения";
 "history.filter.file" = "Файлы";
 "history.filter.color" = "Цвета";
@@ -25,6 +26,7 @@
 
 "type.text" = "Текст";
 "type.link" = "Ссылка";
+"type.email" = "Почта";
 "type.image" = "Изображение";
 "type.file" = "Файл";
 "type.color" = "Цвет";
@@ -54,6 +56,8 @@
 "entry.imageTitle" = "Изображение (%d×%d)";
 "entry.files" = "Файлы";
 "entry.preview.unavailable" = "Превью недоступно";
+"entry.link.url" = "URL";
+"entry.link.title" = "Заголовок";
 "entry.link.scheme" = "Схема";
 "entry.link.host" = "Хост";
 "entry.link.path" = "Путь";
@@ -65,13 +69,36 @@
 "actions.menuTitle" = "Действия";
 "actions.paste" = "Вставить";
 "actions.pastePlainText" = "Вставить без форматирования";
+"actions.pasteAsPNG" = "Вставить как PNG";
 "actions.copy" = "Копировать";
+"actions.copyHex" = "Копировать HEX";
+"actions.copyRGB" = "Копировать RGB";
+"actions.copyHSL" = "Копировать HSL";
+"actions.copyTextFromImage" = "Копировать текст с изображения";
+"actions.copyTextFromQRCode" = "Копировать текст из QR-кода";
+"actions.saveImage" = "Сохранить изображение…";
+"actions.quickLook" = "Быстрый просмотр";
+"actions.editContent" = "Редактировать содержимое…";
+"actions.rename" = "Переименовать…";
 "actions.pin" = "Закрепить";
 "actions.unpin" = "Открепить";
 "actions.openLink" = "Открыть ссылку";
+"actions.composeEmail" = "Написать письмо";
 "actions.showInFinder" = "Показать в Finder";
 "actions.delete" = "Удалить запись";
 "actions.clearHistory" = "Очистить историю";
+
+/* Редакторы, быстрый просмотр и статусы */
+
+"rename.title" = "Переименовать запись";
+"rename.placeholder" = "Своё название (оставьте пустым для сброса)";
+"editContent.title" = "Редактировать содержимое";
+"editContent.saveHint" = "⌘↵ — сохранить";
+"action.save" = "Сохранить";
+"quickLook.close" = "Закрыть";
+"status.ocr.noText" = "Текст на изображении не найден";
+"status.qr.none" = "QR-код на изображении не найден";
+"status.image.saved" = "Изображение сохранено";
 
 /* Подтверждения */
 
@@ -158,6 +185,8 @@
 "settings.appearance.label" = "Тема";
 
 "settings.general.section" = "Система";
+"settings.general.linkPreviews" = "Загружать превью ссылок";
+"settings.general.linkPreviewsDetail" = "Загружать заголовок, картинку и значок сайта для публичных ссылок.";
 "settings.general.launchAtLogin" = "Запускать при входе";
 "settings.general.loginItem.disabled" = "Автозапуск выключен";
 "settings.general.loginItem.enabled" = "Значок появится в строке меню";

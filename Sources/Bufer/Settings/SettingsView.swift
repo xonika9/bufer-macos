@@ -619,10 +619,51 @@ struct SettingsView: View {
 
                 cardDivider
 
+                linkPreviewsRow
+
+                cardDivider
+
                 launchAtLoginRow
             }
             .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+
+    private var linkPreviewsRow: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text("settings.general.linkPreviews", "Fetch Link Previews"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
+
+                Text(text(
+                    "settings.general.linkPreviewsDetail",
+                    "Load page title, preview image, and icon for public web links."
+                ))
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 6)
+
+            Toggle(
+                isOn: Binding(
+                    get: { model.fetchLinkPreviews },
+                    set: { model.setFetchLinkPreviews($0) }
+                )
+            ) {
+                EmptyView()
+            }
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(AppTheme.accent)
+            .accessibilityIdentifier("settings.fetchLinkPreviews")
+            .accessibilityLabel(Text(text("settings.general.linkPreviews", "Fetch Link Previews")))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
     }
 
     private var launchAtLoginRow: some View {

@@ -140,12 +140,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             loginItem: loginItem,
             updates: updates
         )
+        let linkMetadataFetcher: (any LinkMetadataFetching)? = environment["BUFER_DISABLE_LINK_PREVIEWS"] == "1"
+            ? nil
+            : LinkMetadataFetcher()
         let panelController = ClipboardPanelController(
             store: historyStore,
             appearance: settings.appearance,
             initialPanelOrigin: settings.config.panelOrigin,
             accessibilityChecker: accessibilityChecker,
             urlOpener: urlOpener,
+            linkMetadataFetcher: linkMetadataFetcher,
             pasteDispatcher: dispatcher,
             configProvider: { settings.config },
             onPanelOriginChanged: { [weak settings] origin in
@@ -306,8 +310,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         settings.onAppearanceChanged = { [weak self] mode in
             self?.applyAppearance(mode)
         }
+        settings.onFetchLinkPreviewsChanged = { [weak self] enabled in
+            self?.historyViewModel.handleFetchLinkPreviewsSettingChanged(enabled)
+        }
         settings.onOpenHistory = { [weak self] in
             self?.openHistory()
+        }
+        historyViewModel.onOpenSettings = { [weak self] in
+            self?.showSettings()
         }
         hotkeyManager.onTrigger = { [weak self] in
             self?.handleHotkeyTriggered()

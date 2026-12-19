@@ -416,8 +416,97 @@ final class PasteDispatcher {
     }
 
     @discardableResult
+    func pastePNG(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
+        let fullPayload = payloadLoader.loadPayload(for: item)
+        guard let pngData = fullPayload.imagePNGData, !pngData.isEmpty else {
+            return .failed
+        }
+        return await dispatchPayload(
+            PasteboardPayload(imagePNGData: pngData),
+            mode: .paste,
+            target: target
+        )
+    }
+
+    @discardableResult
     func copy(item: ClipboardItem, target: TargetApplication? = nil) async -> PasteOutcome {
         await dispatch(item: item, plainTextOnly: false, mode: .copyOnly, target: target)
+    }
+
+    @discardableResult
+    func copyText(
+        _ text: String,
+        target: TargetApplication? = nil,
+        closePanelOnSuccess: Bool = true
+    ) async -> PasteOutcome {
+        guard !text.isEmpty else {
+            return .failed
+        }
+        let payload = PasteboardPayload(plainText: text)
+        guard let writtenChangeCount = pasteboard.write(payload) else {
+            return .failed
+        }
+        suppressChangeCount(writtenChangeCount)
+        if closePanelOnSuccess {
+            closePanel()
+            restoreFocus(to: target)
+        }
+        return .copiedOnly
+    }
+
+    private func dispatchPayload(
+        _ payload: PasteboardPayload,
+        mode: PasteMode,
+        target: TargetApplication?
+    ) async -> PasteOutcome {
+        guard let writtenChangeCount = pasteboard.write(payload) else {
+            return .failed
+        }
+        suppressChangeCount(writtenChangeCount)
+
+        guard mode == .paste else {
+            closePanel()
+            restoreFocus(to: target)
+            return .copiedOnly
+        }
+
+        guard trustChecker.isTrusted else {
+            closePanel()
+            restoreFocus(to: target)
+            return .copiedOnly
+        }
+
+        guard let target else {
+            closePanel()
+            return .copiedOnly
+        }
+
+        closePanel()
+
+        guard !activator.isTargetTerminated(target) else {
+            return .cancelled
+        }
+
+        activator.yieldActivation(to: target)
+        activator.requestActivation(of: target)
+
+        guard await waitForTargetFrontmost(target) else {
+            return .cancelled
+        }
+
+        guard await waitForModifiersToRelease(target: target) else {
+            return .cancelled
+        }
+
+        guard !activator.isTargetTerminated(target),
+              activator.isTargetFrontmost(target),
+              trustChecker.isTrusted,
+              pasteboard.changeCount == writtenChangeCount else {
+            return .cancelled
+        }
+
+        eventPoster.postCommandV()
+        return .pasted
     }
 
     private func restoreFocus(to target: TargetApplication?) {

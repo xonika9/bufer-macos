@@ -135,6 +135,8 @@ class ReleaseScriptTests(unittest.TestCase):
         guard_dir.mkdir(parents=True)
         (guard_dir / "ClipboardMonitor.swift").write_text("// fixture monitor\n")
         (guard_dir / "PasteDispatcher.swift").write_text("// fixture dispatcher\n")
+        (guard_dir / "LinkMetadataFetcher.swift").write_text("// fixture fetcher using URLSession\n")
+        (guard_dir / "VisionImageExtractor.swift").write_text("// fixture extractor\n")
         core_dir = self.root / "Sources/BuferCore"
         core_dir.mkdir(parents=True)
         (core_dir / "HistoryStore.swift").write_text("// fixture store\n")
@@ -531,11 +533,26 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.assertIn("Sources/Bufer/NetworkLeak.swift:2", result.stderr)
                 self.assertFalse(build_marker.exists())
 
+        fetcher = self.root / "Sources/Bufer/System/LinkMetadataFetcher.swift"
+        original_fetcher = fetcher.read_text()
+        for token in ("LPMetadataProvider", "AsyncImage"):
+            with self.subTest(fetcher_forbidden=token):
+                build_marker.unlink(missing_ok=True)
+                fetcher.write_text(original_fetcher + f"let leak = {token}()\n")
+                result = self.run_script("release-checks.sh", env=env)
+                fetcher.write_text(original_fetcher)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Forbidden network API", result.stderr)
+                self.assertIn(token, result.stderr)
+                self.assertFalse(build_marker.exists())
+
     def test_release_checks_clipboard_logging_guard_rejects_logging_calls(self):
         env, build_marker = self.prepare_guard_fixture()
         targets = (
             "Sources/Bufer/System/ClipboardMonitor.swift",
             "Sources/Bufer/System/PasteDispatcher.swift",
+            "Sources/Bufer/System/LinkMetadataFetcher.swift",
+            "Sources/Bufer/System/VisionImageExtractor.swift",
             "Sources/BuferCore/HistoryStore.swift",
         )
         tokens = ("print(", "debugPrint(", "NSLog(", "Logger(", "os_log(")

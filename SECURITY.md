@@ -37,7 +37,7 @@ auto-generated and password-manager markers, excluded applications, macOS
 pasteboard access behavior), pasteboard writes and the synthetic `⌘V` paste
 path and Accessibility gating, plain-text paste handling, local storage
 permissions, symlink and ownership checks, atomic writes, retention and orphan
-blob cleanup, link preview locality, log and error content, the update channel
+blob cleanup, link preview SSRF/privacy guards, log and error content, the update channel
 and its EdDSA signature verification, the packaging scripts, and the
 single-instance `flock` claim.
 
@@ -53,11 +53,16 @@ Out of scope, though still worth telling us about:
 
 ## What the project promises
 
-- Clipboard history stays local: there is no telemetry, analytics, account or
-  sync, and no network request is made outside optional Sparkle update checks
-  over HTTPS.
-- Link previews are built strictly locally from parsed URL components and
-  system icons; the application never fetches page metadata or favicons.
+- Clipboard history stays local: there is no telemetry, analytics, account, or
+  sync. Network requests are strictly limited to optional Sparkle update checks
+  over HTTPS and optional website link previews (`og:image`, title, `favicon`)
+  in `LinkMetadataFetcher` (toggleable in Settings).
+- Link preview fetching uses an ephemeral cookie-free session, blocks non-HTTP(S)
+  schemes, embedded credentials, `localhost`/private/link-local/reserved IPs
+  (including after DNS resolution and across redirects), HTTPS-to-HTTP
+  downgrades, and URLs carrying sensitive query parameter names, and normalizes
+  downloaded images into bounded local PNG blobs.
+- OCR and QR extraction run strictly offline via Apple Vision.
 - Clipboard contents, file paths and configuration never reach logs,
   diagnostics, error messages or the update channel.
 - Pasteboard reads respect macOS access behavior, skip privacy-marked pasteboard

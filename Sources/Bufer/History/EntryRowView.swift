@@ -7,6 +7,7 @@ struct EntryRowView: View {
     let isSelected: Bool
     let index: Int
     let thumbnail: NSImage?
+    let favicon: NSImage?
     let fileIcon: NSImage?
     let onSelect: () -> Void
 
@@ -58,6 +59,9 @@ struct EntryRowView: View {
     }
 
     private var rowTitle: String {
+        if item.hasCustomTitle {
+            return item.displayTitle
+        }
         if item.type == .image, let image = item.image {
             let format = appLocalized("entry.imageTitle", fallback: "Image (%d×%d)")
             return String(format: format, image.width, image.height)
@@ -81,7 +85,25 @@ struct EntryRowView: View {
                         .fill(AppTheme.surface.opacity(0.85))
                 )
         case .link:
-            Image(systemName: "link")
+            if let favicon {
+                Image(nsImage: favicon)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 20, height: 20)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            } else {
+                Image(systemName: "link")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .frame(width: 20, height: 20)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(AppTheme.accentSoft.opacity(0.85))
+                    )
+            }
+        case .email:
+            Image(systemName: "envelope")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(AppTheme.accent)
                 .frame(width: 20, height: 20)

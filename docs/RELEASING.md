@@ -44,7 +44,7 @@ scripts/next-version.sh              # the next calendar version
 ```
 
 `scripts/release-checks.sh` scans tracked and untracked non-ignored text files
-for key, token and local home-path patterns, runs the static zero-network and
+for key, token and local home-path patterns, runs the static network-boundary and
 zero-clipboard-logging guard against `Sources/`, runs the release-script
 regression tests, checks the calendar version, host-plist version parity, strict
 monotonic increase against local git tags and the dated `CHANGELOG.md` section,

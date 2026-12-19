@@ -90,6 +90,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
     public var excludedApps: [ExcludedApp]
     public var appearanceMode: AppearanceMode
     public var panelOrigin: PanelOrigin?
+    public var fetchLinkPreviews: Bool
 
     public static let `default` = BuferConfig(
         schemaVersion: currentSchemaVersion,
@@ -99,7 +100,8 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         retentionPeriod: .defaultValue,
         excludedApps: defaultExcludedApps,
         appearanceMode: .system,
-        panelOrigin: nil
+        panelOrigin: nil,
+        fetchLinkPreviews: true
     )
 
     public init(
@@ -110,7 +112,8 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         retentionPeriod: RetentionPeriodOption = .defaultValue,
         excludedApps: [ExcludedApp] = BuferConfig.defaultExcludedApps,
         appearanceMode: AppearanceMode = .system,
-        panelOrigin: PanelOrigin? = nil
+        panelOrigin: PanelOrigin? = nil,
+        fetchLinkPreviews: Bool = true
     ) {
         self.schemaVersion = schemaVersion
         self.isTrackingPaused = isTrackingPaused
@@ -120,6 +123,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         self.excludedApps = excludedApps
         self.appearanceMode = appearanceMode
         self.panelOrigin = panelOrigin
+        self.fetchLinkPreviews = fetchLinkPreviews
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -131,6 +135,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         case excludedApps
         case appearanceMode
         case panelOrigin
+        case fetchLinkPreviews
     }
 
     public init(from decoder: Decoder) throws {
@@ -145,6 +150,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         self.appearanceMode = (try? container.decode(AppearanceMode.self, forKey: .appearanceMode)) ?? .system
         let decodedOrigin = try? container.decodeIfPresent(PanelOrigin.self, forKey: .panelOrigin)
         self.panelOrigin = decodedOrigin.flatMap { $0.isFinite ? $0 : nil }
+        self.fetchLinkPreviews = (try? container.decode(Bool.self, forKey: .fetchLinkPreviews)) ?? true
     }
 
     public func normalized() -> BuferConfig {

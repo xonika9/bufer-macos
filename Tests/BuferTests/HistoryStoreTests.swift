@@ -707,6 +707,117 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
         XCTAssertTrue(HistoryStore(directoryURL: directory).items.isEmpty)
     }
+
+    // MARK: - Rename, edit content, and link preview metadata
+
+    func testRenamePersistsCustomTitleAndBlankClearsIt() throws {
+        let (store, directory) = try makeStore()
+        let item = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "SELECT * FROM users"), config: .default, now: fixedDate())
+        )
+        XCTAssertEqual(item.displayTitle, "SELECT * FROM users")
+        XCTAssertFalse(item.hasCustomTitle)
+
+        let renamed = try XCTUnwrap(try store.rename(id: item.id, customTitle: "  Users query  "))
+        XCTAssertEqual(renamed.customTitle, "Users query")
+        XCTAssertEqual(renamed.displayTitle, "Users query")
+        XCTAssertTrue(renamed.hasCustomTitle)
+        XCTAssertEqual(HistoryStore(directoryURL: directory).items.first?.customTitle, "Users query")
+
+        let cleared = try XCTUnwrap(try store.rename(id: item.id, customTitle: "   "))
+        XCTAssertNil(cleared.customTitle)
+        XCTAssertEqual(cleared.displayTitle, "SELECT * FROM users")
+        XCTAssertFalse(cleared.hasCustomTitle)
+
+        XCTAssertNil(try store.rename(id: UUID(), customTitle: "Ghost"))
+    }
+
+    func testUpdateContentReclassifiesRemovesOldBlobsAndPreservesPinAndCustomTitle() throws {
+        let (store, directory) = try makeStore()
+        let now = fixedDate()
+        let rtf = Data("{\\rtf1\\ansi Styled}".utf8)
+        let original = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "Original text", rtfData: rtf),
+                config: .default,
+                now: now
+            )
+        )
+        _ = try store.togglePin(id: original.id, now: now)
+        _ = try store.rename(id: original.id, customTitle: "Important note")
+
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory).count, 1)
+
+        let asLink = try XCTUnwrap(try store.updateContent(id: original.id, newText: "https://example.com/docs"))
+        XCTAssertEqual(asLink.type, .link)
+        XCTAssertEqual(asLink.urlString, "https://example.com/docs")
+        XCTAssertNil(asLink.richText)
+        XCTAssertTrue(asLink.isPinned)
+        XCTAssertEqual(asLink.customTitle, "Important note")
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        let asColor = try XCTUnwrap(try store.updateContent(id: original.id, newText: "#22AAFF"))
+        XCTAssertEqual(asColor.type, .color)
+        XCTAssertEqual(asColor.color?.hexString, "#22AAFF")
+        XCTAssertNil(asColor.urlString)
+
+        let asEmail = try XCTUnwrap(try store.updateContent(id: original.id, newText: "hello@example.com"))
+        XCTAssertEqual(asEmail.type, .email)
+        XCTAssertEqual(asEmail.urlString, "mailto:hello@example.com")
+
+        // Blank text and non-text types (image) are rejected.
+        XCTAssertNil(try store.updateContent(id: original.id, newText: "   "))
+        let image = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(imageData: makeTestPNG(width: 16, height: 16), imageIsPNG: true), config: .default, now: now.addingTimeInterval(1))
+        )
+        XCTAssertNil(try store.updateContent(id: image.id, newText: "Cannot replace image"))
+    }
+
+    func testUpdateLinkMetadataPersistsBlobsSurvivesOrphanCleanupAndDeletesWithItem() throws {
+        let (store, directory) = try makeStore()
+        let now = fixedDate()
+        let link = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: "https://example.com/post",
+                    urlString: "https://example.com/post"
+                ),
+                config: .default,
+                now: now
+            )
+        )
+        let previewPNG = makeTestPNG(width: 40, height: 24)
+        let faviconPNG = makeTestPNG(width: 16, height: 16)
+        let updated = try XCTUnwrap(
+            try store.updateLinkMetadata(
+                id: link.id,
+                pageTitle: "  Example Post  ",
+                previewImageData: previewPNG,
+                faviconData: faviconPNG,
+                fetchedAt: now
+            )
+        )
+        XCTAssertEqual(updated.linkMetadata?.pageTitle, "Example Post")
+        let previewName = try XCTUnwrap(updated.linkMetadata?.previewImageFilename)
+        let faviconName = try XCTUnwrap(updated.linkMetadata?.faviconFilename)
+        XCTAssertEqual(store.readLinkPreviewImageData(for: updated), previewPNG)
+        XCTAssertEqual(store.readLinkFaviconData(for: updated), faviconPNG)
+
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([previewName, faviconName]))
+        XCTAssertEqual(store.cleanupOrphanBlobs(), 0)
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([previewName, faviconName]))
+
+        let reloaded = HistoryStore(directoryURL: directory)
+        let reloadedLink = try XCTUnwrap(reloaded.items.first)
+        XCTAssertEqual(reloadedLink.linkMetadata?.pageTitle, "Example Post")
+        XCTAssertEqual(reloaded.readLinkPreviewImageData(for: reloadedLink), previewPNG)
+        XCTAssertEqual(reloaded.readLinkFaviconData(for: reloadedLink), faviconPNG)
+
+        _ = try store.delete(id: link.id)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+    }
 }
 
 private final class RefusingMoveFileManager: FileManager, @unchecked Sendable {

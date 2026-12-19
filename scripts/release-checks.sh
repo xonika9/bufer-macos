@@ -141,7 +141,7 @@ elif (( hygiene_status != 0 )); then
 fi
 print "no key, token, or local path patterns found"
 
-step "zero-network and zero-clipboard-logging guard"
+step "network boundary and zero-clipboard-logging guard"
 python3 - "$release_repo_root" <<'PY'
 from pathlib import Path
 import re
@@ -157,29 +157,37 @@ def reject(message):
 
 
 if sources_root.is_dir():
-    network_pattern = re.compile(r"LPMetadataProvider|URLSession|AsyncImage")
+    strict_network_pattern = re.compile(r"LPMetadataProvider|AsyncImage")
+    url_session_pattern = re.compile(r"URLSession")
+    allowed_url_session_files = {
+        "Sources/Bufer/System/LinkMetadataFetcher.swift",
+    }
     for path in sorted(sources_root.rglob("*")):
         if not path.is_file() or path.is_symlink():
             continue
+        rel = path.relative_to(repo_root).as_posix()
         try:
             data = path.read_bytes()
         except OSError as error:
-            reject(f"Could not read source file {path.relative_to(repo_root)}: {error}")
+            reject(f"Could not read source file {rel}: {error}")
         if b"\x00" in data[:8192]:
             continue
         text = data.decode("utf-8", errors="replace")
         for lineno, line in enumerate(text.splitlines(), 1):
-            match = network_pattern.search(line)
+            match = strict_network_pattern.search(line)
             if match:
-                reject(
-                    f"Forbidden network API '{match.group(0)}' in "
-                    f"{path.relative_to(repo_root)}:{lineno}"
-                )
+                reject(f"Forbidden network API '{match.group(0)}' in {rel}:{lineno}")
+            if rel not in allowed_url_session_files:
+                url_match = url_session_pattern.search(line)
+                if url_match:
+                    reject(f"Forbidden network API '{url_match.group(0)}' in {rel}:{lineno}")
 
 logging_pattern = re.compile(r"(?<![A-Za-z0-9_])(?:print|debugPrint|NSLog|Logger|os_log)\(")
 guard_files = (
     "Sources/Bufer/System/ClipboardMonitor.swift",
     "Sources/Bufer/System/PasteDispatcher.swift",
+    "Sources/Bufer/System/LinkMetadataFetcher.swift",
+    "Sources/Bufer/System/VisionImageExtractor.swift",
     "Sources/BuferCore/HistoryStore.swift",
 )
 for relative in guard_files:

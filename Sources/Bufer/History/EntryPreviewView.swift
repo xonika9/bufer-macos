@@ -12,6 +12,8 @@ struct EntryPreviewView: View {
         Group {
             if item.type == .image {
                 imagePreview
+            } else if item.type == .link, let ogImage = model.linkPreviewImage(for: item) {
+                linkHeroImagePreview(ogImage)
             } else {
                 ScrollView {
                     previewContent
@@ -29,7 +31,9 @@ struct EntryPreviewView: View {
         case .text:
             textPreview
         case .link:
-            linkPreview
+            linkFallbackPreview
+        case .email:
+            emailPreview
         case .image:
             imagePreview
         case .file:
@@ -130,99 +134,113 @@ struct EntryPreviewView: View {
         return false
     }
 
-    // MARK: - Link (strictly local; parsed components + system icon only)
+    // MARK: - Link
 
-    private var linkPreview: some View {
+    private func linkHeroImagePreview(_ image: NSImage) -> some View {
+        ZStack {
+            WindowDragArea()
+
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(
+                    maxWidth: image.size.width > 0 ? image.size.width : .infinity,
+                    maxHeight: image.size.height > 0 ? image.size.height : .infinity
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .accessibilityLabel(Text(item.linkMetadata?.pageTitle ?? item.displayTitle))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var linkFallbackPreview: some View {
         let rawURL = item.urlString ?? item.plainText ?? item.title
         let components = URLComponents(string: rawURL)
-        let scheme = components?.scheme ?? ""
         let host = components?.host ?? ""
-        let path = components?.path ?? ""
-        let query = components?.query ?? ""
-        let fragment = components?.fragment ?? ""
+        let heading = item.linkMetadata?.pageTitle ?? (host.isEmpty ? rawURL : host)
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "link")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(width: 38, height: 38)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(AppTheme.accentSoft)
-                    )
+                if let favicon = model.linkFavicon(for: item) {
+                    Image(nsImage: favicon)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 32, height: 32)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else {
+                    Image(systemName: "link")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(width: 32, height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(AppTheme.accentSoft)
+                        )
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(host.isEmpty ? rawURL : host)
+                    Text(heading)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AppTheme.text)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if !scheme.isEmpty {
-                        Text(scheme.uppercased())
-                            .font(.system(size: 10, weight: .semibold))
-                            .tracking(0.4)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                    if !host.isEmpty, heading != host {
+                        Text(host)
+                            .font(.system(size: 11))
                             .foregroundStyle(AppTheme.textFaint)
+                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
             }
 
             Text(rawURL)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(AppTheme.text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !path.isEmpty && path != "/" || !query.isEmpty || !fragment.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !path.isEmpty && path != "/" {
-                        linkDetailRow(
-                            label: appLocalized("entry.link.path", fallback: "Path"),
-                            value: path
-                        )
-                    }
-                    if !query.isEmpty {
-                        linkDetailRow(
-                            label: appLocalized("entry.link.query", fallback: "Query"),
-                            value: query
-                        )
-                    }
-                    if !fragment.isEmpty {
-                        linkDetailRow(
-                            label: appLocalized("entry.link.fragment", fallback: "Fragment"),
-                            value: fragment
-                        )
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(AppTheme.surface.opacity(0.55))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
-        )
-    }
-
-    private func linkDetailRow(label: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(AppTheme.textFaint)
-                .lineLimit(1)
-                .frame(width: 82, alignment: .leading)
-            Text(value)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 12.5, design: .monospaced))
                 .foregroundStyle(AppTheme.textSoft)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Email
+
+    private var emailPreview: some View {
+        let address = item.title
+        let rawValue = item.plainText ?? address
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "envelope.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(AppTheme.accentSoft)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(address)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppTheme.text)
+                        .textSelection(.enabled)
+                    if rawValue != address {
+                        Text(rawValue)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(AppTheme.textSoft)
+                            .textSelection(.enabled)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Image

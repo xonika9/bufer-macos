@@ -126,6 +126,12 @@ public enum HistoryQuery {
 
     private static func searchableText(for item: ClipboardItem) -> String {
         var fields: [String] = [item.title]
+        if let customTitle = item.customTitle, !customTitle.isEmpty {
+            fields.append(customTitle)
+        }
+        if let pageTitle = item.linkMetadata?.pageTitle, !pageTitle.isEmpty {
+            fields.append(pageTitle)
+        }
         if let plainText = item.plainText {
             fields.append(plainText)
         }

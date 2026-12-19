@@ -13,6 +13,8 @@ enum HistoryFormatting {
             return appLocalized("type.text", fallback: "Text")
         case .link:
             return appLocalized("type.link", fallback: "Link")
+        case .email:
+            return appLocalized("type.email", fallback: "Email")
         case .image:
             return appLocalized("type.image", fallback: "Image")
         case .file:
@@ -71,7 +73,8 @@ struct EntryInformationView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 58)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("history.information")
     }
@@ -137,7 +140,7 @@ struct EntryInformationView: View {
         )
 
         switch item.type {
-        case .text, .link:
+        case .text:
             let characters = item.characterCount > 0
                 ? item.characterCount
                 : (item.plainText?.count ?? 0)
@@ -151,6 +154,39 @@ struct EntryInformationView: View {
                 InformationRow(
                     label: appLocalized("entry.words", fallback: "Words"),
                     value: "\(item.wordCount)"
+                )
+            )
+        case .link:
+            if let urlString = item.urlString ?? item.plainText, !urlString.isEmpty {
+                result.append(
+                    InformationRow(
+                        label: appLocalized("entry.link.url", fallback: "URL"),
+                        value: urlString
+                    )
+                )
+            }
+            if let pageTitle = item.linkMetadata?.pageTitle, !pageTitle.isEmpty {
+                result.append(
+                    InformationRow(
+                        label: appLocalized("entry.link.title", fallback: "Title"),
+                        value: pageTitle
+                    )
+                )
+            }
+        case .email:
+            result.append(
+                InformationRow(
+                    label: appLocalized("type.email", fallback: "Email"),
+                    value: item.title
+                )
+            )
+            let characters = item.characterCount > 0
+                ? item.characterCount
+                : (item.plainText?.count ?? 0)
+            result.append(
+                InformationRow(
+                    label: appLocalized("entry.characters", fallback: "Characters"),
+                    value: "\(characters)"
                 )
             )
         case .image:

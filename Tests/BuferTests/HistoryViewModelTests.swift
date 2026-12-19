@@ -405,9 +405,15 @@ final class HistoryViewModelTests: XCTestCase {
         let actions = viewModel.availableActions
         XCTAssertEqual(
             actions.map(\.kind),
-            [.paste, .pasteWithoutFormatting, .copy, .togglePin, .openLink, .delete, .clearHistory]
+            [
+                .paste, .pasteWithoutFormatting, .copy, .quickLook,
+                .editContent, .rename, .togglePin, .openLink, .delete, .clearHistory
+            ]
         )
-        XCTAssertEqual(actions.map(\.shortcutDisplay), ["↵", "⇧ ↵", "⌘ C", "⇧ ⌘ P", "⌘ O", "⌃ X", ""])
+        XCTAssertEqual(
+            actions.map(\.shortcutDisplay),
+            ["↵", "⇧ ↵", "⌘ C", "⌘ Y", "⌘ E", "⇧ ⌘ R", "⇧ ⌘ P", "⌘ O", "⌃ X", "⌃ ⇧ X"]
+        )
         XCTAssertEqual(actions.filter(\.isDestructive).map(\.kind), [.delete, .clearHistory])
     }
 
@@ -552,7 +558,10 @@ final class HistoryViewModelTests: XCTestCase {
 
         XCTAssertEqual(
             viewModel.availableActions.map(\.kind),
-            [.paste, .pasteWithoutFormatting, .copy, .togglePin, .delete, .clearHistory]
+            [
+                .paste, .pasteWithoutFormatting, .copy, .quickLook,
+                .editContent, .rename, .togglePin, .delete, .clearHistory
+            ]
         )
         let menuActionWhileClosed = await viewModel.performSelectedMenuAction()
         XCTAssertFalse(menuActionWhileClosed)
@@ -567,7 +576,7 @@ final class HistoryViewModelTests: XCTestCase {
         viewModel.moveActionSelection(delta: -10)
         XCTAssertEqual(viewModel.selectedActionIndex, 0)
         viewModel.moveActionSelection(delta: 10)
-        XCTAssertEqual(viewModel.selectedActionIndex, 5)
+        XCTAssertEqual(viewModel.selectedActionIndex, 8)
 
         viewModel.toggleActionsMenu()
         XCTAssertFalse(viewModel.isActionsMenuOpen)
@@ -1049,6 +1058,198 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 245, y: 311), nil])
     }
 
+    // MARK: - Raycast parity actions, overlays, shortcuts & link metadata
+
+    @MainActor
+    func testFilterMenuEmailComposeAndPanelShortcuts() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        var settingsOpens = 0
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.date(15, 0) },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        viewModel.onOpenSettings = { settingsOpens += 1 }
+
+        let email = try recordText("alex@example.com", source: nil, at: date(14, 0), in: harness.store)
+        let text = try recordText("Plain note", source: nil, at: date(13, 0), in: harness.store)
+        _ = text
+        viewModel.reloadItems()
+        XCTAssertEqual(email.type, .email)
+
+        // ⌘P opens filter menu; navigate to .email and confirm with Return.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 35, modifiers: .command))
+        XCTAssertTrue(viewModel.isFilterMenuOpen)
+        let emailFilterIndex = try XCTUnwrap(ClipboardFilterType.allCases.firstIndex(of: .email))
+        for _ in 0..<emailFilterIndex {
+            XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 125, modifiers: []))
+        }
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 36, modifiers: []))
+        XCTAssertFalse(viewModel.isFilterMenuOpen)
+        XCTAssertEqual(viewModel.selectedFilter, .email)
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [email.id])
+        XCTAssertTrue(viewModel.availableActions.contains(where: { $0.kind == .composeEmail }))
+
+        // ⌘O composes email via mailto:.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 31, modifiers: .command))
+        XCTAssertEqual(harness.urlOpener.openedURLs, [try XCTUnwrap(URL(string: "mailto:alex@example.com"))])
+
+        // ⌘Y toggles Quick Look; Esc closes Quick Look first without closing panel.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 16, modifiers: .command))
+        XCTAssertTrue(viewModel.isQuickLookPresented)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
+        XCTAssertFalse(viewModel.isQuickLookPresented)
+
+        // ⌃⇧X opens Clear History confirmation.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 7, modifiers: [.control, .shift]))
+        XCTAssertTrue(viewModel.isClearConfirmationPresented)
+        XCTAssertTrue(viewModel.suppressesAutoDismiss)
+        viewModel.cancelClearHistory()
+
+        // ⌘, opens Settings.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 43, modifiers: .command))
+        XCTAssertEqual(settingsOpens, 1)
+    }
+
+    @MainActor
+    func testRenameEditContentSaveImagePastePNGColorFormatsAndOCRQR() async throws {
+        let directory = try makeDirectory()
+        let imageSaver = FakeImageSaver(succeeds: true)
+        let extractor = FakeImageTextExtractor(ocrResult: "Hello OCR", qrResult: "https://qr.example.com")
+        let harness = try makeHarness(
+            directory: directory,
+            trustInitially: true,
+            imageSaver: imageSaver,
+            imageTextExtractor: extractor
+        )
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 42, localizedName: "Notes"))
+
+        let text = try recordText("Initial body", source: nil, at: date(14, 0), in: harness.store)
+        let color = try recordColor("#336699", source: nil, at: date(13, 0), in: harness.store)
+        let image = try recordImage(width: 40, height: 30, source: nil, at: date(12, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        // Rename text entry and verify customTitle is searchable.
+        viewModel.selectItem(text.id)
+        viewModel.beginRename()
+        XCTAssertTrue(viewModel.isRenameOverlayPresented)
+        XCTAssertTrue(viewModel.suppressesAutoDismiss)
+        viewModel.renameDraft = "Deploy Checklist"
+        XCTAssertTrue(viewModel.confirmRename())
+        XCTAssertFalse(viewModel.isRenameOverlayPresented)
+        XCTAssertEqual(viewModel.selectedItem?.customTitle, "Deploy Checklist")
+        viewModel.searchQuery = "Checklist"
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [text.id])
+        viewModel.searchQuery = ""
+
+        // Edit Content updates payload and reclassifies.
+        viewModel.selectItem(text.id)
+        viewModel.beginEditContent()
+        XCTAssertTrue(viewModel.isEditOverlayPresented)
+        viewModel.editDraft = "Updated body text"
+        XCTAssertTrue(viewModel.confirmEditContent())
+        XCTAssertEqual(viewModel.selectedItem?.plainText, "Updated body text")
+        XCTAssertEqual(viewModel.selectedItem?.customTitle, "Deploy Checklist")
+
+        // Color format copy actions (HEX / RGB / HSL).
+        viewModel.selectItem(color.id)
+        let colorKinds = viewModel.availableActions.map(\.kind)
+        XCTAssertTrue(colorKinds.contains(.copyColorHEX))
+        XCTAssertTrue(colorKinds.contains(.copyColorRGB))
+        XCTAssertTrue(colorKinds.contains(.copyColorHSL))
+        _ = await viewModel.performCopyColorFormat(.hex)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "#336699")
+        _ = await viewModel.performCopyColorFormat(.rgb)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "rgb(51, 102, 153)")
+        _ = await viewModel.performCopyColorFormat(.hsl)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, color.color?.hslString)
+
+        // Image actions: Paste as PNG, Save Image, OCR, QR.
+        viewModel.selectItem(image.id)
+        let imageKinds = viewModel.availableActions.map(\.kind)
+        XCTAssertTrue(imageKinds.contains(.pasteAsPNG))
+        XCTAssertTrue(imageKinds.contains(.saveImage))
+        XCTAssertTrue(imageKinds.contains(.copyTextFromImage))
+        XCTAssertTrue(imageKinds.contains(.copyTextFromQRCode))
+        XCTAssertFalse(imageKinds.contains(.editContent))
+
+        let pngOutcome = await viewModel.performPasteAsPNG()
+        XCTAssertEqual(pngOutcome, .pasted)
+        XCTAssertNotNil(harness.writer.payloads.last?.imagePNGData)
+
+        XCTAssertTrue(viewModel.performSaveImage())
+        XCTAssertEqual(imageSaver.savedNames, ["Bufer-40x30"])
+        XCTAssertNotNil(viewModel.statusBannerMessage)
+
+        let ocrText = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(ocrText, "Hello OCR")
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Hello OCR")
+
+        let qrText = await viewModel.performCopyTextFromQRCode()
+        XCTAssertEqual(qrText, "https://qr.example.com")
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "https://qr.example.com")
+
+        // Empty OCR/QR shows status banner and does not overwrite clipboard.
+        let countBeforeEmpty = harness.writer.payloads.count
+        extractor.ocrResult = nil
+        extractor.qrResult = nil
+        let missingOCR = await viewModel.performCopyTextFromImage()
+        XCTAssertNil(missingOCR)
+        XCTAssertEqual(harness.writer.payloads.count, countBeforeEmpty)
+        XCTAssertEqual(viewModel.statusBannerMessage, appLocalized("status.ocr.noText", fallback: "No text found in image"))
+        let missingQR = await viewModel.performCopyTextFromQRCode()
+        XCTAssertNil(missingQR)
+        XCTAssertEqual(viewModel.statusBannerMessage, appLocalized("status.qr.none", fallback: "No QR code found in image"))
+    }
+
+    @MainActor
+    func testLinkMetadataPrefetchRespectsSettingAndCachesBlobs() async throws {
+        let directory = try makeDirectory()
+        var currentConfig = BuferConfig.default
+        currentConfig.fetchLinkPreviews = false
+        let fetcher = FakeLinkMetadataFetcher(
+            result: LinkMetadataResult(
+                pageTitle: "Example Title",
+                previewImageData: makeTestPNG(width: 48, height: 28),
+                faviconData: makeTestPNG(width: 16, height: 16)
+            )
+        )
+        let harness = try makeHarness(
+            directory: directory,
+            configProvider: { currentConfig },
+            linkMetadataFetcher: fetcher
+        )
+        let viewModel = harness.viewModel
+
+        let link = try recordLink("https://example.com/article", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(fetcher.requestedURLs.isEmpty)
+        XCTAssertNil(viewModel.selectedItem?.linkMetadata)
+
+        // Enabling fetchLinkPreviews fetches, stores blobs, and updates the view model.
+        currentConfig.fetchLinkPreviews = true
+        viewModel.handleFetchLinkPreviewsSettingChanged(true)
+        for _ in 0..<25 where viewModel.selectedItem?.linkMetadata == nil {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(fetcher.requestedURLs, ["https://example.com/article"])
+        let updated = try XCTUnwrap(viewModel.selectedItem)
+        XCTAssertEqual(updated.id, link.id)
+        XCTAssertEqual(updated.linkMetadata?.pageTitle, "Example Title")
+        XCTAssertNotNil(viewModel.linkPreviewImage(for: updated))
+        XCTAssertNotNil(viewModel.linkFavicon(for: updated))
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(
@@ -1082,7 +1283,10 @@ final class HistoryViewModelTests: XCTestCase {
     private func makeHarness(
         directory: URL,
         trustInitially: Bool = false,
-        configProvider: @escaping () -> BuferConfig = { .default }
+        configProvider: @escaping () -> BuferConfig = { .default },
+        imageSaver: any ImageSaving = FakeImageSaver(),
+        imageTextExtractor: any ImageTextExtracting = FakeImageTextExtractor(),
+        linkMetadataFetcher: (any LinkMetadataFetching)? = nil
     ) throws -> HistoryViewModelHarness {
         let store = HistoryStore(directoryURL: directory)
         let trust = FakeHistoryTrustChecker(isTrusted: trustInitially)
@@ -1117,6 +1321,9 @@ final class HistoryViewModelTests: XCTestCase {
             pasteDispatcher: dispatcher,
             urlOpener: urlOpener,
             fileRevealer: fileRevealer,
+            imageSaver: imageSaver,
+            imageTextExtractor: imageTextExtractor,
+            linkMetadataFetcher: linkMetadataFetcher,
             now: { now },
             calendar: fixedCalendar(),
             configProvider: configProvider
@@ -1348,5 +1555,59 @@ private final class FakeHistoryFileRevealer: FileRevealing {
 
     func reveal(files: [URL]) {
         revealed.append(files)
+    }
+}
+
+@MainActor
+private final class FakeImageSaver: ImageSaving {
+    var succeeds: Bool
+    private(set) var savedNames: [String] = []
+
+    init(succeeds: Bool = true) {
+        self.succeeds = succeeds
+    }
+
+    func savePNG(_ data: Data, suggestedName: String) -> Bool {
+        savedNames.append(suggestedName)
+        return succeeds && !data.isEmpty
+    }
+}
+
+private final class FakeImageTextExtractor: ImageTextExtracting, @unchecked Sendable {
+    var ocrResult: String?
+    var qrResult: String?
+
+    init(ocrResult: String? = nil, qrResult: String? = nil) {
+        self.ocrResult = ocrResult
+        self.qrResult = qrResult
+    }
+
+    func extractText(from imageData: Data) async -> String? {
+        ocrResult
+    }
+
+    func extractQRCode(from imageData: Data) async -> String? {
+        qrResult
+    }
+}
+
+private final class FakeLinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [String] = []
+    var result: LinkMetadataResult?
+
+    init(result: LinkMetadataResult? = nil) {
+        self.result = result
+    }
+
+    var requestedURLs: [String] {
+        lock.withLock { urls }
+    }
+
+    func fetchMetadata(for urlString: String) async -> LinkMetadataResult? {
+        lock.withLock {
+            urls.append(urlString)
+        }
+        return result
     }
 }

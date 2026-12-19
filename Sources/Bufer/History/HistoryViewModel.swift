@@ -2,6 +2,7 @@ import AppKit
 import BuferCore
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 @MainActor
 protocol FileRevealing: AnyObject {
@@ -24,12 +25,49 @@ final class SystemFileRevealer: FileRevealing {
     }
 }
 
+@MainActor
+protocol ImageSaving: AnyObject {
+    func savePNG(_ data: Data, suggestedName: String) -> Bool
+}
+
+@MainActor
+final class SystemImageSaver: ImageSaving {
+    func savePNG(_ data: Data, suggestedName: String) -> Bool {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = suggestedName.hasSuffix(".png")
+            ? suggestedName
+            : "\(suggestedName).png"
+        guard panel.runModal() == .OK, let destination = panel.url else {
+            return false
+        }
+        do {
+            try data.write(to: destination, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
 enum HistoryActionKind: String, CaseIterable, Sendable, Hashable {
     case paste
     case pasteWithoutFormatting
+    case pasteAsPNG
     case copy
+    case copyColorHEX
+    case copyColorRGB
+    case copyColorHSL
+    case copyTextFromImage
+    case copyTextFromQRCode
+    case saveImage
+    case quickLook
+    case editContent
+    case rename
     case togglePin
     case openLink
+    case composeEmail
     case revealInFinder
     case delete
     case clearHistory
@@ -73,10 +111,25 @@ final class HistoryViewModel {
     }
 
     private(set) var sections: [HistorySection] = []
-    var selectedItemID: UUID?
+    var selectedItemID: UUID? {
+        didSet {
+            if let item = selectedItem, item.type == .link {
+                ensureLinkMetadata(for: item)
+            }
+        }
+    }
     var isActionsMenuOpen: Bool = false
     var selectedActionIndex: Int = 0
+    var isFilterMenuOpen: Bool = false
+    var selectedFilterIndex: Int = 0
     var isClearConfirmationPresented: Bool = false
+    var isQuickLookPresented: Bool = false
+    var isRenameOverlayPresented: Bool = false
+    var renameDraft: String = ""
+    var isEditOverlayPresented: Bool = false
+    var editDraft: String = ""
+    private(set) var isSavePanelPresented: Bool = false
+    private(set) var statusBannerMessage: String?
 
     var targetAppName: String?
     var isAccessibilityGranted: Bool
@@ -85,11 +138,15 @@ final class HistoryViewModel {
 
     @ObservationIgnored let store: HistoryStore
     @ObservationIgnored var targetApplication: TargetApplication?
+    @ObservationIgnored var onOpenSettings: (() -> Void)?
 
     @ObservationIgnored private let accessibilityChecker: any AccessibilityTrustChecking
     @ObservationIgnored private let pasteDispatcher: PasteDispatcher
     @ObservationIgnored private let urlOpener: any URLOpening
     @ObservationIgnored private let fileRevealer: any FileRevealing
+    @ObservationIgnored private let imageSaver: any ImageSaving
+    @ObservationIgnored private let imageTextExtractor: any ImageTextExtracting
+    @ObservationIgnored private let linkMetadataFetcher: (any LinkMetadataFetching)?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let configProvider: () -> BuferConfig
@@ -102,7 +159,18 @@ final class HistoryViewModel {
         return cache
     }()
     @ObservationIgnored private var fullImageCacheKeys: Set<UUID> = []
+    @ObservationIgnored private let linkPreviewImageCache: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 12
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+    @ObservationIgnored private var linkPreviewImageCacheKeys: Set<UUID> = []
+    @ObservationIgnored private var linkFaviconCache: [UUID: NSImage] = [:]
+    @ObservationIgnored private var attemptedLinkMetadataIDs: Set<UUID> = []
+    @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var appIconCache: [String: NSImage] = [:]
+    @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
     @ObservationIgnored private var suppressesFilterReload = false
 
     init(
@@ -111,6 +179,9 @@ final class HistoryViewModel {
         pasteDispatcher: PasteDispatcher? = nil,
         urlOpener: any URLOpening = SystemURLOpener(),
         fileRevealer: any FileRevealing = SystemFileRevealer(),
+        imageSaver: any ImageSaving = SystemImageSaver(),
+        imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
+        linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         now: @escaping () -> Date = { Date() },
         calendar: Calendar = .current,
         configProvider: @escaping () -> BuferConfig = { .default }
@@ -120,6 +191,9 @@ final class HistoryViewModel {
         self.pasteDispatcher = pasteDispatcher ?? PasteDispatcher(trustChecker: accessibilityChecker)
         self.urlOpener = urlOpener
         self.fileRevealer = fileRevealer
+        self.imageSaver = imageSaver
+        self.imageTextExtractor = imageTextExtractor
+        self.linkMetadataFetcher = linkMetadataFetcher
         self.now = now
         self.calendar = calendar
         self.configProvider = configProvider
@@ -145,6 +219,13 @@ final class HistoryViewModel {
             }
         }
         return nil
+    }
+
+    var suppressesAutoDismiss: Bool {
+        isClearConfirmationPresented
+            || isRenameOverlayPresented
+            || isEditOverlayPresented
+            || isSavePanelPresented
     }
 
     var primaryActionTitle: String {
@@ -188,12 +269,116 @@ final class HistoryViewModel {
             )
         }
 
+        if item.type == .image {
+            actions.append(
+                HistoryActionItem(
+                    kind: .pasteAsPNG,
+                    title: appLocalized("actions.pasteAsPNG", fallback: "Paste as PNG"),
+                    systemImage: "photo.on.rectangle",
+                    shortcutKeys: ["⇧", "↵"],
+                    isDestructive: false
+                )
+            )
+        }
+
         actions.append(
             HistoryActionItem(
                 kind: .copy,
                 title: appLocalized("actions.copy", fallback: "Copy"),
                 systemImage: "doc.on.doc",
                 shortcutKeys: ["⌘", "C"],
+                isDestructive: false
+            )
+        )
+
+        if item.type == .color, item.color != nil {
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyColorHEX,
+                    title: appLocalized("actions.copyHex", fallback: "Copy HEX"),
+                    systemImage: "number",
+                    shortcutKeys: [],
+                    isDestructive: false
+                )
+            )
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyColorRGB,
+                    title: appLocalized("actions.copyRGB", fallback: "Copy RGB"),
+                    systemImage: "paintpalette",
+                    shortcutKeys: [],
+                    isDestructive: false
+                )
+            )
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyColorHSL,
+                    title: appLocalized("actions.copyHSL", fallback: "Copy HSL"),
+                    systemImage: "circle.lefthalf.filled",
+                    shortcutKeys: [],
+                    isDestructive: false
+                )
+            )
+        }
+
+        if item.type == .image {
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyTextFromImage,
+                    title: appLocalized("actions.copyTextFromImage", fallback: "Copy Text from Image"),
+                    systemImage: "text.viewfinder",
+                    shortcutKeys: [],
+                    isDestructive: false
+                )
+            )
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyTextFromQRCode,
+                    title: appLocalized("actions.copyTextFromQRCode", fallback: "Copy Text from QR Code"),
+                    systemImage: "qrcode.viewfinder",
+                    shortcutKeys: [],
+                    isDestructive: false
+                )
+            )
+            actions.append(
+                HistoryActionItem(
+                    kind: .saveImage,
+                    title: appLocalized("actions.saveImage", fallback: "Save Image…"),
+                    systemImage: "square.and.arrow.down",
+                    shortcutKeys: ["⌘", "S"],
+                    isDestructive: false
+                )
+            )
+        }
+
+        actions.append(
+            HistoryActionItem(
+                kind: .quickLook,
+                title: appLocalized("actions.quickLook", fallback: "Quick Look"),
+                systemImage: "eye",
+                shortcutKeys: ["⌘", "Y"],
+                isDestructive: false
+            )
+        )
+
+        if supportsContentEditing(item) {
+            actions.append(
+                HistoryActionItem(
+                    kind: .editContent,
+                    title: appLocalized("actions.editContent", fallback: "Edit Content…"),
+                    systemImage: "pencil",
+                    shortcutKeys: ["⌘", "E"],
+                    isDestructive: false
+                )
+            )
+        }
+
+        actions.append(
+            HistoryActionItem(
+                kind: .rename,
+                title: appLocalized("actions.rename", fallback: "Rename…"),
+                systemImage: "character.cursor.ibeam",
+                shortcutKeys: ["⇧", "⌘", "R"],
                 isDestructive: false
             )
         )
@@ -216,6 +401,18 @@ final class HistoryViewModel {
                     kind: .openLink,
                     title: appLocalized("actions.openLink", fallback: "Open Link"),
                     systemImage: "arrow.up.right.square",
+                    shortcutKeys: ["⌘", "O"],
+                    isDestructive: false
+                )
+            )
+        }
+
+        if item.type == .email {
+            actions.append(
+                HistoryActionItem(
+                    kind: .composeEmail,
+                    title: appLocalized("actions.composeEmail", fallback: "Compose Email"),
+                    systemImage: "envelope",
                     shortcutKeys: ["⌘", "O"],
                     isDestructive: false
                 )
@@ -253,10 +450,21 @@ final class HistoryViewModel {
         let allItems = store.items
         let validIDs = Set(allItems.map(\.id))
         thumbnailCache = thumbnailCache.filter { validIDs.contains($0.key) }
+        linkFaviconCache = linkFaviconCache.filter { validIDs.contains($0.key) }
+        attemptedLinkMetadataIDs.formIntersection(validIDs)
         for id in fullImageCacheKeys where !validIDs.contains(id) {
             fullImageCache.removeObject(forKey: id as NSUUID)
         }
         fullImageCacheKeys.formIntersection(validIDs)
+        for id in linkPreviewImageCacheKeys where !validIDs.contains(id) {
+            linkPreviewImageCache.removeObject(forKey: id as NSUUID)
+        }
+        linkPreviewImageCacheKeys.formIntersection(validIDs)
+        for (id, task) in inFlightLinkMetadataTasks where !validIDs.contains(id) {
+            task.cancel()
+            inFlightLinkMetadataTasks.removeValue(forKey: id)
+        }
+
         totalItemCount = allItems.count
         sections = HistoryQuery.sections(
             from: allItems,
@@ -275,6 +483,7 @@ final class HistoryViewModel {
             selectedItemID = nil
         }
         clampActionSelection()
+        prefetchLinkMetadata(for: items)
     }
 
     func moveSelection(delta: Int) {
@@ -314,9 +523,8 @@ final class HistoryViewModel {
     func prepareForPresentation(target: TargetApplication?) {
         setTargetApplication(target)
         refreshAccessibility()
-        isActionsMenuOpen = false
-        isClearConfirmationPresented = false
-        selectedActionIndex = 0
+        dismissOverlays()
+        clearStatusBanner()
         suppressesFilterReload = true
         if selectedFilter != .all {
             selectedFilter = .all
@@ -336,8 +544,154 @@ final class HistoryViewModel {
 
     func dismissOverlays() {
         isActionsMenuOpen = false
+        isFilterMenuOpen = false
         isClearConfirmationPresented = false
+        isQuickLookPresented = false
+        isRenameOverlayPresented = false
+        isEditOverlayPresented = false
         selectedActionIndex = 0
+    }
+
+    func openSettings() {
+        dismissOverlays()
+        onOpenSettings?()
+    }
+
+    // MARK: - Filter menu (⌘P)
+
+    func toggleFilterMenu() {
+        if isFilterMenuOpen {
+            isFilterMenuOpen = false
+            return
+        }
+        isActionsMenuOpen = false
+        selectedFilterIndex = ClipboardFilterType.allCases.firstIndex(of: selectedFilter) ?? 0
+        isFilterMenuOpen = true
+    }
+
+    func moveFilterSelection(delta: Int) {
+        let count = ClipboardFilterType.allCases.count
+        guard isFilterMenuOpen, count > 0 else {
+            return
+        }
+        selectedFilterIndex = min(max(selectedFilterIndex + delta, 0), count - 1)
+    }
+
+    func confirmFilterSelection() {
+        let filters = ClipboardFilterType.allCases
+        guard filters.indices.contains(selectedFilterIndex) else {
+            isFilterMenuOpen = false
+            return
+        }
+        selectedFilter = filters[selectedFilterIndex]
+        isFilterMenuOpen = false
+    }
+
+    func selectFilter(_ filter: ClipboardFilterType) {
+        selectedFilter = filter
+        isFilterMenuOpen = false
+    }
+
+    // MARK: - Link metadata fetching & caches
+
+    func handleFetchLinkPreviewsSettingChanged(_ enabled: Bool) {
+        if enabled {
+            attemptedLinkMetadataIDs.removeAll()
+            prefetchLinkMetadata(for: flatItems)
+        } else {
+            for task in inFlightLinkMetadataTasks.values {
+                task.cancel()
+            }
+            inFlightLinkMetadataTasks.removeAll()
+        }
+    }
+
+    func ensureLinkMetadata(for item: ClipboardItem) {
+        guard configProvider().fetchLinkPreviews,
+              let fetcher = linkMetadataFetcher,
+              item.type == .link,
+              item.linkMetadata == nil,
+              let urlString = item.urlString,
+              !urlString.isEmpty,
+              !attemptedLinkMetadataIDs.contains(item.id),
+              inFlightLinkMetadataTasks[item.id] == nil else {
+            return
+        }
+
+        attemptedLinkMetadataIDs.insert(item.id)
+        let itemID = item.id
+        let store = self.store
+        let nowProvider = self.now
+        let task = Task { [weak self] in
+            let fetched = await fetcher.fetchMetadata(for: urlString)
+            guard !Task.isCancelled else { return }
+            if let fetched, !fetched.isEmpty {
+                _ = try? store.updateLinkMetadata(
+                    id: itemID,
+                    pageTitle: fetched.pageTitle,
+                    previewImageData: fetched.previewImageData,
+                    faviconData: fetched.faviconData,
+                    fetchedAt: nowProvider()
+                )
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.inFlightLinkMetadataTasks.removeValue(forKey: itemID)
+                self.linkPreviewImageCache.removeObject(forKey: itemID as NSUUID)
+                self.linkPreviewImageCacheKeys.remove(itemID)
+                self.linkFaviconCache.removeValue(forKey: itemID)
+                if fetched != nil {
+                    self.reloadItems()
+                }
+            }
+        }
+        inFlightLinkMetadataTasks[itemID] = task
+    }
+
+    private func prefetchLinkMetadata(for items: [ClipboardItem]) {
+        guard configProvider().fetchLinkPreviews, linkMetadataFetcher != nil else {
+            return
+        }
+        var scheduled = 0
+        for item in items where item.type == .link && item.linkMetadata == nil {
+            ensureLinkMetadata(for: item)
+            scheduled += 1
+            if scheduled >= 8 {
+                break
+            }
+        }
+    }
+
+    func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
+        guard item.linkMetadata?.previewImageFilename != nil else {
+            return nil
+        }
+        let key = item.id as NSUUID
+        if let cached = linkPreviewImageCache.object(forKey: key) {
+            return cached
+        }
+        guard let data = store.readLinkPreviewImageData(for: item),
+              let image = NSImage(data: data) else {
+            return nil
+        }
+        linkPreviewImageCache.setObject(image, forKey: key, cost: Self.decodedByteCost(of: image))
+        linkPreviewImageCacheKeys.insert(item.id)
+        return image
+    }
+
+    func linkFavicon(for item: ClipboardItem) -> NSImage? {
+        guard item.linkMetadata?.faviconFilename != nil else {
+            return nil
+        }
+        if let cached = linkFaviconCache[item.id] {
+            return cached
+        }
+        guard let data = store.readLinkFaviconData(for: item),
+              let image = NSImage(data: data) else {
+            return nil
+        }
+        linkFaviconCache[item.id] = image
+        return image
     }
 
     // MARK: - Caches
@@ -370,6 +724,8 @@ final class HistoryViewModel {
     func releaseFullImageCache() {
         fullImageCache.removeAllObjects()
         fullImageCacheKeys.removeAll()
+        linkPreviewImageCache.removeAllObjects()
+        linkPreviewImageCacheKeys.removeAll()
     }
 
     private static func decodedByteCost(of image: NSImage) -> Int {
@@ -408,6 +764,7 @@ final class HistoryViewModel {
 
     func clearCaches() {
         thumbnailCache.removeAll()
+        linkFaviconCache.removeAll()
         releaseFullImageCache()
         appIconCache.removeAll()
     }
@@ -444,6 +801,7 @@ final class HistoryViewModel {
             isActionsMenuOpen = false
             return
         }
+        isFilterMenuOpen = false
         guard !availableActions.isEmpty else {
             isActionsMenuOpen = false
             selectedActionIndex = 0
@@ -483,12 +841,34 @@ final class HistoryViewModel {
             _ = await performPrimaryAction()
         case .pasteWithoutFormatting:
             _ = await performPasteWithoutFormatting()
+        case .pasteAsPNG:
+            _ = await performPasteAsPNG()
         case .copy:
             _ = await performCopy()
+        case .copyColorHEX:
+            _ = await performCopyColorFormat(.hex)
+        case .copyColorRGB:
+            _ = await performCopyColorFormat(.rgb)
+        case .copyColorHSL:
+            _ = await performCopyColorFormat(.hsl)
+        case .copyTextFromImage:
+            _ = await performCopyTextFromImage()
+        case .copyTextFromQRCode:
+            _ = await performCopyTextFromQRCode()
+        case .saveImage:
+            _ = performSaveImage()
+        case .quickLook:
+            toggleQuickLook()
+        case .editContent:
+            beginEditContent()
+        case .rename:
+            beginRename()
         case .togglePin:
             performTogglePin()
         case .openLink:
             performOpenLink()
+        case .composeEmail:
+            performComposeEmail()
         case .revealInFinder:
             performRevealInFinder()
         case .delete:
@@ -519,12 +899,196 @@ final class HistoryViewModel {
     }
 
     @discardableResult
+    func performPasteAsPNG() async -> PasteOutcome? {
+        guard let item = selectedItem, item.type == .image else {
+            return nil
+        }
+        isActionsMenuOpen = false
+        return await pasteDispatcher.pastePNG(item: item, target: targetApplication)
+    }
+
+    @discardableResult
     func performCopy() async -> PasteOutcome? {
         guard let item = selectedItem else {
             return nil
         }
         isActionsMenuOpen = false
         return await pasteDispatcher.copy(item: item, target: targetApplication)
+    }
+
+    enum ColorCopyFormat {
+        case hex
+        case rgb
+        case hsl
+    }
+
+    @discardableResult
+    func performCopyColorFormat(_ format: ColorCopyFormat) async -> PasteOutcome? {
+        guard let item = selectedItem, let color = item.color else {
+            return nil
+        }
+        isActionsMenuOpen = false
+        let formatted: String
+        switch format {
+        case .hex:
+            formatted = color.hexString
+        case .rgb:
+            formatted = color.rgbString
+        case .hsl:
+            formatted = color.hslString
+        }
+        return await pasteDispatcher.copyText(formatted, target: targetApplication)
+    }
+
+    @discardableResult
+    func performCopyTextFromImage() async -> String? {
+        guard let item = selectedItem, item.type == .image,
+              let imageData = store.readImageData(for: item) else {
+            showStatusBanner(appLocalized("status.ocr.noText", fallback: "No text found in image"))
+            return nil
+        }
+        isActionsMenuOpen = false
+        guard let extracted = await imageTextExtractor.extractText(from: imageData),
+              !extracted.isEmpty else {
+            showStatusBanner(appLocalized("status.ocr.noText", fallback: "No text found in image"))
+            return nil
+        }
+        _ = await pasteDispatcher.copyText(extracted, target: targetApplication)
+        return extracted
+    }
+
+    @discardableResult
+    func performCopyTextFromQRCode() async -> String? {
+        guard let item = selectedItem, item.type == .image,
+              let imageData = store.readImageData(for: item) else {
+            showStatusBanner(appLocalized("status.qr.none", fallback: "No QR code found in image"))
+            return nil
+        }
+        isActionsMenuOpen = false
+        guard let extracted = await imageTextExtractor.extractQRCode(from: imageData),
+              !extracted.isEmpty else {
+            showStatusBanner(appLocalized("status.qr.none", fallback: "No QR code found in image"))
+            return nil
+        }
+        _ = await pasteDispatcher.copyText(extracted, target: targetApplication)
+        return extracted
+    }
+
+    @discardableResult
+    func performSaveImage() -> Bool {
+        guard let item = selectedItem, item.type == .image,
+              let data = store.readImageData(for: item) else {
+            return false
+        }
+        isActionsMenuOpen = false
+        let baseName: String
+        if item.hasCustomTitle {
+            baseName = item.displayTitle
+        } else if let image = item.image {
+            baseName = "Bufer-\(image.width)x\(image.height)"
+        } else {
+            baseName = "Bufer-Image"
+        }
+        isSavePanelPresented = true
+        defer { isSavePanelPresented = false }
+        let saved = imageSaver.savePNG(data, suggestedName: baseName)
+        if saved {
+            showStatusBanner(appLocalized("status.image.saved", fallback: "Image saved"))
+        }
+        return saved
+    }
+
+    func toggleQuickLook() {
+        if isQuickLookPresented {
+            isQuickLookPresented = false
+            return
+        }
+        guard selectedItem != nil else {
+            return
+        }
+        isActionsMenuOpen = false
+        isFilterMenuOpen = false
+        isQuickLookPresented = true
+    }
+
+    // MARK: - Rename & Edit Content
+
+    func beginRename() {
+        guard let item = selectedItem else {
+            return
+        }
+        isActionsMenuOpen = false
+        isFilterMenuOpen = false
+        isQuickLookPresented = false
+        renameDraft = item.customTitle ?? ""
+        isRenameOverlayPresented = true
+    }
+
+    @discardableResult
+    func confirmRename() -> Bool {
+        guard let item = selectedItem else {
+            isRenameOverlayPresented = false
+            return false
+        }
+        let draft = renameDraft
+        isRenameOverlayPresented = false
+        do {
+            _ = try store.rename(id: item.id, customTitle: draft)
+        } catch {
+            return false
+        }
+        reloadItems()
+        requestSearchFocus()
+        return true
+    }
+
+    func cancelRename() {
+        isRenameOverlayPresented = false
+        requestSearchFocus()
+    }
+
+    func beginEditContent() {
+        guard let item = selectedItem, supportsContentEditing(item) else {
+            return
+        }
+        isActionsMenuOpen = false
+        isFilterMenuOpen = false
+        isQuickLookPresented = false
+        editDraft = item.plainText ?? item.urlString ?? item.color?.rawValue ?? item.title
+        isEditOverlayPresented = true
+    }
+
+    @discardableResult
+    func confirmEditContent() -> Bool {
+        guard let item = selectedItem, supportsContentEditing(item) else {
+            isEditOverlayPresented = false
+            return false
+        }
+        let draft = editDraft
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        isEditOverlayPresented = false
+        do {
+            let updated = try store.updateContent(id: item.id, newText: draft)
+            if updated == nil {
+                return false
+            }
+        } catch {
+            return false
+        }
+        attemptedLinkMetadataIDs.remove(item.id)
+        linkPreviewImageCache.removeObject(forKey: item.id as NSUUID)
+        linkPreviewImageCacheKeys.remove(item.id)
+        linkFaviconCache.removeValue(forKey: item.id)
+        reloadItems()
+        requestSearchFocus()
+        return true
+    }
+
+    func cancelEditContent() {
+        isEditOverlayPresented = false
+        requestSearchFocus()
     }
 
     @discardableResult
@@ -554,6 +1118,18 @@ final class HistoryViewModel {
         _ = urlOpener.open(url)
     }
 
+    func performComposeEmail() {
+        guard let item = selectedItem, item.type == .email else {
+            return
+        }
+        let candidate = item.urlString ?? item.plainText.map { $0.lowercased().hasPrefix("mailto:") ? $0 : "mailto:\($0)" }
+        guard let rawURL = candidate, let url = URL(string: rawURL) else {
+            return
+        }
+        isActionsMenuOpen = false
+        _ = urlOpener.open(url)
+    }
+
     func performRevealInFinder() {
         guard let item = selectedItem, item.type == .file else {
             return
@@ -573,6 +1149,8 @@ final class HistoryViewModel {
         switch item.type {
         case .link:
             performOpenLink()
+        case .email:
+            performComposeEmail()
         case .file:
             performRevealInFinder()
         case .text, .image, .color:
@@ -603,7 +1181,12 @@ final class HistoryViewModel {
     }
 
     func requestClearHistory() {
+        guard totalItemCount > 0 else {
+            return
+        }
         isActionsMenuOpen = false
+        isFilterMenuOpen = false
+        isQuickLookPresented = false
         isClearConfirmationPresented = true
     }
 
@@ -641,14 +1224,41 @@ final class HistoryViewModel {
         return true
     }
 
+    // MARK: - Status banner
+
+    func showStatusBanner(_ message: String) {
+        statusBannerTask?.cancel()
+        statusBannerMessage = message
+        statusBannerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            self?.statusBannerMessage = nil
+        }
+    }
+
+    func clearStatusBanner() {
+        statusBannerTask?.cancel()
+        statusBannerTask = nil
+        statusBannerMessage = nil
+    }
+
     // MARK: - Helpers
 
-    private func supportsPlainTextPaste(_ item: ClipboardItem) -> Bool {
+    func supportsPlainTextPaste(_ item: ClipboardItem) -> Bool {
         guard item.plainText?.isEmpty == false else {
             return false
         }
         switch item.type {
-        case .text, .link, .color:
+        case .text, .link, .email, .color:
+            return true
+        case .image, .file:
+            return false
+        }
+    }
+
+    func supportsContentEditing(_ item: ClipboardItem) -> Bool {
+        switch item.type {
+        case .text, .link, .email, .color:
             return true
         case .image, .file:
             return false
@@ -660,7 +1270,7 @@ final class HistoryViewModel {
             kind: .clearHistory,
             title: appLocalized("actions.clearHistory", fallback: "Clear History"),
             systemImage: "trash.slash",
-            shortcutKeys: [],
+            shortcutKeys: ["⌃", "⇧", "X"],
             isDestructive: true
         )
     }

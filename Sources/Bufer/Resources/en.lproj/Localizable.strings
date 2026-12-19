@@ -5,6 +5,7 @@
 "history.filter.all" = "All Types";
 "history.filter.text" = "Text";
 "history.filter.link" = "Links";
+"history.filter.email" = "Emails";
 "history.filter.image" = "Images";
 "history.filter.file" = "Files";
 "history.filter.color" = "Colors";
@@ -25,6 +26,7 @@
 
 "type.text" = "Text";
 "type.link" = "Link";
+"type.email" = "Email";
 "type.image" = "Image";
 "type.file" = "File";
 "type.color" = "Color";
@@ -54,6 +56,8 @@
 "entry.imageTitle" = "Image (%d×%d)";
 "entry.files" = "Files";
 "entry.preview.unavailable" = "Preview unavailable";
+"entry.link.url" = "URL";
+"entry.link.title" = "Title";
 "entry.link.scheme" = "Scheme";
 "entry.link.host" = "Host";
 "entry.link.path" = "Path";
@@ -65,13 +69,36 @@
 "actions.menuTitle" = "Actions";
 "actions.paste" = "Paste";
 "actions.pastePlainText" = "Paste Without Formatting";
+"actions.pasteAsPNG" = "Paste as PNG";
 "actions.copy" = "Copy";
+"actions.copyHex" = "Copy HEX";
+"actions.copyRGB" = "Copy RGB";
+"actions.copyHSL" = "Copy HSL";
+"actions.copyTextFromImage" = "Copy Text from Image";
+"actions.copyTextFromQRCode" = "Copy Text from QR Code";
+"actions.saveImage" = "Save Image…";
+"actions.quickLook" = "Quick Look";
+"actions.editContent" = "Edit Content…";
+"actions.rename" = "Rename…";
 "actions.pin" = "Pin";
 "actions.unpin" = "Unpin";
 "actions.openLink" = "Open Link";
+"actions.composeEmail" = "Compose Email";
 "actions.showInFinder" = "Show in Finder";
 "actions.delete" = "Delete Entry";
 "actions.clearHistory" = "Clear History";
+
+/* Inline editors, Quick Look, and transient status */
+
+"rename.title" = "Rename Entry";
+"rename.placeholder" = "Custom title (leave empty to reset)";
+"editContent.title" = "Edit Content";
+"editContent.saveHint" = "⌘↵ to save";
+"action.save" = "Save";
+"quickLook.close" = "Close";
+"status.ocr.noText" = "No text found in image";
+"status.qr.none" = "No QR code found in image";
+"status.image.saved" = "Image saved";
 
 /* Confirmations */
 
@@ -158,6 +185,8 @@
 "settings.appearance.label" = "Theme";
 
 "settings.general.section" = "System";
+"settings.general.linkPreviews" = "Fetch Link Previews";
+"settings.general.linkPreviewsDetail" = "Load page title, preview image, and icon for public web links.";
 "settings.general.launchAtLogin" = "Launch at Login";
 "settings.general.loginItem.disabled" = "Launch at login is off";
 "settings.general.loginItem.enabled" = "Icon appears in the menu bar";

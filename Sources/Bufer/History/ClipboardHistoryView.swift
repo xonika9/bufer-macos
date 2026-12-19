@@ -24,6 +24,7 @@ struct ClipboardHistoryView: View {
     let model: HistoryViewModel
 
     @FocusState private var isSearchFocused: Bool
+    @State private var isAppPillHovering = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,7 +33,6 @@ struct ClipboardHistoryView: View {
                 .fill(AppTheme.hairline)
                 .frame(height: 1)
             bodyArea
-                .padding(.bottom, 56)
         }
         .frame(width: 760, height: 490)
         .background(AppTheme.glassTint)
@@ -44,12 +44,68 @@ struct ClipboardHistoryView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
         }
+        .overlay(alignment: .topTrailing) {
+            if model.isFilterMenuOpen {
+                TypeFilterMenuView(model: model, titleProvider: filterTitle(_:))
+                    .padding(.top, 46)
+                    .padding(.trailing, 16)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if model.isActionsMenuOpen {
                 ActionsMenuView(model: model)
                     .padding(.trailing, 14)
                     .padding(.bottom, 58)
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let message = model.statusBannerMessage {
+                Text(message)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular, in: .capsule)
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    .padding(.bottom, 58)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .accessibilityIdentifier("history.statusBanner")
+            }
+        }
+        .overlay {
+            if model.isQuickLookPresented, let item = model.selectedItem {
+                ZStack {
+                    Color.black.opacity(0.20)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            model.toggleQuickLook()
+                        }
+                    QuickLookOverlayView(item: item, model: model)
+                }
+            }
+        }
+        .overlay {
+            if model.isRenameOverlayPresented {
+                ZStack {
+                    Color.black.opacity(0.18)
+                        .ignoresSafeArea()
+                    RenameEntryOverlayView(model: model)
+                }
+            }
+        }
+        .overlay {
+            if model.isEditOverlayPresented {
+                ZStack {
+                    Color.black.opacity(0.18)
+                        .ignoresSafeArea()
+                    EditContentOverlayView(model: model)
+                }
             }
         }
         .overlay {
@@ -64,7 +120,12 @@ struct ClipboardHistoryView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: ClipboardPanelController.cornerRadius, style: .circular))
         .animation(.easeOut(duration: 0.12), value: model.isActionsMenuOpen)
+        .animation(.easeOut(duration: 0.12), value: model.isFilterMenuOpen)
+        .animation(.easeOut(duration: 0.12), value: model.isQuickLookPresented)
+        .animation(.easeOut(duration: 0.12), value: model.isRenameOverlayPresented)
+        .animation(.easeOut(duration: 0.12), value: model.isEditOverlayPresented)
         .animation(.easeOut(duration: 0.12), value: model.isClearConfirmationPresented)
+        .animation(.easeOut(duration: 0.14), value: model.statusBannerMessage)
         .onAppear {
             focusSearchField()
         }
@@ -128,43 +189,42 @@ struct ClipboardHistoryView: View {
 
             Spacer(minLength: 8)
 
-            filterMenu
+            filterButton
         }
         .padding(.horizontal, 16)
         .frame(height: 52)
         .background(WindowDragArea())
     }
 
-    private var filterMenu: some View {
-        Menu {
-            ForEach(ClipboardFilterType.allCases, id: \.self) { filter in
-                Button {
-                    model.selectedFilter = filter
-                } label: {
-                    if filter == model.selectedFilter {
-                        Label(filterTitle(filter), systemImage: "checkmark")
-                    } else {
-                        Text(filterTitle(filter))
-                    }
-                }
-            }
+    private var filterButton: some View {
+        Button {
+            model.toggleFilterMenu()
         } label: {
-            Label(filterTitle(model.selectedFilter), systemImage: "list.bullet")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(AppTheme.textSoft)
+            HStack(spacing: 6) {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 11, weight: .medium))
+                Text(filterTitle(model.selectedFilter))
+                    .font(.system(size: 12.5, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(AppTheme.textFaint)
+            }
+            .foregroundStyle(AppTheme.textSoft)
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppTheme.surface.opacity(0.65))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(AppTheme.hairline, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .padding(.horizontal, 9)
-        .frame(height: 28)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(AppTheme.surface.opacity(0.65))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
-        )
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .help("\(filterTitle(model.selectedFilter)) (⌘P)")
         .accessibilityIdentifier("history.typeFilter")
         .accessibilityLabel(Text(filterTitle(model.selectedFilter)))
     }
@@ -202,6 +262,7 @@ struct ClipboardHistoryView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(.horizontal, 32)
+        .padding(.bottom, 48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WindowDragArea())
         .accessibilityIdentifier("history.emptyState")
@@ -231,7 +292,7 @@ struct ClipboardHistoryView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.top, 8)
-                .padding(.bottom, 14)
+                .padding(.bottom, 58)
             }
             .accessibilityIdentifier("history.list")
             .onChange(of: model.selectedItemID) { _, newID in
@@ -262,6 +323,7 @@ struct ClipboardHistoryView: View {
                     isSelected: model.selectedItemID == item.id,
                     index: index,
                     thumbnail: item.type == .image ? model.thumbnailImage(for: item) : nil,
+                    favicon: item.type == .link ? model.linkFavicon(for: item) : nil,
                     fileIcon: item.type == .file ? model.fileIcon(for: item) : nil,
                     onSelect: {
                         model.selectItem(item.id)
@@ -297,15 +359,11 @@ struct ClipboardHistoryView: View {
                 EntryPreviewView(item: item, model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                Rectangle()
-                    .fill(AppTheme.hairline)
-                    .frame(height: 1)
-
                 ScrollView {
                     EntryInformationView(item: item, model: model)
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: 184)
+                .frame(height: 214)
             } else {
                 Spacer(minLength: 0)
             }
@@ -318,12 +376,12 @@ struct ClipboardHistoryView: View {
         LinearGradient(
             stops: [
                 .init(color: Color.clear, location: 0),
-                .init(color: AppTheme.window.opacity(0.28), location: 1)
+                .init(color: AppTheme.window.opacity(0.38), location: 1)
             ],
             startPoint: .top,
             endPoint: .bottom
         )
-        .frame(height: 84)
+        .frame(height: 76)
         .allowsHitTesting(false)
     }
 
@@ -337,29 +395,44 @@ struct ClipboardHistoryView: View {
     }
 
     private var appBadgePill: some View {
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(AppTheme.appBadge)
-                .frame(width: 22, height: 22)
-                .overlay(
-                    Image(systemName: "clipboard")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.white)
-                )
+        Button {
+            model.openSettings()
+        } label: {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(AppTheme.appBadge)
+                    .frame(width: 22, height: 22)
+                    .overlay(
+                        Image(systemName: "clipboard")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.white)
+                    )
 
-            Text(appLocalized("settings.appName", fallback: "Bufer"))
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(AppTheme.text)
+                Text(appLocalized("settings.appName", fallback: "Bufer"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.text)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .glassEffect(.regular, in: .capsule)
+            .overlay(
+                Capsule()
+                    .fill(isAppPillHovering ? AppTheme.hoverTint : Color.clear)
+            )
+            .overlay(
+                Capsule()
+                    .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
+            )
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, 10)
-        .frame(height: 36)
-        .glassEffect(.regular, in: .capsule)
-        .overlay(
-            Capsule()
-                .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
-        )
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .onHover { hovering in
+            isAppPillHovering = hovering
+        }
+        .help("\(appLocalized("menuBar.menu.settings", fallback: "Settings…")) (⌘,)")
         .accessibilityIdentifier("history.appPill")
+        .accessibilityLabel(Text(appLocalized("menuBar.menu.settings", fallback: "Settings…")))
     }
 
     private var primaryActionsPill: some View {
@@ -431,6 +504,8 @@ struct ClipboardHistoryView: View {
             fallback = "Text"
         case .link:
             fallback = "Links"
+        case .email:
+            fallback = "Emails"
         case .image:
             fallback = "Images"
         case .file:

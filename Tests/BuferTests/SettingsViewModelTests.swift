@@ -79,6 +79,33 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertNil(sut.configStore.load().panelOrigin)
     }
 
+    @MainActor
+    func testFetchLinkPreviewsDefaultsTruePersistsAndNotifies() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(directory: directory)
+        defer { sut.monitor.stop() }
+        var changes: [Bool] = []
+        sut.model.onFetchLinkPreviewsChanged = { changes.append($0) }
+
+        XCTAssertTrue(sut.model.fetchLinkPreviews)
+        XCTAssertTrue(sut.configStore.load().fetchLinkPreviews)
+
+        sut.model.setFetchLinkPreviews(false)
+        XCTAssertFalse(sut.model.fetchLinkPreviews)
+        XCTAssertFalse(sut.model.config.fetchLinkPreviews)
+        XCTAssertFalse(sut.configStore.load().fetchLinkPreviews)
+        XCTAssertEqual(changes, [false])
+
+        // Redundant call does not re-notify.
+        sut.model.setFetchLinkPreviews(false)
+        XCTAssertEqual(changes, [false])
+
+        sut.model.setFetchLinkPreviews(true)
+        XCTAssertTrue(sut.model.fetchLinkPreviews)
+        XCTAssertTrue(sut.configStore.load().fetchLinkPreviews)
+        XCTAssertEqual(changes, [false, true])
+    }
+
     // MARK: - Tracking
 
     @MainActor

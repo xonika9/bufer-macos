@@ -102,7 +102,7 @@ public enum ContentClassifier {
     }
 
     /// Classifies a pasteboard snapshot with priority:
-    /// file URLs -> image -> color -> link -> text.
+    /// file URLs -> image -> color -> email -> link -> text.
     public static func classify(_ snapshot: PasteboardSnapshot) -> ClassifiedContent? {
         if let fileContent = classifyFiles(snapshot) {
             return fileContent
@@ -123,6 +123,19 @@ public enum ContentClassifier {
                 color: color,
                 sourceApp: snapshot.sourceApp,
                 characterCount: color.rawValue.count,
+                wordCount: 1
+            )
+        }
+
+        if let email = classifyEmail(snapshot) {
+            return ClassifiedContent(
+                type: .email,
+                contentHash: hashString(email.rawValue),
+                title: email.address,
+                plainText: email.rawValue,
+                urlString: email.mailtoURL,
+                sourceApp: snapshot.sourceApp,
+                characterCount: email.rawValue.count,
                 wordCount: 1
             )
         }
@@ -288,6 +301,106 @@ public enum ContentClassifier {
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
         return context.makeImage()
+    }
+
+    // MARK: - Emails
+
+    private struct ClassifiedEmail {
+        let address: String
+        let rawValue: String
+        let mailtoURL: String
+    }
+
+    private static func classifyEmail(_ snapshot: PasteboardSnapshot) -> ClassifiedEmail? {
+        let candidates = [snapshot.urlString, snapshot.plainText]
+        for candidate in candidates {
+            guard let raw = candidate else {
+                continue
+            }
+            if let email = validEmail(from: raw) {
+                return email
+            }
+        }
+        return nil
+    }
+
+    private static func validEmail(from raw: String) -> ClassifiedEmail? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 320,
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
+            return nil
+        }
+
+        let address: String
+        let mailtoURL: String
+        if trimmed.lowercased().hasPrefix("mailto:") {
+            let remainder = String(trimmed.dropFirst("mailto:".count))
+            let addressPart = remainder.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+            guard isValidEmailAddress(addressPart) else {
+                return nil
+            }
+            address = addressPart
+            mailtoURL = trimmed
+        } else {
+            guard isValidEmailAddress(trimmed) else {
+                return nil
+            }
+            address = trimmed
+            mailtoURL = "mailto:\(trimmed)"
+        }
+
+        return ClassifiedEmail(address: address, rawValue: trimmed, mailtoURL: mailtoURL)
+    }
+
+    public static func isValidEmailAddress(_ value: String) -> Bool {
+        let parts = value.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2 else {
+            return false
+        }
+        let local = parts[0]
+        let domain = parts[1]
+        guard !local.isEmpty, local.count <= 64,
+              !domain.isEmpty, domain.count <= 253 else {
+            return false
+        }
+        if local.hasPrefix(".") || local.hasSuffix(".") || local.contains("..") {
+            return false
+        }
+        let allowedLocalPunctuation = Set(".!#$%&'*+/=?^_`{|}~-")
+        guard local.unicodeScalars.allSatisfy({ scalar in
+            (scalar >= "A" && scalar <= "Z")
+                || (scalar >= "a" && scalar <= "z")
+                || (scalar >= "0" && scalar <= "9")
+                || allowedLocalPunctuation.contains(Character(scalar))
+        }) else {
+            return false
+        }
+
+        let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else {
+            return false
+        }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63,
+                  !label.hasPrefix("-"), !label.hasSuffix("-") else {
+                return false
+            }
+            guard label.unicodeScalars.allSatisfy({ scalar in
+                (scalar >= "A" && scalar <= "Z")
+                    || (scalar >= "a" && scalar <= "z")
+                    || (scalar >= "0" && scalar <= "9")
+                    || scalar == "-"
+            }) else {
+                return false
+            }
+        }
+        guard let tld = labels.last,
+              tld.count >= 2,
+              tld.unicodeScalars.allSatisfy({ ($0 >= "A" && $0 <= "Z") || ($0 >= "a" && $0 <= "z") }) else {
+            return false
+        }
+        return true
     }
 
     // MARK: - Links

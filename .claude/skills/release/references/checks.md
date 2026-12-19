@@ -3,11 +3,11 @@
 Run from the repository root:
 
 ```bash
-scripts/release-checks.sh
+zsh scripts/release-checks.sh
 git diff --check
 ```
 
-`scripts/release-checks.sh` is the whole mandatory gate. It scans tracked and untracked non-ignored text files for key, token and local home-path patterns, runs the static zero-network and zero-clipboard-logging guard against `Sources/`, runs the release-script regression tests, builds, runs the test suite, verifies that both version fields in `Bufer-Info.plist` hold the same calendar version and that `CHANGELOG.md` has a section for it dated the same day, packages the single `Bufer.app` bundle, smoke-tests the packaged bundle including the single-instance guard in an isolated `BUFER_DATA_DIR`, and finally builds and verifies the release artifacts.
+`scripts/release-checks.sh` is the whole mandatory gate. It scans tracked and untracked non-ignored text files for key, token and local home-path patterns, runs the static network-boundary and zero-clipboard-logging guard against `Sources/`, runs the release-script regression tests, builds, runs the test suite, verifies that both version fields in `Bufer-Info.plist` hold the same calendar version and that `CHANGELOG.md` has a section for it dated the same day, packages the single `Bufer.app` bundle, smoke-tests the packaged bundle including the single-instance guard in an isolated `BUFER_DATA_DIR`, and finally builds and verifies the release artifacts.
 
 The gate builds and checks local artifacts; it never publishes or uploads them. SwiftPM may need the network to fetch dependencies and binary artifacts, especially on the first build. Installing missing scanner dependencies may also require the network.
 
