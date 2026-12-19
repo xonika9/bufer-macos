@@ -72,8 +72,11 @@
 "actions.noMatches" = "Подходящих действий нет";
 "actions.paste" = "Вставить";
 "actions.pastePlainText" = "Вставить без форматирования";
+"actions.copyPlainText" = "Копировать без форматирования";
 "actions.pasteAsPNG" = "Вставить как PNG";
+"actions.copyAsPNG" = "Копировать как PNG";
 "actions.pasteKeepOpen" = "Вставить и не закрывать окно";
+"actions.copyKeepOpen" = "Копировать и не закрывать окно";
 "actions.copy" = "Копировать";
 "actions.enableAutoPaste" = "Включить автовставку…";
 "actions.share" = "Поделиться…";
@@ -117,6 +120,14 @@
 "status.ocr.noText" = "Текст на изображении не найден";
 "status.qr.none" = "QR-код на изображении не найден";
 "status.image.saved" = "Изображение сохранено";
+"status.image.saveFailed" = "Не удалось сохранить изображение";
+"status.file.missing" = "Файл не найден";
+"status.paste.failed" = "Не удалось скопировать в буфер обмена";
+"status.paste.copiedManual" = "Скопировано — вставьте через ⌘V";
+"status.share.failed" = "Не удалось поделиться";
+"status.openLink.failed" = "Не удалось открыть ссылку";
+"status.composeEmail.failed" = "Не удалось открыть почту";
+"status.annotate.failed" = "Не удалось открыть в Просмотре";
 
 /* Подтверждения */
 

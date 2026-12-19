@@ -450,14 +450,7 @@ struct ClipboardHistoryView: View {
             .buttonStyle(.plain)
             .disabled(model.selectedItem == nil)
             .opacity(model.selectedItem == nil ? 0.5 : 1)
-            .help(
-                model.isAccessibilityGranted
-                    ? model.primaryActionTitle
-                    : appLocalized(
-                        "history.action.copyHint",
-                        fallback: "Grant Accessibility in Settings so Return pastes directly."
-                    )
-            )
+            .help(model.primaryActionHelp)
             .accessibilityIdentifier("history.primaryAction")
             .accessibilityLabel(Text(model.primaryActionTitle))
 

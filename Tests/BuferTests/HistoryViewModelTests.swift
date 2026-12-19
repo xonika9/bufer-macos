@@ -156,48 +156,115 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
         let viewModel = harness.viewModel
+        let textItem = try recordText("Sample text", source: textEditSource, at: date(14, 0), in: harness.store)
+        let imageItem = try recordImage(width: 24, height: 24, source: textEditSource, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(textItem.id)
+
         let target = TargetApplication(
             processIdentifier: 4242,
             bundleIdentifier: "com.apple.TextEdit",
             localizedName: "TextEdit"
         )
 
+        // 1. Untrusted + no target -> Copy-only, Accessibility hint, no duplicate Copy row
+        XCTAssertFalse(viewModel.isAccessibilityGranted)
+        XCTAssertFalse(viewModel.canAutoPaste)
+        XCTAssertEqual(viewModel.primaryActionTitle, appLocalized("history.action.copy", fallback: "Copy"))
+        XCTAssertEqual(
+            viewModel.primaryActionHelp,
+            appLocalized("history.action.copyHint", fallback: "Grant Accessibility in Settings so Return pastes directly.")
+        )
+        let untrustedNoTargetActions = viewModel.availableActions
+        XCTAssertFalse(untrustedNoTargetActions.contains(where: { $0.kind == .copy }))
+        XCTAssertTrue(untrustedNoTargetActions.contains(where: { $0.kind == .enableAutoPaste }))
+        XCTAssertEqual(
+            untrustedNoTargetActions.first(where: { $0.kind == .paste })?.title,
+            appLocalized("actions.copy", fallback: "Copy")
+        )
+        XCTAssertEqual(untrustedNoTargetActions.first(where: { $0.kind == .paste })?.usesTargetAppIcon, false)
+        XCTAssertEqual(
+            untrustedNoTargetActions.first(where: { $0.kind == .pasteWithoutFormatting })?.title,
+            appLocalized("actions.copyPlainText", fallback: "Copy Without Formatting")
+        )
+        XCTAssertEqual(
+            untrustedNoTargetActions.first(where: { $0.kind == .pasteAndKeepOpen })?.title,
+            appLocalized("actions.copyKeepOpen", fallback: "Copy and Keep Window Open")
+        )
+        XCTAssertEqual(untrustedNoTargetActions.first(where: { $0.kind == .pasteAndKeepOpen })?.usesTargetAppIcon, false)
+
+        // 2. Untrusted + target -> still Copy-only, Accessibility hint, no duplicate Copy row
         viewModel.setTargetApplication(target)
         XCTAssertFalse(viewModel.isAccessibilityGranted)
+        XCTAssertFalse(viewModel.canAutoPaste)
         XCTAssertEqual(viewModel.targetAppName, "TextEdit")
+        XCTAssertEqual(viewModel.primaryActionTitle, appLocalized("history.action.copy", fallback: "Copy"))
         XCTAssertEqual(
-            viewModel.primaryActionTitle,
-            appLocalized("history.action.copy", fallback: "Copy")
+            viewModel.primaryActionHelp,
+            appLocalized("history.action.copyHint", fallback: "Grant Accessibility in Settings so Return pastes directly.")
         )
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .copy }))
+        XCTAssertEqual(viewModel.availableActions.first(where: { $0.kind == .paste })?.usesTargetAppIcon, false)
 
+        // 3. Trusted + target -> Auto-paste enabled, Paste labels, distinct Copy row
         harness.trust.trusted = true
         viewModel.refreshAccessibility()
         XCTAssertTrue(viewModel.isAccessibilityGranted)
+        XCTAssertTrue(viewModel.canAutoPaste)
+        let pasteToTextEdit = String(format: appLocalized("history.action.pasteTo", fallback: "Paste to %@"), "TextEdit")
+        XCTAssertEqual(viewModel.primaryActionTitle, pasteToTextEdit)
+        XCTAssertEqual(viewModel.primaryActionHelp, pasteToTextEdit)
+        let trustedWithTargetActions = viewModel.availableActions
+        XCTAssertTrue(trustedWithTargetActions.contains(where: { $0.kind == .copy }))
+        XCTAssertFalse(trustedWithTargetActions.contains(where: { $0.kind == .enableAutoPaste }))
+        XCTAssertEqual(trustedWithTargetActions.first(where: { $0.kind == .paste })?.title, pasteToTextEdit)
+        XCTAssertEqual(trustedWithTargetActions.first(where: { $0.kind == .paste })?.usesTargetAppIcon, true)
         XCTAssertEqual(
-            viewModel.primaryActionTitle,
-            String(format: appLocalized("history.action.pasteTo", fallback: "Paste to %@"), "TextEdit")
+            trustedWithTargetActions.first(where: { $0.kind == .pasteWithoutFormatting })?.title,
+            appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting")
+        )
+        XCTAssertEqual(
+            trustedWithTargetActions.first(where: { $0.kind == .pasteAndKeepOpen })?.title,
+            appLocalized("actions.pasteKeepOpen", fallback: "Paste and Keep Window Open")
+        )
+        XCTAssertEqual(trustedWithTargetActions.first(where: { $0.kind == .pasteAndKeepOpen })?.usesTargetAppIcon, true)
+
+        // Trusted + target with image item -> "Paste as PNG"
+        viewModel.selectItem(imageItem.id)
+        XCTAssertEqual(
+            viewModel.availableActions.first(where: { $0.kind == .pasteAsPNG })?.title,
+            appLocalized("actions.pasteAsPNG", fallback: "Paste as PNG")
         )
 
+        // 4. Trusted + no target -> Copy-only, noTarget tooltip, no duplicate Copy row, no Enable Auto-Paste
         viewModel.setTargetApplication(nil)
         XCTAssertNil(viewModel.targetAppName)
+        XCTAssertTrue(viewModel.isAccessibilityGranted)
+        XCTAssertFalse(viewModel.canAutoPaste)
+        XCTAssertEqual(viewModel.primaryActionTitle, appLocalized("history.action.copy", fallback: "Copy"))
         XCTAssertEqual(
-            viewModel.primaryActionTitle,
-            appLocalized("actions.paste", fallback: "Paste")
+            viewModel.primaryActionHelp,
+            appLocalized("history.action.noTarget", fallback: "No active app to paste into")
+        )
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .copy }))
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .enableAutoPaste }))
+        XCTAssertEqual(
+            viewModel.availableActions.first(where: { $0.kind == .pasteAsPNG })?.title,
+            appLocalized("actions.copyAsPNG", fallback: "Copy as PNG")
         )
 
+        // Trusted + target with blank name -> falls back to generic "Paste"
+        viewModel.selectItem(textItem.id)
         viewModel.setTargetApplication(TargetApplication(processIdentifier: 77, localizedName: "   "))
-        XCTAssertEqual(
-            viewModel.primaryActionTitle,
-            appLocalized("actions.paste", fallback: "Paste")
-        )
+        XCTAssertTrue(viewModel.canAutoPaste)
+        XCTAssertEqual(viewModel.primaryActionTitle, appLocalized("actions.paste", fallback: "Paste"))
+        XCTAssertEqual(viewModel.primaryActionHelp, appLocalized("actions.paste", fallback: "Paste"))
 
         harness.trust.trusted = false
         viewModel.refreshAccessibility()
         viewModel.setTargetApplication(target)
-        XCTAssertEqual(
-            viewModel.primaryActionTitle,
-            appLocalized("history.action.copy", fallback: "Copy")
-        )
+        XCTAssertFalse(viewModel.canAutoPaste)
+        XCTAssertEqual(viewModel.primaryActionTitle, appLocalized("history.action.copy", fallback: "Copy"))
     }
 
     // MARK: - Paste, paste without formatting, copy
@@ -397,7 +464,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(
             actions.map(\.kind),
             [
-                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy, .enableAutoPaste,
+                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .enableAutoPaste,
                 .share, .quickLook, .editContent, .rename, .togglePin, .openLink,
                 .delete, .deleteRecent, .clearHistory
             ]
@@ -405,7 +472,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(
             actions.map(\.shortcutKeys),
             [
-                ["↵"], ["⇧", "↵"], ["⌥", "↵"], ["⌘", "C"], [], [],
+                ["↵"], ["⇧", "↵"], ["⌥", "↵"], [], [],
                 ["⌘", "Y"], ["⌘", "E"], ["⇧", "⌘", "R"], ["⇧", "⌘", "P"], ["⌘", "O"],
                 ["⌃", "X"], ["⇧", "⌘", "X"], ["⌃", "⇧", "X"]
             ]
@@ -555,7 +622,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(
             viewModel.availableActions.map(\.kind),
             [
-                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy, .enableAutoPaste,
+                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .enableAutoPaste,
                 .share, .quickLook, .editContent, .rename, .togglePin,
                 .delete, .deleteRecent, .clearHistory
             ]
@@ -578,7 +645,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.moveActionSelection(delta: -10)
         XCTAssertEqual(viewModel.selectedActionIndex, 0)
         viewModel.moveActionSelection(delta: 20)
-        XCTAssertEqual(viewModel.selectedActionIndex, 12)
+        XCTAssertEqual(viewModel.selectedActionIndex, 11)
 
         viewModel.toggleActionsMenu()
         XCTAssertFalse(viewModel.isActionsMenuOpen)
@@ -1108,7 +1175,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     @MainActor
     func testRenameEditContentSaveImagePastePNGColorFormatsAndOCRQR() async throws {
         let directory = try makeDirectory()
-        let imageSaver = FakeImageSaver(succeeds: true)
+        let imageSaver = FakeImageSaver(result: .saved)
         let extractor = FakeImageTextExtractor(ocrResult: "Hello OCR", qrResult: "https://qr.example.com")
         let harness = try makeHarness(
             directory: directory,
@@ -1556,6 +1623,275 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.cancelRename()
     }
 
+    @MainActor
+    func testActionsMenuMatchesEnglishKeywordsRegardlessOfLocale() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let viewModel = harness.viewModel
+
+        let textItem = try recordText("Sample text", source: nil, at: date(14, 0), in: harness.store)
+        let imageItem = try recordImage(width: 32, height: 24, source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        viewModel.selectItem(textItem.id)
+        viewModel.toggleActionsMenu()
+
+        let textQueries: [(query: String, expectedKind: HistoryActionKind)] = [
+            ("plain", .pasteWithoutFormatting),
+            ("pin", .togglePin),
+            ("rename", .rename),
+            ("edit", .editContent),
+            ("delete", .delete)
+        ]
+        for (query, expectedKind) in textQueries {
+            viewModel.actionSearchQuery = query
+            let matchedKinds = viewModel.filteredActions.map(\.kind)
+            XCTAssertTrue(
+                matchedKinds.contains(expectedKind),
+                "Expected query '\(query)' to match \(expectedKind), got \(matchedKinds)"
+            )
+            let action = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == expectedKind }))
+            XCTAssertTrue(
+                action.searchKeywords.contains { $0.localizedStandardContains(query) },
+                "Expected \(expectedKind) searchKeywords to include English alias '\(query)'"
+            )
+        }
+
+        viewModel.selectItem(imageItem.id)
+        let imageQueries: [(query: String, expectedKind: HistoryActionKind)] = [
+            ("ocr", .copyTextFromImage),
+            ("qr", .copyTextFromQRCode),
+            ("png", .pasteAsPNG)
+        ]
+        for (query, expectedKind) in imageQueries {
+            viewModel.actionSearchQuery = query
+            let matchedKinds = viewModel.filteredActions.map(\.kind)
+            XCTAssertTrue(
+                matchedKinds.contains(expectedKind),
+                "Expected query '\(query)' to match \(expectedKind), got \(matchedKinds)"
+            )
+            let action = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == expectedKind }))
+            XCTAssertTrue(
+                action.searchKeywords.contains { $0.localizedStandardContains(query) },
+                "Expected \(expectedKind) searchKeywords to include English alias '\(query)'"
+            )
+        }
+    }
+
+    @MainActor
+    func testStatusBannersOnPasteFailureAndModifierTimeoutCancel() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 4242, localizedName: "Notes"))
+
+        let textItem = try recordText("Hello", source: nil, at: date(14, 0), in: harness.store)
+        let imageItem = try recordImage(width: 20, height: 20, source: nil, at: date(13, 0), in: harness.store)
+        let colorItem = try recordColor("#112233", source: nil, at: date(12, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        let expectedFailed = appLocalized("status.paste.failed", fallback: "Couldn't copy to clipboard")
+        harness.writer.shouldFailWrite = true
+
+        viewModel.selectItem(textItem.id)
+        let primaryFailed = await viewModel.performPrimaryAction()
+        XCTAssertEqual(primaryFailed, .failed)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedFailed)
+
+        viewModel.clearStatusBanner()
+        let plainFailed = await viewModel.performPasteWithoutFormatting()
+        XCTAssertEqual(plainFailed, .failed)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedFailed)
+
+        viewModel.clearStatusBanner()
+        let copyFailed = await viewModel.performCopy()
+        XCTAssertEqual(copyFailed, .failed)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedFailed)
+
+        viewModel.clearStatusBanner()
+        let keepOpenFailed = await viewModel.performPasteAndKeepOpen()
+        XCTAssertEqual(keepOpenFailed, .failed)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedFailed)
+
+        viewModel.selectItem(imageItem.id)
+        viewModel.clearStatusBanner()
+        let pngFailed = await viewModel.performPasteAsPNG()
+        XCTAssertEqual(pngFailed, .failed)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedFailed)
+
+        viewModel.selectItem(colorItem.id)
+        viewModel.clearStatusBanner()
+        let colorFailed = await viewModel.performCopyColorFormat(.hex)
+        XCTAssertEqual(colorFailed, .failed)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedFailed)
+
+        // pasteAndKeepOpen cancelled by held modifier -> "Copied — paste with ⌘V"
+        harness.writer.shouldFailWrite = false
+        harness.modifierChecker.hasHeldModifiers = true
+        viewModel.selectItem(textItem.id)
+        viewModel.clearStatusBanner()
+        let cancelledOutcome = await viewModel.performPasteAndKeepOpen()
+        XCTAssertEqual(cancelledOutcome, .cancelled)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.paste.copiedManual", fallback: "Copied — paste with ⌘V")
+        )
+    }
+
+    @MainActor
+    func testDeletedFileItemBlocksPasteCopyRevealAndShareWithMissingFileBanner() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 4242, localizedName: "Finder"))
+
+        let missingItem = try recordFile(named: "vanished.txt", in: directory, at: date(14, 0), store: harness.store)
+        let missingPath = try XCTUnwrap(missingItem.files.first?.path)
+        try FileManager.default.removeItem(atPath: missingPath)
+
+        // Multi-file item where one file is deleted and one remains
+        let survivingURL = directory.appendingPathComponent("kept.txt")
+        let removedURL = directory.appendingPathComponent("gone.txt")
+        try Data("kept".utf8).write(to: survivingURL)
+        try Data("gone".utf8).write(to: removedURL)
+        let partialItem = try record(
+            PasteboardSnapshot(fileURLs: [removedURL, survivingURL], pasteboardTypes: ["public.file-url"]),
+            at: date(13, 0),
+            in: harness.store
+        )
+        try FileManager.default.removeItem(at: removedURL)
+
+        viewModel.reloadItems()
+        viewModel.selectItem(missingItem.id)
+        let expectedMissing = appLocalized("status.file.missing", fallback: "File no longer exists")
+
+        let primaryOutcome = await viewModel.performPrimaryAction()
+        XCTAssertEqual(primaryOutcome, .failed)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
+
+        viewModel.clearStatusBanner()
+        let keepOpenOutcome = await viewModel.performPasteAndKeepOpen()
+        XCTAssertEqual(keepOpenOutcome, .failed)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
+
+        viewModel.clearStatusBanner()
+        let copyOutcome = await viewModel.performCopy()
+        XCTAssertEqual(copyOutcome, .failed)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
+
+        viewModel.clearStatusBanner()
+        viewModel.performRevealInFinder()
+        XCTAssertTrue(harness.fileRevealer.revealed.isEmpty)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
+
+        viewModel.clearStatusBanner()
+        XCTAssertFalse(viewModel.performShare())
+        XCTAssertTrue(harness.itemSharer.sharedBatches.isEmpty)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
+
+        // Partial multi-file item reveals only the surviving file
+        viewModel.selectItem(partialItem.id)
+        viewModel.clearStatusBanner()
+        viewModel.performRevealInFinder()
+        XCTAssertEqual(harness.fileRevealer.revealed, [[survivingURL]])
+        XCTAssertNil(viewModel.statusBannerMessage)
+    }
+
+    @MainActor
+    func testActionFailureBannersForLinkEmailShareAnnotateAndImageSave() throws {
+        let directory = try makeDirectory()
+        let failingURLOpener = ConfigurableURLOpener(shouldSucceed: false)
+        let imageSaver = FakeImageSaver(result: .cancelled)
+        let imageAnnotator = FakeImageAnnotator(shouldSucceed: false)
+        let itemSharer = FakeItemSharer(shouldSucceed: false)
+        let harness = try makeHarness(
+            directory: directory,
+            urlOpener: failingURLOpener,
+            imageSaver: imageSaver,
+            imageAnnotator: imageAnnotator,
+            itemSharer: itemSharer
+        )
+        let viewModel = harness.viewModel
+
+        let link = try recordLink("https://example.com/fail", source: nil, at: date(14, 0), in: harness.store)
+        let email = try recordText("fail@example.com", source: nil, at: date(13, 50), in: harness.store)
+        let image = try recordImage(width: 24, height: 24, source: nil, at: date(13, 40), in: harness.store)
+        let text = try recordText("Share failure", source: nil, at: date(13, 30), in: harness.store)
+        viewModel.reloadItems()
+
+        viewModel.selectItem(link.id)
+        viewModel.performOpenLink()
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.openLink.failed", fallback: "Couldn't open link")
+        )
+
+        viewModel.selectItem(email.id)
+        viewModel.clearStatusBanner()
+        viewModel.performComposeEmail()
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.composeEmail.failed", fallback: "Couldn't open mail app")
+        )
+
+        viewModel.selectItem(text.id)
+        viewModel.clearStatusBanner()
+        XCTAssertFalse(viewModel.performShare())
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.share.failed", fallback: "Couldn't share item")
+        )
+
+        viewModel.selectItem(image.id)
+        viewModel.clearStatusBanner()
+        XCTAssertFalse(viewModel.performAnnotateInPreview())
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.annotate.failed", fallback: "Couldn't open image in Preview")
+        )
+
+        // User cancel in NSSavePanel must stay silent
+        viewModel.clearStatusBanner()
+        imageSaver.result = .cancelled
+        XCTAssertFalse(viewModel.performSaveImage())
+        XCTAssertNil(viewModel.statusBannerMessage)
+
+        // Disk write failure in NSSavePanel must surface banner
+        imageSaver.result = .failed
+        XCTAssertFalse(viewModel.performSaveImage())
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.image.saveFailed", fallback: "Couldn't save image")
+        )
+
+        // Successful save surfaces saved banner
+        imageSaver.result = .saved
+        XCTAssertTrue(viewModel.performSaveImage())
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.image.saved", fallback: "Image saved")
+        )
+    }
+
+    @MainActor
+    func testSystemImageSaverSanitizesSuggestedName() {
+        let sanitized = SystemImageSaver.sanitizedSuggestedName("Q4/2026: Report/Final")
+        XCTAssertFalse(sanitized.contains("/"))
+        XCTAssertFalse(sanitized.contains(":"))
+        XCTAssertEqual(sanitized, "Q4-2026- Report-Final.png")
+
+        XCTAssertEqual(SystemImageSaver.sanitizedSuggestedName("shot/1:2.png"), "shot-1-2.png")
+        XCTAssertEqual(SystemImageSaver.sanitizedSuggestedName("shot/1:2.PNG"), "shot-1-2.png")
+        XCTAssertEqual(SystemImageSaver.sanitizedSuggestedName("Скрин 12:30/вечер"), "Скрин 12-30-вечер.png")
+        XCTAssertEqual(SystemImageSaver.sanitizedSuggestedName("///:::"), "Bufer-Image.png")
+        XCTAssertEqual(SystemImageSaver.sanitizedSuggestedName("   "), "Bufer-Image.png")
+        XCTAssertEqual(SystemImageSaver.sanitizedSuggestedName(".png"), "Bufer-Image.png")
+        XCTAssertEqual(SystemImageSaver.sanitizedSuggestedName("..hidden/name:1"), "hidden-name-1.png")
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(
@@ -1592,9 +1928,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         trustInitially: Bool = false,
         configProvider: @escaping () -> BuferConfig = { .default },
         reopenPanel: ClosePanelRecorder = ClosePanelRecorder(),
+        urlOpener: any URLOpening = TestURLOpener(),
         imageSaver: any ImageSaving = FakeImageSaver(),
         imageAnnotator: any ImageAnnotating = FakeImageAnnotator(),
-        itemSharer: any ItemSharing = FakeItemSharer(),
+        itemSharer: FakeItemSharer = FakeItemSharer(),
         imageTextExtractor: any ImageTextExtracting = FakeImageTextExtractor(),
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil
     ) throws -> HistoryViewModelHarness {
@@ -1605,7 +1942,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let modifierChecker = FakeHistoryModifierChecker()
         let poster = FakeHistoryEventPoster()
         let closePanel = ClosePanelRecorder()
-        let urlOpener = TestURLOpener()
         let fileRevealer = FakeHistoryFileRevealer()
         let dispatcher = PasteDispatcher(
             trustChecker: trust,
@@ -1650,10 +1986,12 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             writer: writer,
             trust: trust,
             activator: activator,
+            modifierChecker: modifierChecker,
             poster: poster,
             closePanel: closePanel,
-            urlOpener: urlOpener,
-            fileRevealer: fileRevealer
+            urlOpener: urlOpener as? TestURLOpener ?? TestURLOpener(),
+            fileRevealer: fileRevealer,
+            itemSharer: itemSharer
         )
     }
 
@@ -1778,19 +2116,25 @@ private struct HistoryViewModelHarness {
     let writer: RecordingPasteboardWriter
     let trust: TestAccessibilityTrustChecker
     let activator: FakeHistoryActivator
+    let modifierChecker: FakeHistoryModifierChecker
     let poster: FakeHistoryEventPoster
     let closePanel: ClosePanelRecorder
     let urlOpener: TestURLOpener
     let fileRevealer: FakeHistoryFileRevealer
+    let itemSharer: FakeItemSharer
 }
 
 @MainActor
 private final class RecordingPasteboardWriter: PasteboardWriting {
     private(set) var payloads: [PasteboardPayload] = []
     private(set) var changeCount: Int = 0
+    var shouldFailWrite: Bool = false
 
     @discardableResult
     func write(_ payload: PasteboardPayload) -> Int? {
+        if shouldFailWrite {
+            return nil
+        }
         payloads.append(payload)
         changeCount += 1
         return changeCount
@@ -1850,37 +2194,66 @@ private final class FakeHistoryFileRevealer: FileRevealing {
 }
 
 @MainActor
-private final class FakeImageSaver: ImageSaving {
-    var succeeds: Bool
-    private(set) var savedNames: [String] = []
+private final class ConfigurableURLOpener: URLOpening {
+    var shouldSucceed: Bool
+    private(set) var openedURLs: [URL] = []
 
-    init(succeeds: Bool = true) {
-        self.succeeds = succeeds
+    init(shouldSucceed: Bool = true) {
+        self.shouldSucceed = shouldSucceed
     }
 
-    func savePNG(_ data: Data, suggestedName: String) -> Bool {
+    @discardableResult
+    func open(_ url: URL) -> Bool {
+        openedURLs.append(url)
+        return shouldSucceed
+    }
+}
+
+@MainActor
+private final class FakeImageSaver: ImageSaving {
+    var result: ImageSaveResult
+    private(set) var savedNames: [String] = []
+
+    init(result: ImageSaveResult = .saved) {
+        self.result = result
+    }
+
+    func savePNG(_ data: Data, suggestedName: String) -> ImageSaveResult {
         savedNames.append(suggestedName)
-        return succeeds && !data.isEmpty
+        guard !data.isEmpty else {
+            return .failed
+        }
+        return result
     }
 }
 
 @MainActor
 private final class FakeImageAnnotator: ImageAnnotating {
+    var shouldSucceed: Bool
     private(set) var openedNames: [String] = []
+
+    init(shouldSucceed: Bool = true) {
+        self.shouldSucceed = shouldSucceed
+    }
 
     func openInPreview(_ data: Data, suggestedName: String) -> Bool {
         openedNames.append(suggestedName)
-        return !data.isEmpty
+        return shouldSucceed && !data.isEmpty
     }
 }
 
 @MainActor
 private final class FakeItemSharer: ItemSharing {
+    var shouldSucceed: Bool
     private(set) var sharedBatches: [[Any]] = []
+
+    init(shouldSucceed: Bool = true) {
+        self.shouldSucceed = shouldSucceed
+    }
 
     func share(items: [Any]) -> Bool {
         sharedBatches.append(items)
-        return !items.isEmpty
+        return shouldSucceed && !items.isEmpty
     }
 }
 

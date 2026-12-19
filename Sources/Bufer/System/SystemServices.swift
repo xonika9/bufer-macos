@@ -44,28 +44,56 @@ final class SystemFileRevealer: FileRevealing {
     }
 }
 
+enum ImageSaveResult: Equatable, Sendable {
+    case saved
+    case cancelled
+    case failed
+}
+
 @MainActor
 protocol ImageSaving: AnyObject {
-    func savePNG(_ data: Data, suggestedName: String) -> Bool
+    func savePNG(_ data: Data, suggestedName: String) -> ImageSaveResult
 }
 
 @MainActor
 final class SystemImageSaver: ImageSaving {
-    func savePNG(_ data: Data, suggestedName: String) -> Bool {
+    static func sanitizedSuggestedName(_ raw: String) -> String {
+        let stripped = String(raw.unicodeScalars.map { scalar -> Character in
+            if scalar == "/" || scalar == ":" || CharacterSet.controlCharacters.contains(scalar) {
+                return "-"
+            }
+            return Character(scalar)
+        })
+        var candidate = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+        if candidate.lowercased().hasSuffix(".png") {
+            candidate = String(candidate.dropLast(4))
+        }
+        let trimSet = CharacterSet(charactersIn: "-. ").union(.whitespacesAndNewlines)
+        var base = candidate.trimmingCharacters(in: trimSet)
+        if base.isEmpty {
+            base = "Bufer-Image"
+        } else if base.count > 80 {
+            base = String(base.prefix(80)).trimmingCharacters(in: trimSet)
+            if base.isEmpty {
+                base = "Bufer-Image"
+            }
+        }
+        return "\(base).png"
+    }
+
+    func savePNG(_ data: Data, suggestedName: String) -> ImageSaveResult {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = suggestedName.hasSuffix(".png")
-            ? suggestedName
-            : "\(suggestedName).png"
+        panel.nameFieldStringValue = Self.sanitizedSuggestedName(suggestedName)
         guard panel.runModal() == .OK, let destination = panel.url else {
-            return false
+            return .cancelled
         }
         do {
             try data.write(to: destination, options: .atomic)
-            return true
+            return .saved
         } catch {
-            return false
+            return .failed
         }
     }
 }
