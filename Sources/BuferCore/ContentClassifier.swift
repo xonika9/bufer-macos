@@ -203,36 +203,51 @@ public enum ContentClassifier {
         guard imageData.count <= BuferConstants.maxImagePayloadBytes else {
             return nil
         }
-
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        if snapshot.imageIsPNG, !isPNGData(imageData) {
             return nil
         }
 
-        let width = cgImage.width
-        let height = cgImage.height
-        guard width > 0, height > 0 else {
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let header = BuferImageCodec.validateHeader(of: source) else {
             return nil
         }
 
         let encodedPNG: Data
-        if snapshot.imageIsPNG {
-            guard isPNGData(imageData) else {
+        let width: Int
+        let height: Int
+        let thumbnailSource: CGImage
+
+        if snapshot.imageIsPNG && !header.requiresOrientationTransform {
+            guard let decodedThumbnail = BuferImageCodec.decodeBoundedImage(
+                from: source,
+                header: header,
+                maxPixelSize: BuferConstants.maxThumbnailDimension
+            ) else {
                 return nil
             }
             encodedPNG = imageData
+            width = header.orientedWidth
+            height = header.orientedHeight
+            thumbnailSource = decodedThumbnail
         } else {
-            guard let transcoded = BuferImageCodec.encodePNG(cgImage) else {
+            guard let cgImage = BuferImageCodec.decodeBoundedImage(
+                from: source,
+                header: header
+            ),
+                  let transcoded = BuferImageCodec.encodePNG(cgImage) else {
                 return nil
             }
             encodedPNG = transcoded
+            width = cgImage.width
+            height = cgImage.height
+            thumbnailSource = cgImage
         }
 
         guard encodedPNG.count <= BuferConstants.maxImagePayloadBytes else {
             return nil
         }
 
-        guard let thumbnail = makeThumbnail(from: cgImage),
+        guard let thumbnail = makeThumbnail(from: thumbnailSource),
               let thumbnailData = BuferImageCodec.encodePNG(thumbnail) else {
             return nil
         }

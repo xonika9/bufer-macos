@@ -1,6 +1,6 @@
+import BuferCore
 import CoreGraphics
 import Foundation
-import ImageIO
 import Vision
 
 protocol ImageTextExtracting: Sendable {
@@ -9,6 +9,8 @@ protocol ImageTextExtracting: Sendable {
 }
 
 struct VisionImageExtractor: ImageTextExtracting {
+    private static let maxVisionDimension = 4096
+
     init() {}
 
     func extractText(from imageData: Data) async -> String? {
@@ -156,10 +158,12 @@ struct VisionImageExtractor: ImageTextExtracting {
     }
 
     private static func decodeCGImage(from data: Data) -> CGImage? {
-        guard !data.isEmpty,
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        guard !data.isEmpty, data.count <= BuferConstants.maxImagePayloadBytes else {
             return nil
         }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        return BuferImageCodec.decodeBoundedImage(
+            from: data,
+            maxPixelSize: Self.maxVisionDimension
+        )
     }
 }

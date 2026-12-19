@@ -1,7 +1,9 @@
 import AppKit
 import BuferCore
 import Carbon.HIToolbox
+import CoreGraphics
 import Foundation
+import ImageIO
 import XCTest
 @testable import Bufer
 
@@ -1406,6 +1408,141 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.fileTextPreview(for: nulItem))
         XCTAssertEqual(viewModel.fileTextPreview(for: makefileItem), "all:\n\techo hi\n")
         XCTAssertNotNil(viewModel.filePreviewImage(for: pngItem))
+    }
+
+    @MainActor
+    func testFilePreviewRejectsPixelBombAndDownscalesEXIFRotatedJPEG() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let bombURL = directory.appendingPathComponent("pixel-bomb.png")
+        let bombPNG = makeCraftedHeaderPNG(width: 20_000, height: 20_000)
+        XCTAssertLessThan(bombPNG.count, 1024)
+        try bombPNG.write(to: bombURL)
+        let bombItem = try XCTUnwrap(
+            try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [bombURL]), config: .default, now: date(11, 0))
+        )
+        XCTAssertNil(viewModel.filePreviewImage(for: bombItem))
+
+        let rotatedURL = directory.appendingPathComponent("rotated-photo.jpg")
+        let rotatedJPEG = makeEXIFRotatedSplitJPEG(rawWidth: 2400, rawHeight: 1200, orientation: 6)
+        try rotatedJPEG.write(to: rotatedURL)
+        let rotatedItem = try XCTUnwrap(
+            try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [rotatedURL]), config: .default, now: date(11, 1))
+        )
+        let preview = try XCTUnwrap(viewModel.filePreviewImage(for: rotatedItem))
+        let cgImage = try XCTUnwrap(preview.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        XCTAssertEqual(cgImage.width, 800)
+        XCTAssertEqual(cgImage.height, 1600)
+        XCTAssertLessThanOrEqual(max(cgImage.width, cgImage.height), 1600)
+        XCTAssertEqual(Int(preview.size.width), 800)
+        XCTAssertEqual(Int(preview.size.height), 1600)
+
+        let topPixel = try XCTUnwrap(sampleRGBPixel(in: cgImage, x: 400, y: 200))
+        let bottomPixel = try XCTUnwrap(sampleRGBPixel(in: cgImage, x: 400, y: 1400))
+        XCTAssertGreaterThan(topPixel.r, 200)
+        XCTAssertLessThan(topPixel.b, 60)
+        XCTAssertGreaterThan(bottomPixel.b, 200)
+        XCTAssertLessThan(bottomPixel.r, 60)
+    }
+
+    private func makeCraftedHeaderPNG(width: UInt32, height: UInt32) -> Data {
+        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        var ihdr = Data()
+        var w = width.bigEndian
+        var h = height.bigEndian
+        ihdr.append(Data(bytes: &w, count: 4))
+        ihdr.append(Data(bytes: &h, count: 4))
+        ihdr.append(contentsOf: [8, 2, 0, 0, 0])
+        data.append(pngChunk(type: "IHDR", payload: ihdr))
+        data.append(pngChunk(type: "IDAT", payload: Data([0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01])))
+        data.append(pngChunk(type: "IEND", payload: Data()))
+        return data
+    }
+
+    private func pngChunk(type: String, payload: Data) -> Data {
+        let typeBytes = Data(type.utf8)
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in typeBytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+            }
+        }
+        for byte in payload {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+            }
+        }
+        crc ^= 0xFFFF_FFFF
+
+        var chunk = Data()
+        var lengthBE = UInt32(payload.count).bigEndian
+        var crcBE = crc.bigEndian
+        chunk.append(Data(bytes: &lengthBE, count: 4))
+        chunk.append(typeBytes)
+        chunk.append(payload)
+        chunk.append(Data(bytes: &crcBE, count: 4))
+        return chunk
+    }
+
+    private func makeEXIFRotatedSplitJPEG(rawWidth: Int, rawHeight: Int, orientation: UInt32) -> Data {
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CGContext(
+            data: nil,
+            width: rawWidth,
+            height: rawHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: rawWidth / 2, height: rawHeight))
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        context.fill(CGRect(x: rawWidth / 2, y: 0, width: rawWidth - rawWidth / 2, height: rawHeight))
+        let cgImage = context.makeImage()!
+
+        let output = CFDataCreateMutable(nil, 0)!
+        let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil)!
+        let properties: [CFString: Any] = [
+            kCGImagePropertyOrientation: orientation,
+            kCGImageDestinationLossyCompressionQuality: 0.9
+        ]
+        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    private func sampleRGBPixel(in image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8)? {
+        guard x >= 0, x < image.width, y >= 0, y < image.height,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+            return nil
+        }
+        var rgba = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(
+            data: &rgba,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.draw(
+            image,
+            in: CGRect(
+                x: -x,
+                y: -(image.height - 1 - y),
+                width: image.width,
+                height: image.height
+            )
+        )
+        return (rgba[0], rgba[1], rgba[2])
     }
 
     @MainActor

@@ -3,8 +3,19 @@ import Darwin
 import Foundation
 
 public enum BuferHashing {
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
     public static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: data)
+        return String(unsafeUninitializedCapacity: SHA256.Digest.byteCount * 2) { buffer in
+            var index = 0
+            for byte in digest {
+                buffer[index] = hexDigits[Int(byte >> 4)]
+                buffer[index + 1] = hexDigits[Int(byte & 0x0F)]
+                index += 2
+            }
+            return index
+        }
     }
 
     public static func sha256Hex(_ string: String) -> String {
@@ -27,6 +38,8 @@ public enum BuferConstants {
     public static let appName = "Bufer"
     public static let dataDirectoryEnvironmentKey = "BUFER_DATA_DIR"
     public static let maxImagePayloadBytes = 25 * 1024 * 1024
+    public static let maxImageDimension = 16_384
+    public static let maxImagePixels = 64_000_000
     public static let maxTextPayloadBytes = 2 * 1024 * 1024
     public static let maxThumbnailDimension = 128
     public static let maxLinkHTMLBytes = 2 * 1024 * 1024
