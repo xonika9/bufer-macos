@@ -658,6 +658,45 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertTrue(delegate.panelController.isVisible)
     }
 
+    func testOpenHistoryBringsAlreadyVisiblePanelToFrontPreservingState() async throws {
+        _ = NSApplication.shared
+        let context = try makeContext()
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        delegate.contextOpenHistory()
+        XCTAssertTrue(delegate.panelController.isVisible)
+        delegate.historyViewModel.searchQuery = "keep-filter"
+        context.trust.trusted = true
+
+        let generationBefore = delegate.panelController.presentationGeneration
+        let focusBefore = delegate.historyViewModel.searchFocusRequestID
+
+        // Queue a stale resign-key dismissal right before openHistory() brings the panel to front.
+        delegate.panelController.windowDidResignKey(
+            Notification(name: NSWindow.didResignKeyNotification)
+        )
+        delegate.contextOpenHistory()
+
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertGreaterThan(delegate.panelController.presentationGeneration, generationBefore)
+        XCTAssertGreaterThan(delegate.historyViewModel.searchFocusRequestID, focusBefore)
+        XCTAssertEqual(delegate.historyViewModel.searchQuery, "keep-filter")
+        XCTAssertTrue(delegate.historyViewModel.isAccessibilityGranted)
+
+        // Also verify Settings -> Open History path brings an already-visible panel to front.
+        let generationBeforeSettingsOpen = delegate.panelController.presentationGeneration
+        delegate.settings.openHistory()
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertGreaterThan(
+            delegate.panelController.presentationGeneration,
+            generationBeforeSettingsOpen
+        )
+    }
+
     func testAppearancePropagationUpdatesPopoverPanelAndContent() throws {
         let context = try makeContext(initialConfig: BuferConfig(appearanceMode: .light))
         defer { cleanUp(context) }
