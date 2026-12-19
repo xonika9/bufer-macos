@@ -75,7 +75,7 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.sections.isEmpty)
         XCTAssertNil(viewModel.selectedItemID)
         XCTAssertEqual(viewModel.totalItemCount, 5)
-        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.clearHistory])
+        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.deleteRecent, .clearHistory])
 
         viewModel.searchQuery = ""
         viewModel.selectedFilter = .color
@@ -406,15 +406,16 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(
             actions.map(\.kind),
             [
-                .paste, .pasteWithoutFormatting, .copy, .quickLook,
-                .editContent, .rename, .togglePin, .openLink, .delete, .clearHistory
+                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy,
+                .share, .quickLook, .editContent, .rename, .togglePin, .openLink,
+                .delete, .deleteRecent, .clearHistory
             ]
         )
         XCTAssertEqual(
             actions.map(\.shortcutDisplay),
-            ["↵", "⇧ ↵", "⌘ C", "⌘ Y", "⌘ E", "⇧ ⌘ R", "⇧ ⌘ P", "⌘ O", "⌃ X", "⌃ ⇧ X"]
+            ["↵", "⇧ ↵", "⌥ ↵", "⌘ C", "", "⌘ Y", "⌘ E", "⇧ ⌘ R", "⇧ ⌘ P", "⌘ O", "⌃ X", "⇧ ⌘ X", "⌃ ⇧ X"]
         )
-        XCTAssertEqual(actions.filter(\.isDestructive).map(\.kind), [.delete, .clearHistory])
+        XCTAssertEqual(actions.filter(\.isDestructive).map(\.kind), [.delete, .deleteRecent, .clearHistory])
     }
 
     // MARK: - Delete
@@ -559,8 +560,9 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(
             viewModel.availableActions.map(\.kind),
             [
-                .paste, .pasteWithoutFormatting, .copy, .quickLook,
-                .editContent, .rename, .togglePin, .delete, .clearHistory
+                .paste, .pasteWithoutFormatting, .pasteAndKeepOpen, .copy,
+                .share, .quickLook, .editContent, .rename, .togglePin,
+                .delete, .deleteRecent, .clearHistory
             ]
         )
         let menuActionWhileClosed = await viewModel.performSelectedMenuAction()
@@ -575,8 +577,8 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.selectedActionIndex, 2)
         viewModel.moveActionSelection(delta: -10)
         XCTAssertEqual(viewModel.selectedActionIndex, 0)
-        viewModel.moveActionSelection(delta: 10)
-        XCTAssertEqual(viewModel.selectedActionIndex, 8)
+        viewModel.moveActionSelection(delta: 20)
+        XCTAssertEqual(viewModel.selectedActionIndex, 11)
 
         viewModel.toggleActionsMenu()
         XCTAssertFalse(viewModel.isActionsMenuOpen)
@@ -666,13 +668,13 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.selectedItem)
         XCTAssertNil(viewModel.selectedItemID)
         XCTAssertEqual(viewModel.totalItemCount, 1)
-        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.clearHistory])
+        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.deleteRecent, .clearHistory])
         let noMatchPrimary = await viewModel.performPrimaryAction()
         XCTAssertNil(noMatchPrimary)
 
         viewModel.toggleActionsMenu()
         XCTAssertTrue(viewModel.isActionsMenuOpen)
-        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.clearHistory])
+        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.deleteRecent, .clearHistory])
         viewModel.toggleActionsMenu()
         XCTAssertFalse(viewModel.isActionsMenuOpen)
 
@@ -1258,6 +1260,77 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertTrue(decodedLegacy.needsRefresh)
     }
 
+    @MainActor
+    func testActionsMenuSearchPasteKeepOpenSharePreviewAndDeleteRecent() async throws {
+        let directory = try makeDirectory()
+        let annotator = FakeImageAnnotator()
+        let sharer = FakeItemSharer()
+        let reopenRecorder = ClosePanelRecorder()
+        let harness = try makeHarness(
+            directory: directory,
+            trustInitially: true,
+            reopenPanel: reopenRecorder,
+            imageAnnotator: annotator,
+            itemSharer: sharer
+        )
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 77, localizedName: "Notes"))
+
+        // Note: viewModel "now" is 15:00 UTC.
+        let older = try recordText("Older item", source: nil, at: date(13, 0), in: harness.store)
+        let recent = try recordText("Recent item", source: nil, at: date(14, 57), in: harness.store)
+        let image = try recordImage(width: 64, height: 48, source: nil, at: date(14, 58), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.selectedItemID, image.id)
+
+        // Header reflects selected entry title and image actions carry Raycast OCR/QR/Preview shortcuts.
+        XCTAssertEqual(
+            viewModel.actionsMenuHeaderTitle,
+            String(format: appLocalized("entry.imageTitle", fallback: "Image (%d×%d)"), 64, 48)
+        )
+        let ocrAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .copyTextFromImage }))
+        XCTAssertEqual(ocrAction.shortcutDisplay, "⌥ ⌘ C")
+        let qrAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .copyTextFromQRCode }))
+        XCTAssertEqual(qrAction.shortcutDisplay, "⌥ ⇧ ⌘ C")
+        let previewAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .annotateInPreview }))
+        XCTAssertEqual(previewAction.shortcutDisplay, "⇧ ⌘ A")
+
+        // Search for actions filters the menu and executes the matched action.
+        viewModel.toggleActionsMenu()
+        viewModel.actionSearchQuery = previewAction.title
+        XCTAssertEqual(viewModel.filteredActions.map(\.kind), [.annotateInPreview])
+        let ranPreview = await viewModel.performSelectedMenuAction()
+        XCTAssertTrue(ranPreview)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertEqual(viewModel.actionSearchQuery, "")
+        XCTAssertEqual(annotator.openedNames, ["Bufer-64x48"])
+
+        // Share passes NSImage for images and String for text.
+        XCTAssertTrue(viewModel.performShare())
+        XCTAssertEqual(sharer.sharedBatches.count, 1)
+        XCTAssertTrue(sharer.sharedBatches.first?.first is NSImage)
+
+        viewModel.selectItem(recent.id)
+        XCTAssertTrue(viewModel.performShare())
+        XCTAssertEqual(sharer.sharedBatches.last?.first as? String, "Recent item")
+
+        // Paste and Keep Window Open pastes and invokes reopenPanel.
+        let keepOutcome = await viewModel.performPasteAndKeepOpen()
+        XCTAssertEqual(keepOutcome, .pasted)
+        XCTAssertEqual(harness.poster.postCount, 1)
+        XCTAssertEqual(reopenRecorder.count, 1)
+
+        // Delete Recent Entries (5 minutes) removes recent + image, keeps older.
+        XCTAssertEqual(viewModel.countRecentEntries(in: .fiveMinutes), 2)
+        viewModel.requestDeleteRecent()
+        XCTAssertTrue(viewModel.isDeleteRecentPresented)
+        XCTAssertTrue(viewModel.suppressesAutoDismiss)
+        let removedRecent = viewModel.confirmSelectedDeleteRecent()
+        XCTAssertEqual(removedRecent, 2)
+        XCTAssertFalse(viewModel.isDeleteRecentPresented)
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id])
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(
@@ -1292,7 +1365,10 @@ final class HistoryViewModelTests: XCTestCase {
         directory: URL,
         trustInitially: Bool = false,
         configProvider: @escaping () -> BuferConfig = { .default },
+        reopenPanel: ClosePanelRecorder = ClosePanelRecorder(),
         imageSaver: any ImageSaving = FakeImageSaver(),
+        imageAnnotator: any ImageAnnotating = FakeImageAnnotator(),
+        itemSharer: any ItemSharing = FakeItemSharer(),
         imageTextExtractor: any ImageTextExtracting = FakeImageTextExtractor(),
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil
     ) throws -> HistoryViewModelHarness {
@@ -1315,6 +1391,9 @@ final class HistoryViewModelTests: XCTestCase {
             closePanel: {
                 closePanel.count += 1
             },
+            reopenPanel: {
+                reopenPanel.count += 1
+            },
             suppressChangeCount: { _ in },
             sleep: { _ in },
             activationPollAttempts: 1,
@@ -1330,6 +1409,8 @@ final class HistoryViewModelTests: XCTestCase {
             urlOpener: urlOpener,
             fileRevealer: fileRevealer,
             imageSaver: imageSaver,
+            imageAnnotator: imageAnnotator,
+            itemSharer: itemSharer,
             imageTextExtractor: imageTextExtractor,
             linkMetadataFetcher: linkMetadataFetcher,
             now: { now },
@@ -1578,6 +1659,26 @@ private final class FakeImageSaver: ImageSaving {
     func savePNG(_ data: Data, suggestedName: String) -> Bool {
         savedNames.append(suggestedName)
         return succeeds && !data.isEmpty
+    }
+}
+
+@MainActor
+private final class FakeImageAnnotator: ImageAnnotating {
+    private(set) var openedNames: [String] = []
+
+    func openInPreview(_ data: Data, suggestedName: String) -> Bool {
+        openedNames.append(suggestedName)
+        return !data.isEmpty
+    }
+}
+
+@MainActor
+private final class FakeItemSharer: ItemSharing {
+    private(set) var sharedBatches: [[Any]] = []
+
+    func share(items: [Any]) -> Bool {
+        sharedBatches.append(items)
+        return !items.isEmpty
     }
 }
 

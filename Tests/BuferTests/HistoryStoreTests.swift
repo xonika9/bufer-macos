@@ -818,6 +818,31 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         _ = try store.delete(id: link.id)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
     }
+
+    func testDeleteRecentUnpinnedRemovesMatchingWindowAndPreservesOlderAndPinned() throws {
+        let (store, directory) = try makeStore()
+        let now = fixedDate(hour: 15, minute: 0)
+        let old = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "old"), config: .default, now: now.addingTimeInterval(-3600))
+        )
+        let recentPinned = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "recent-pinned"), config: .default, now: now.addingTimeInterval(-120))
+        )
+        _ = try store.togglePin(id: recentPinned.id, now: now.addingTimeInterval(-100))
+        let recentImage = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(imageData: makeTestPNG(width: 16, height: 16), imageIsPNG: true), config: .default, now: now.addingTimeInterval(-60))
+        )
+        XCTAssertNotNil(recentImage.image)
+
+        let cutoff = now.addingTimeInterval(-5 * 60)
+        XCTAssertEqual(store.countRecentUnpinned(since: cutoff), 1)
+        let removed = try store.deleteRecentUnpinned(since: cutoff)
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(Set(store.items.map(\.id)), Set([old.id, recentPinned.id]))
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+        XCTAssertEqual(Set(HistoryStore(directoryURL: directory).items.map(\.id)), Set([old.id, recentPinned.id]))
+    }
 }
 
 private final class RefusingMoveFileManager: FileManager, @unchecked Sendable {

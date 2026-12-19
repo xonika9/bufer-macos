@@ -25,84 +25,173 @@ struct HistoryKeycapView: View {
 
 struct ActionsMenuView: View {
     let model: HistoryViewModel
+    @FocusState private var isActionSearchFocused: Bool
 
     var body: some View {
-        let actions = model.availableActions
-        VStack(alignment: .leading, spacing: 2) {
-            Text(appLocalized("actions.menuTitle", fallback: "Actions"))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(AppTheme.textFaint)
-                .padding(.horizontal, 8)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
+        let actions = model.filteredActions
+        VStack(alignment: .leading, spacing: 0) {
+            Text(model.actionsMenuHeaderTitle)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.textSoft)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 14)
+                .padding(.top, 11)
+                .padding(.bottom, 6)
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
-                            Button {
-                                Task { @MainActor in
-                                    await model.performAction(action.kind)
+                    if actions.isEmpty {
+                        Text(appLocalized("actions.noMatches", fallback: "No matching actions"))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(AppTheme.textFaint)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                                if index > 0 && actions[index - 1].group != action.group {
+                                    Rectangle()
+                                        .fill(AppTheme.hairline)
+                                        .frame(height: 1)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
                                 }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: action.systemImage)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .frame(width: 16)
-                                        .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.textSoft)
-
-                                    Text(action.title)
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.text)
-                                        .lineLimit(1)
-
-                                    Spacer(minLength: 12)
-
-                                    if !action.shortcutKeys.isEmpty {
-                                        HStack(spacing: 3) {
-                                            ForEach(Array(action.shortcutKeys.enumerated()), id: \.offset) { _, key in
-                                                HistoryKeycapView(text: key)
-                                            }
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .frame(height: 30)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(index == model.selectedActionIndex ? AppTheme.selectionFill : Color.clear)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .id(index)
-                            .accessibilityIdentifier("history.action.\(action.id)")
-                            .accessibilityLabel(Text(action.title))
-                            .onHover { hovering in
-                                if hovering {
-                                    model.selectedActionIndex = index
-                                }
+                                actionRow(action, index: index)
+                                    .id(index)
                             }
                         }
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 6)
                     }
                 }
                 .scrollIndicators(.automatic)
-                .frame(maxHeight: min(CGFloat(actions.count) * 32, 330))
+                .frame(maxHeight: 288)
                 .onChange(of: model.selectedActionIndex) { _, newIndex in
                     proxy.scrollTo(newIndex, anchor: .center)
                 }
             }
+
+            Rectangle()
+                .fill(AppTheme.hairline)
+                .frame(height: 1)
+
+            HStack(spacing: 8) {
+                ZStack(alignment: .leading) {
+                    if model.actionSearchQuery.isEmpty {
+                        Text(appLocalized("actions.searchPlaceholder", fallback: "Search for actions…"))
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(AppTheme.textFaint)
+                            .lineLimit(1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+
+                    TextField(
+                        "",
+                        text: Binding(
+                            get: { model.actionSearchQuery },
+                            set: { model.actionSearchQuery = $0 }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(AppTheme.text)
+                    .focused($isActionSearchFocused)
+                    .accessibilityIdentifier("history.actionsSearchField")
+                    .accessibilityLabel(
+                        Text(appLocalized("actions.searchPlaceholder", fallback: "Search for actions…"))
+                    )
+                }
+
+                if !model.actionSearchQuery.isEmpty {
+                    Button {
+                        model.actionSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppTheme.textFaint)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
         }
-        .padding(6)
-        .frame(width: 316)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(width: 344)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+        .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
         .accessibilityIdentifier("history.actionsMenu")
+        .onAppear {
+            Task { @MainActor in
+                isActionSearchFocused = true
+            }
+        }
+    }
+
+    private func actionRow(_ action: HistoryActionItem, index: Int) -> some View {
+        Button {
+            Task { @MainActor in
+                await model.performAction(action.kind)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                actionIcon(for: action)
+                    .frame(width: 18, height: 18)
+
+                Text(action.title)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 12)
+
+                if !action.shortcutKeys.isEmpty {
+                    HStack(spacing: 3) {
+                        ForEach(Array(action.shortcutKeys.enumerated()), id: \.offset) { _, key in
+                            HistoryKeycapView(text: key)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(index == model.selectedActionIndex ? AppTheme.selectionFill : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("history.action.\(action.id)")
+        .accessibilityLabel(Text(action.title))
+        .onHover { hovering in
+            if hovering {
+                model.selectedActionIndex = index
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionIcon(for action: HistoryActionItem) -> some View {
+        if action.usesTargetAppIcon, let targetIcon = model.targetAppIcon {
+            Image(nsImage: targetIcon)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 18, height: 18)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        } else {
+            Image(systemName: action.systemImage)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.text)
+        }
     }
 }
 
@@ -627,5 +716,115 @@ struct ClearHistoryConfirmationView: View {
         )
         .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
         .accessibilityIdentifier("history.clearConfirmation")
+    }
+}
+
+struct DeleteRecentOverlayView: View {
+    let model: HistoryViewModel
+
+    var body: some View {
+        let windows = RecentDeleteWindow.allCases
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.danger)
+                Text(appLocalized("deleteRecent.title", fallback: "Delete Recent Entries"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.text)
+            }
+
+            Text(
+                appLocalized(
+                    "deleteRecent.message",
+                    fallback: "Choose a time range to remove unpinned entries. Pinned entries stay safe."
+                )
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(AppTheme.textSoft)
+            .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 3) {
+                ForEach(Array(windows.enumerated()), id: \.element.id) { index, window in
+                    let count = model.countRecentEntries(in: window)
+                    Button {
+                        _ = model.confirmDeleteRecent(window)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(windowTitle(window))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(count > 0 ? AppTheme.danger : AppTheme.textSoft)
+                            Spacer(minLength: 8)
+                            Text("\(count)")
+                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(AppTheme.textFaint)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.text.opacity(0.06), in: Capsule())
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(index == model.selectedDeleteRecentIndex ? AppTheme.selectionFill : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("history.deleteRecent.\(window.rawValue)")
+                    .onHover { hovering in
+                        if hovering {
+                            model.selectedDeleteRecentIndex = index
+                        }
+                    }
+                }
+            }
+
+            HStack {
+                Spacer(minLength: 0)
+                Button {
+                    model.cancelDeleteRecent()
+                } label: {
+                    Text(appLocalized("confirm.cancel", fallback: "Cancel"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.text)
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(AppTheme.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(AppTheme.lineStrong, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("history.deleteRecentCancelButton")
+            }
+        }
+        .padding(16)
+        .frame(width: 344)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
+        .accessibilityIdentifier("history.deleteRecentOverlay")
+    }
+
+    private func windowTitle(_ window: RecentDeleteWindow) -> String {
+        switch window {
+        case .fiveMinutes:
+            return appLocalized("deleteRecent.fiveMinutes", fallback: "Last 5 minutes")
+        case .fifteenMinutes:
+            return appLocalized("deleteRecent.fifteenMinutes", fallback: "Last 15 minutes")
+        case .oneHour:
+            return appLocalized("deleteRecent.oneHour", fallback: "Last hour")
+        case .twentyFourHours:
+            return appLocalized("deleteRecent.twentyFourHours", fallback: "Last 24 hours")
+        }
     }
 }

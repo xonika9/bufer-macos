@@ -307,6 +307,7 @@ final class PasteDispatcher {
     private let modifierChecker: any ModifierStateChecking
     private let eventPoster: any SyntheticPastePosting
     private let closePanel: @MainActor () -> Void
+    private let reopenPanel: @MainActor () -> Void
     private let suppressChangeCount: @MainActor (Int) -> Void
     private let sleep: @Sendable (Duration) async -> Void
     private let activationPollAttempts: Int
@@ -322,6 +323,7 @@ final class PasteDispatcher {
         modifierChecker: any ModifierStateChecking = SystemModifierStateChecker(),
         eventPoster: any SyntheticPastePosting = CGEventPastePoster(),
         closePanel: @escaping @MainActor () -> Void = {},
+        reopenPanel: @escaping @MainActor () -> Void = {},
         suppressChangeCount: @escaping @MainActor (Int) -> Void = { _ in },
         sleep: @escaping @Sendable (Duration) async -> Void = { duration in
             try? await Task.sleep(for: duration)
@@ -338,6 +340,7 @@ final class PasteDispatcher {
         self.modifierChecker = modifierChecker
         self.eventPoster = eventPoster
         self.closePanel = closePanel
+        self.reopenPanel = reopenPanel
         self.suppressChangeCount = suppressChangeCount
         self.sleep = sleep
         self.activationPollAttempts = activationPollAttempts
@@ -351,63 +354,27 @@ final class PasteDispatcher {
         item: ClipboardItem,
         plainTextOnly: Bool = false,
         mode: PasteMode = .paste,
-        target: TargetApplication?
+        target: TargetApplication?,
+        keepPanelOpen: Bool = false
     ) async -> PasteOutcome {
         let fullPayload = payloadLoader.loadPayload(for: item)
         let payload = plainTextOnly ? fullPayload.plainTextOnlyVariant() : fullPayload
-        guard let writtenChangeCount = pasteboard.write(payload) else {
-            return .failed
-        }
-        suppressChangeCount(writtenChangeCount)
-
-        guard mode == .paste else {
-            closePanel()
-            restoreFocus(to: target)
-            return .copiedOnly
-        }
-
-        guard trustChecker.isTrusted else {
-            closePanel()
-            restoreFocus(to: target)
-            return .copiedOnly
-        }
-
-        guard let target else {
-            closePanel()
-            return .copiedOnly
-        }
-
-        closePanel()
-
-        guard !activator.isTargetTerminated(target) else {
-            return .cancelled
-        }
-
-        activator.yieldActivation(to: target)
-        activator.requestActivation(of: target)
-
-        guard await waitForTargetFrontmost(target) else {
-            return .cancelled
-        }
-
-        guard await waitForModifiersToRelease(target: target) else {
-            return .cancelled
-        }
-
-        guard !activator.isTargetTerminated(target),
-              activator.isTargetFrontmost(target),
-              trustChecker.isTrusted,
-              pasteboard.changeCount == writtenChangeCount else {
-            return .cancelled
-        }
-
-        eventPoster.postCommandV()
-        return .pasted
+        return await dispatchPayload(
+            payload,
+            mode: mode,
+            target: target,
+            keepPanelOpen: keepPanelOpen
+        )
     }
 
     @discardableResult
     func paste(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
         await dispatch(item: item, plainTextOnly: false, mode: .paste, target: target)
+    }
+
+    @discardableResult
+    func pasteAndKeepOpen(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
+        await dispatch(item: item, plainTextOnly: false, mode: .paste, target: target, keepPanelOpen: true)
     }
 
     @discardableResult
@@ -424,7 +391,8 @@ final class PasteDispatcher {
         return await dispatchPayload(
             PasteboardPayload(imagePNGData: pngData),
             mode: .paste,
-            target: target
+            target: target,
+            keepPanelOpen: false
         )
     }
 
@@ -457,7 +425,8 @@ final class PasteDispatcher {
     private func dispatchPayload(
         _ payload: PasteboardPayload,
         mode: PasteMode,
-        target: TargetApplication?
+        target: TargetApplication?,
+        keepPanelOpen: Bool
     ) async -> PasteOutcome {
         guard let writtenChangeCount = pasteboard.write(payload) else {
             return .failed
@@ -465,25 +434,32 @@ final class PasteDispatcher {
         suppressChangeCount(writtenChangeCount)
 
         guard mode == .paste else {
-            closePanel()
-            restoreFocus(to: target)
+            if !keepPanelOpen {
+                closePanel()
+                restoreFocus(to: target)
+            }
             return .copiedOnly
         }
 
         guard trustChecker.isTrusted else {
-            closePanel()
-            restoreFocus(to: target)
+            if !keepPanelOpen {
+                closePanel()
+                restoreFocus(to: target)
+            }
             return .copiedOnly
         }
 
         guard let target else {
-            closePanel()
+            if !keepPanelOpen {
+                closePanel()
+            }
             return .copiedOnly
         }
 
         closePanel()
 
         guard !activator.isTargetTerminated(target) else {
+            if keepPanelOpen { reopenPanel() }
             return .cancelled
         }
 
@@ -491,10 +467,12 @@ final class PasteDispatcher {
         activator.requestActivation(of: target)
 
         guard await waitForTargetFrontmost(target) else {
+            if keepPanelOpen { reopenPanel() }
             return .cancelled
         }
 
         guard await waitForModifiersToRelease(target: target) else {
+            if keepPanelOpen { reopenPanel() }
             return .cancelled
         }
 
@@ -502,10 +480,15 @@ final class PasteDispatcher {
               activator.isTargetFrontmost(target),
               trustChecker.isTrusted,
               pasteboard.changeCount == writtenChangeCount else {
+            if keepPanelOpen { reopenPanel() }
             return .cancelled
         }
 
         eventPoster.postCommandV()
+        if keepPanelOpen {
+            await sleep(.milliseconds(120))
+            reopenPanel()
+        }
         return .pasted
     }
 

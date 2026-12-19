@@ -40,6 +40,27 @@ private final class PanelCloser {
     func close() {
         controller?.hide(restoreFocus: false)
     }
+
+    func reopen() {
+        controller?.reappearPreservingState()
+    }
+}
+
+@MainActor
+private final class PanelItemSharer: NSObject, ItemSharing, @MainActor NSSharingServicePickerDelegate {
+    weak var controller: ClipboardPanelController?
+
+    @discardableResult
+    func share(items: [Any]) -> Bool {
+        guard !items.isEmpty, let controller else {
+            return false
+        }
+        return controller.presentSharePicker(items: items, delegate: self)
+    }
+
+    func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+        controller?.handleSharePickerDismissed(choseService: service != nil)
+    }
 }
 
 @MainActor
@@ -52,6 +73,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private let panel: ClipboardHistoryPanel
     private let visualEffectView: NSVisualEffectView
     private let panelCloser: PanelCloser?
+    private let panelSharer: PanelItemSharer?
     private let hostingView: NSHostingView<ClipboardHistoryView>
     private var appearanceMode: AppearanceMode
     private(set) var savedPanelOrigin: PanelOrigin?
@@ -60,6 +82,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private var hasPendingOriginSave = false
     private var pendingOriginSaveTask: Task<Void, Never>?
     private var previousApplication: NSRunningApplication?
+    private var suspendedPreviousApplication: NSRunningApplication?
+    private var activeSharePicker: NSSharingServicePicker?
     private var keyMonitor: Any?
     private var resignActiveObserver: (any NSObjectProtocol)?
 
@@ -71,6 +95,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         urlOpener: any URLOpening = SystemURLOpener(),
         fileRevealer: any FileRevealing = SystemFileRevealer(),
         imageSaver: any ImageSaving = SystemImageSaver(),
+        imageAnnotator: any ImageAnnotating = SystemImageAnnotator(),
+        itemSharer: (any ItemSharing)? = nil,
         imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         pasteDispatcher: PasteDispatcher? = nil,
@@ -89,8 +115,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             payloadLoader: HistoryStorePastePayloadLoader(store: store),
             closePanel: { [weak closer] in
                 closer?.close()
+            },
+            reopenPanel: { [weak closer] in
+                closer?.reopen()
             }
         )
+        let defaultSharer: PanelItemSharer? = itemSharer == nil ? PanelItemSharer() : nil
         let model = HistoryViewModel(
             store: store,
             accessibilityChecker: accessibilityChecker,
@@ -98,6 +128,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             urlOpener: urlOpener,
             fileRevealer: fileRevealer,
             imageSaver: imageSaver,
+            imageAnnotator: imageAnnotator,
+            itemSharer: itemSharer ?? defaultSharer ?? NoopItemSharer(),
             imageTextExtractor: imageTextExtractor,
             linkMetadataFetcher: linkMetadataFetcher,
             now: now,
@@ -106,6 +138,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         )
         self.viewModel = model
         self.panelCloser = closer
+        self.panelSharer = defaultSharer
 
         let panel = ClipboardHistoryPanel(size: Self.panelSize)
         self.panel = panel
@@ -117,6 +150,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         super.init()
 
         closer?.controller = self
+        defaultSharer?.controller = self
         configurePanel(panel, effect: effect, hosting: hosting)
         applyAppearance(appearance)
     }
@@ -149,6 +183,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     func show(previousApplication: NSRunningApplication?) {
         self.previousApplication = previousApplication
+        self.suspendedPreviousApplication = previousApplication
         let target = previousApplication.map { TargetApplication(runningApplication: $0) }
         viewModel.prepareForPresentation(target: target)
         applyAppearance(appearanceMode)
@@ -161,20 +196,69 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         viewModel.requestSearchFocus()
     }
 
+    func reappearPreservingState() {
+        if previousApplication == nil {
+            previousApplication = suspendedPreviousApplication
+        }
+        if let prev = previousApplication {
+            viewModel.setTargetApplication(TargetApplication(runningApplication: prev))
+        }
+        applyAppearance(appearanceMode)
+        positionPanel()
+        panel.invalidateShadow()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        installKeyMonitor()
+        installResignActiveObserver()
+    }
+
     func hide(restoreFocus: Bool = false) {
         removeKeyMonitor()
         removeResignActiveObserver()
         flushSavedPanelOrigin()
+        viewModel.isSharePickerPresented = false
+        activeSharePicker = nil
         viewModel.dismissOverlays()
         viewModel.releaseFullImageCache()
         panel.orderOut(nil)
         let targetApp = previousApplication
+        if !restoreFocus {
+            suspendedPreviousApplication = targetApp
+        } else {
+            suspendedPreviousApplication = nil
+        }
         previousApplication = nil
         guard restoreFocus, let targetApp, !targetApp.isTerminated else {
             return
         }
         NSApp.yieldActivation(to: targetApp)
         _ = targetApp.activate(from: .current, options: [])
+    }
+
+    func presentSharePicker(items: [Any], delegate: NSSharingServicePickerDelegate) -> Bool {
+        guard panel.isVisible else {
+            return false
+        }
+        let picker = NSSharingServicePicker(items: items)
+        picker.delegate = delegate
+        activeSharePicker = picker
+        viewModel.isSharePickerPresented = true
+        let anchorRect = NSRect(
+            x: max(16, visualEffectView.bounds.maxX - 96),
+            y: 54,
+            width: 1,
+            height: 1
+        )
+        picker.show(relativeTo: anchorRect, of: visualEffectView, preferredEdge: .maxY)
+        return true
+    }
+
+    func handleSharePickerDismissed(choseService: Bool) {
+        viewModel.isSharePickerPresented = false
+        activeSharePicker = nil
+        if choseService {
+            hide(restoreFocus: false)
+        }
     }
 
     func flushSavedPanelOrigin() {
@@ -468,15 +552,20 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     enum PanelCommand: Equatable {
         case paste
         case pasteSecondary
+        case pasteAndKeepOpen
         case copy
+        case copyTextFromImage
+        case copyTextFromQRCode
         case togglePin
         case openOrReveal
         case delete
+        case deleteRecent
         case clearHistory
         case quickLook
         case editContent
         case rename
         case saveImage
+        case annotateInPreview
         case openSettings
     }
 
@@ -495,6 +584,26 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 viewModel.cancelClearHistory()
             } else if isReturn && modifiers.isEmpty {
                 _ = viewModel.confirmClearHistory()
+            }
+            return true
+        }
+
+        if viewModel.isDeleteRecentPresented {
+            if isEscape {
+                viewModel.cancelDeleteRecent()
+                return true
+            }
+            if modifiers.isEmpty && keyCode == 126 {
+                viewModel.moveDeleteRecentSelection(delta: -1)
+                return true
+            }
+            if modifiers.isEmpty && keyCode == 125 {
+                viewModel.moveDeleteRecentSelection(delta: 1)
+                return true
+            }
+            if isReturn && modifiers.isEmpty {
+                _ = viewModel.confirmSelectedDeleteRecent()
+                return true
             }
             return true
         }
@@ -552,8 +661,16 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
 
         if viewModel.isActionsMenuOpen {
-            if isEscape || (keyCode == 40 && modifiers == .command) {
-                viewModel.isActionsMenuOpen = false
+            if isEscape {
+                if !viewModel.actionSearchQuery.isEmpty {
+                    viewModel.actionSearchQuery = ""
+                } else {
+                    viewModel.toggleActionsMenu()
+                }
+                return true
+            }
+            if keyCode == 40 && modifiers == .command {
+                viewModel.toggleActionsMenu()
                 return true
             }
             if modifiers.isEmpty && keyCode == 126 {
@@ -641,6 +758,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             if modifiers == .shift {
                 return .pasteSecondary
             }
+            if modifiers == .option {
+                return .pasteAndKeepOpen
+            }
             if modifiers.isEmpty {
                 return .paste
             }
@@ -654,6 +774,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             }
             return .copy
         }
+        if keyCode == 8 && modifiers == [.option, .command] {
+            return .copyTextFromImage
+        }
+        if keyCode == 8 && modifiers == [.option, .shift, .command] {
+            return .copyTextFromQRCode
+        }
         if keyCode == 35 && modifiers == [.command, .shift] {
             return .togglePin
         }
@@ -662,6 +788,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
         if keyCode == 7 && modifiers == .control {
             return .delete
+        }
+        if keyCode == 7 && modifiers == [.shift, .command] {
+            return .deleteRecent
         }
         if keyCode == 7 && modifiers == [.control, .shift] {
             return .clearHistory
@@ -678,6 +807,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         if keyCode == 1 && modifiers == .command {
             return .saveImage
         }
+        if keyCode == 0 && modifiers == [.shift, .command] {
+            return .annotateInPreview
+        }
         if keyCode == 43 && modifiers == .command {
             return .openSettings
         }
@@ -687,6 +819,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private func execute(_ command: PanelCommand) {
         if viewModel.isActionsMenuOpen {
             viewModel.isActionsMenuOpen = false
+            viewModel.actionSearchQuery = ""
         }
         switch command {
         case .paste:
@@ -701,9 +834,21 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     _ = await viewModel.performPasteWithoutFormatting()
                 }
             }
+        case .pasteAndKeepOpen:
+            Task { @MainActor in
+                _ = await viewModel.performPasteAndKeepOpen()
+            }
         case .copy:
             Task { @MainActor in
                 _ = await viewModel.performCopy()
+            }
+        case .copyTextFromImage:
+            Task { @MainActor in
+                _ = await viewModel.performCopyTextFromImage()
+            }
+        case .copyTextFromQRCode:
+            Task { @MainActor in
+                _ = await viewModel.performCopyTextFromQRCode()
             }
         case .togglePin:
             viewModel.performTogglePin()
@@ -711,6 +856,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             viewModel.performOpenOrReveal()
         case .delete:
             viewModel.performDeleteSelected()
+        case .deleteRecent:
+            viewModel.requestDeleteRecent()
         case .clearHistory:
             viewModel.requestClearHistory()
         case .quickLook:
@@ -721,6 +868,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             viewModel.beginRename()
         case .saveImage:
             _ = viewModel.performSaveImage()
+        case .annotateInPreview:
+            _ = viewModel.performAnnotateInPreview()
         case .openSettings:
             viewModel.openSettings()
         }

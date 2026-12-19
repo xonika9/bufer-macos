@@ -126,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             trustChecker: accessibilityChecker,
             payloadLoader: HistoryStorePastePayloadLoader(store: historyStore),
             closePanel: { closeRelay.close() },
+            reopenPanel: { closeRelay.reopen() },
             suppressChangeCount: { [weak clipboardMonitor] changeCount in
                 clipboardMonitor?.suppressChangeCount(changeCount)
             }
@@ -858,5 +859,9 @@ private final class PanelCloseRelay {
 
     func close() {
         controller?.hide(restoreFocus: false)
+    }
+
+    func reopen() {
+        controller?.reappearPreservingState()
     }
 }

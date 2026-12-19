@@ -440,6 +440,35 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Counts unpinned entries copied at or after `cutoff`.
+    public func countRecentUnpinned(since cutoff: Date) -> Int {
+        lock.withLock {
+            storedItems.reduce(into: 0) { count, item in
+                if !item.isPinned && item.lastCopiedAt >= cutoff {
+                    count += 1
+                }
+            }
+        }
+    }
+
+    /// Removes unpinned entries copied at or after `cutoff` and deletes their unreferenced blobs.
+    @discardableResult
+    public func deleteRecentUnpinned(since cutoff: Date) throws -> Int {
+        try lock.withLock {
+            clearGeneration &+= 1
+            let previousItems = storedItems
+            let removed = storedItems.filter { !$0.isPinned && $0.lastCopiedAt >= cutoff }
+            guard !removed.isEmpty else {
+                return 0
+            }
+            let removedIDs = Set(removed.map(\.id))
+            storedItems.removeAll { removedIDs.contains($0.id) }
+            try persistOrRollbackLocked(previousItems: previousItems)
+            deleteBlobsLocked(for: removed)
+            return removed.count
+        }
+    }
+
     /// Enforces the configured count and age limits on unpinned entries only.
     @discardableResult
     public func applyRetention(config: BuferConfig = .default, now: Date = Date()) throws -> Int {

@@ -67,16 +67,21 @@
 /* Меню действий */
 
 "actions.menuTitle" = "Действия";
+"actions.searchPlaceholder" = "Поиск действий…";
+"actions.noMatches" = "Подходящих действий нет";
 "actions.paste" = "Вставить";
 "actions.pastePlainText" = "Вставить без форматирования";
 "actions.pasteAsPNG" = "Вставить как PNG";
+"actions.pasteKeepOpen" = "Вставить и не закрывать окно";
 "actions.copy" = "Копировать";
+"actions.share" = "Поделиться…";
 "actions.copyHex" = "Копировать HEX";
 "actions.copyRGB" = "Копировать RGB";
 "actions.copyHSL" = "Копировать HSL";
 "actions.copyTextFromImage" = "Копировать текст с изображения";
 "actions.copyTextFromQRCode" = "Копировать текст из QR-кода";
 "actions.saveImage" = "Сохранить изображение…";
+"actions.annotateInPreview" = "Открыть в Просмотре";
 "actions.quickLook" = "Быстрый просмотр";
 "actions.editContent" = "Редактировать содержимое…";
 "actions.rename" = "Переименовать…";
@@ -86,7 +91,17 @@
 "actions.composeEmail" = "Написать письмо";
 "actions.showInFinder" = "Показать в Finder";
 "actions.delete" = "Удалить запись";
+"actions.deleteRecent" = "Удалить недавние записи…";
 "actions.clearHistory" = "Очистить историю";
+
+/* Удаление недавних записей */
+
+"deleteRecent.title" = "Удалить недавние записи";
+"deleteRecent.message" = "Выберите период для удаления незакреплённых записей. Закреплённые останутся.";
+"deleteRecent.fiveMinutes" = "За последние 5 минут";
+"deleteRecent.fifteenMinutes" = "За последние 15 минут";
+"deleteRecent.oneHour" = "За последний час";
+"deleteRecent.twentyFourHours" = "За последние 24 часа";
 
 /* Редакторы, быстрый просмотр и статусы */
 

@@ -67,16 +67,21 @@
 /* Actions menu */
 
 "actions.menuTitle" = "Actions";
+"actions.searchPlaceholder" = "Search for actions…";
+"actions.noMatches" = "No matching actions";
 "actions.paste" = "Paste";
 "actions.pastePlainText" = "Paste Without Formatting";
 "actions.pasteAsPNG" = "Paste as PNG";
+"actions.pasteKeepOpen" = "Paste and Keep Window Open";
 "actions.copy" = "Copy";
+"actions.share" = "Share…";
 "actions.copyHex" = "Copy HEX";
 "actions.copyRGB" = "Copy RGB";
 "actions.copyHSL" = "Copy HSL";
 "actions.copyTextFromImage" = "Copy Text from Image";
 "actions.copyTextFromQRCode" = "Copy Text from QR Code";
 "actions.saveImage" = "Save Image…";
+"actions.annotateInPreview" = "Annotate in Preview";
 "actions.quickLook" = "Quick Look";
 "actions.editContent" = "Edit Content…";
 "actions.rename" = "Rename…";
@@ -86,7 +91,17 @@
 "actions.composeEmail" = "Compose Email";
 "actions.showInFinder" = "Show in Finder";
 "actions.delete" = "Delete Entry";
+"actions.deleteRecent" = "Delete Recent Entries…";
 "actions.clearHistory" = "Clear History";
+
+/* Delete recent entries */
+
+"deleteRecent.title" = "Delete Recent Entries";
+"deleteRecent.message" = "Choose a time range to remove unpinned entries. Pinned entries stay safe.";
+"deleteRecent.fiveMinutes" = "Last 5 minutes";
+"deleteRecent.fifteenMinutes" = "Last 15 minutes";
+"deleteRecent.oneHour" = "Last hour";
+"deleteRecent.twentyFourHours" = "Last 24 hours";
 
 /* Inline editors, Quick Look, and transient status */
 

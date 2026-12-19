@@ -104,6 +104,16 @@ struct ClipboardHistoryView: View {
             }
         }
         .overlay {
+            if model.isDeleteRecentPresented {
+                ZStack {
+                    Color.black.opacity(0.18)
+                        .ignoresSafeArea()
+                    DeleteRecentOverlayView(model: model)
+                }
+                .accessibilityIdentifier("history.deleteRecentContainer")
+            }
+        }
+        .overlay {
             if model.isClearConfirmationPresented {
                 ZStack {
                     Color.black.opacity(0.18)
@@ -124,6 +134,7 @@ struct ClipboardHistoryView: View {
         .animation(.easeOut(duration: 0.12), value: model.isQuickLookPresented)
         .animation(.easeOut(duration: 0.12), value: model.isRenameOverlayPresented)
         .animation(.easeOut(duration: 0.12), value: model.isEditOverlayPresented)
+        .animation(.easeOut(duration: 0.12), value: model.isDeleteRecentPresented)
         .animation(.easeOut(duration: 0.12), value: model.isClearConfirmationPresented)
         .animation(.easeOut(duration: 0.14), value: model.statusBannerMessage)
         .onAppear {

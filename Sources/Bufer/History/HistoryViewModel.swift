@@ -51,17 +51,118 @@ final class SystemImageSaver: ImageSaving {
     }
 }
 
+@MainActor
+protocol ImageAnnotating: AnyObject {
+    @discardableResult
+    func openInPreview(_ data: Data, suggestedName: String) -> Bool
+}
+
+@MainActor
+final class SystemImageAnnotator: ImageAnnotating {
+    private let workspace: NSWorkspace
+    private let fileManager: FileManager
+
+    init(workspace: NSWorkspace = .shared, fileManager: FileManager = .default) {
+        self.workspace = workspace
+        self.fileManager = fileManager
+    }
+
+    @discardableResult
+    func openInPreview(_ data: Data, suggestedName: String) -> Bool {
+        guard !data.isEmpty else {
+            return false
+        }
+        let tempDir = fileManager.temporaryDirectory.appendingPathComponent("bufer-preview", isDirectory: true)
+        do {
+            try fileManager.createDirectory(
+                at: tempDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let safeBase = Self.sanitizedFilename(suggestedName)
+            let uniqueSuffix = String(UUID().uuidString.prefix(8))
+            let fileURL = tempDir.appendingPathComponent("\(safeBase)-\(uniqueSuffix).png", isDirectory: false)
+            try data.write(to: fileURL, options: .atomic)
+            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+
+            if let previewURL = workspace.urlForApplication(withBundleIdentifier: "com.apple.Preview") {
+                workspace.open([fileURL], withApplicationAt: previewURL, configuration: NSWorkspace.OpenConfiguration())
+                return true
+            }
+            return workspace.open(fileURL)
+        } catch {
+            return false
+        }
+    }
+
+    private static func sanitizedFilename(_ raw: String) -> String {
+        let filtered = raw.unicodeScalars.map { scalar -> Character in
+            let isAllowed = (scalar >= "A" && scalar <= "Z")
+                || (scalar >= "a" && scalar <= "z")
+                || (scalar >= "0" && scalar <= "9")
+                || scalar == "-" || scalar == "_"
+            return isAllowed ? Character(scalar) : "-"
+        }
+        let collapsed = String(filtered).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return collapsed.isEmpty ? "Bufer-Image" : String(collapsed.prefix(48))
+    }
+}
+
+@MainActor
+protocol ItemSharing: AnyObject {
+    @discardableResult
+    func share(items: [Any]) -> Bool
+}
+
+@MainActor
+final class NoopItemSharer: ItemSharing {
+    func share(items: [Any]) -> Bool {
+        false
+    }
+}
+
+enum RecentDeleteWindow: String, CaseIterable, Identifiable, Sendable {
+    case fiveMinutes
+    case fifteenMinutes
+    case oneHour
+    case twentyFourHours
+
+    var id: String { rawValue }
+
+    var duration: TimeInterval {
+        switch self {
+        case .fiveMinutes:
+            return 5 * 60
+        case .fifteenMinutes:
+            return 15 * 60
+        case .oneHour:
+            return 60 * 60
+        case .twentyFourHours:
+            return 24 * 60 * 60
+        }
+    }
+}
+
+enum HistoryActionGroup: Int, Sendable, Hashable {
+    case primary
+    case secondary
+    case destructive
+}
+
 enum HistoryActionKind: String, CaseIterable, Sendable, Hashable {
     case paste
     case pasteWithoutFormatting
     case pasteAsPNG
+    case pasteAndKeepOpen
     case copy
+    case share
     case copyColorHEX
     case copyColorRGB
     case copyColorHSL
     case copyTextFromImage
     case copyTextFromQRCode
     case saveImage
+    case annotateInPreview
     case quickLook
     case editContent
     case rename
@@ -70,6 +171,7 @@ enum HistoryActionKind: String, CaseIterable, Sendable, Hashable {
     case composeEmail
     case revealInFinder
     case delete
+    case deleteRecent
     case clearHistory
 }
 
@@ -79,6 +181,26 @@ struct HistoryActionItem: Identifiable, Equatable {
     let systemImage: String
     let shortcutKeys: [String]
     let isDestructive: Bool
+    let group: HistoryActionGroup
+    let usesTargetAppIcon: Bool
+
+    init(
+        kind: HistoryActionKind,
+        title: String,
+        systemImage: String,
+        shortcutKeys: [String],
+        isDestructive: Bool,
+        group: HistoryActionGroup = .secondary,
+        usesTargetAppIcon: Bool = false
+    ) {
+        self.kind = kind
+        self.title = title
+        self.systemImage = systemImage
+        self.shortcutKeys = shortcutKeys
+        self.isDestructive = isDestructive
+        self.group = group
+        self.usesTargetAppIcon = usesTargetAppIcon
+    }
 
     var id: String {
         kind.rawValue
@@ -119,16 +241,27 @@ final class HistoryViewModel {
         }
     }
     var isActionsMenuOpen: Bool = false
+    var actionSearchQuery: String = "" {
+        didSet {
+            if actionSearchQuery != oldValue {
+                selectedActionIndex = 0
+                clampActionSelection()
+            }
+        }
+    }
     var selectedActionIndex: Int = 0
     var isFilterMenuOpen: Bool = false
     var selectedFilterIndex: Int = 0
     var isClearConfirmationPresented: Bool = false
+    var isDeleteRecentPresented: Bool = false
+    var selectedDeleteRecentIndex: Int = 0
     var isQuickLookPresented: Bool = false
     var isRenameOverlayPresented: Bool = false
     var renameDraft: String = ""
     var isEditOverlayPresented: Bool = false
     var editDraft: String = ""
     private(set) var isSavePanelPresented: Bool = false
+    var isSharePickerPresented: Bool = false
     private(set) var statusBannerMessage: String?
 
     var targetAppName: String?
@@ -139,12 +272,14 @@ final class HistoryViewModel {
     @ObservationIgnored let store: HistoryStore
     @ObservationIgnored var targetApplication: TargetApplication?
     @ObservationIgnored var onOpenSettings: (() -> Void)?
+    @ObservationIgnored var itemSharer: any ItemSharing
 
     @ObservationIgnored private let accessibilityChecker: any AccessibilityTrustChecking
     @ObservationIgnored private let pasteDispatcher: PasteDispatcher
     @ObservationIgnored private let urlOpener: any URLOpening
     @ObservationIgnored private let fileRevealer: any FileRevealing
     @ObservationIgnored private let imageSaver: any ImageSaving
+    @ObservationIgnored private let imageAnnotator: any ImageAnnotating
     @ObservationIgnored private let imageTextExtractor: any ImageTextExtracting
     @ObservationIgnored private let linkMetadataFetcher: (any LinkMetadataFetching)?
     @ObservationIgnored private let now: () -> Date
@@ -180,6 +315,8 @@ final class HistoryViewModel {
         urlOpener: any URLOpening = SystemURLOpener(),
         fileRevealer: any FileRevealing = SystemFileRevealer(),
         imageSaver: any ImageSaving = SystemImageSaver(),
+        imageAnnotator: any ImageAnnotating = SystemImageAnnotator(),
+        itemSharer: any ItemSharing = NoopItemSharer(),
         imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         now: @escaping () -> Date = { Date() },
@@ -192,6 +329,8 @@ final class HistoryViewModel {
         self.urlOpener = urlOpener
         self.fileRevealer = fileRevealer
         self.imageSaver = imageSaver
+        self.imageAnnotator = imageAnnotator
+        self.itemSharer = itemSharer
         self.imageTextExtractor = imageTextExtractor
         self.linkMetadataFetcher = linkMetadataFetcher
         self.now = now
@@ -223,9 +362,52 @@ final class HistoryViewModel {
 
     var suppressesAutoDismiss: Bool {
         isClearConfirmationPresented
+            || isDeleteRecentPresented
             || isRenameOverlayPresented
             || isEditOverlayPresented
             || isSavePanelPresented
+            || isSharePickerPresented
+    }
+
+    var targetAppIcon: NSImage? {
+        if let icon = targetApplication?.runningApplication?.icon {
+            return icon
+        }
+        if let bundleID = targetApplication?.bundleIdentifier, !bundleID.isEmpty {
+            return appIcon(for: ClipboardSourceApp(bundleIdentifier: bundleID, name: targetAppName ?? ""))
+        }
+        return nil
+    }
+
+    var actionsMenuHeaderTitle: String {
+        guard let item = selectedItem else {
+            return appLocalized("actions.menuTitle", fallback: "Actions")
+        }
+        if item.hasCustomTitle {
+            return item.displayTitle
+        }
+        if item.type == .image, let image = item.image {
+            let format = appLocalized("entry.imageTitle", fallback: "Image (%d×%d)")
+            return String(format: format, image.width, image.height)
+        }
+        if item.type == .text, item.plainText == nil {
+            return appLocalized("entry.richText.title", fallback: "Formatted text")
+        }
+        return item.title
+    }
+
+    var filteredActions: [HistoryActionItem] {
+        let all = availableActions
+        let trimmed = actionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return all
+        }
+        let terms = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        return all.filter { action in
+            terms.allSatisfy { term in
+                action.title.localizedStandardContains(term)
+            }
+        }
     }
 
     var primaryActionTitle: String {
@@ -242,18 +424,32 @@ final class HistoryViewModel {
     var availableActions: [HistoryActionItem] {
         guard let item = selectedItem else {
             if totalItemCount > 0 {
-                return [clearHistoryAction()]
+                return [deleteRecentAction(), clearHistoryAction()]
             }
             return []
+        }
+
+        let pasteTitle: String
+        if isAccessibilityGranted,
+           let name = targetAppName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            pasteTitle = String(
+                format: appLocalized("history.action.pasteTo", fallback: "Paste to %@"),
+                name
+            )
+        } else {
+            pasteTitle = appLocalized("actions.paste", fallback: "Paste")
         }
 
         var actions: [HistoryActionItem] = [
             HistoryActionItem(
                 kind: .paste,
-                title: appLocalized("actions.paste", fallback: "Paste"),
+                title: pasteTitle,
                 systemImage: "doc.on.clipboard",
                 shortcutKeys: ["↵"],
-                isDestructive: false
+                isDestructive: false,
+                group: .primary,
+                usesTargetAppIcon: true
             )
         ]
 
@@ -264,7 +460,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting"),
                     systemImage: "doc.plaintext",
                     shortcutKeys: ["⇧", "↵"],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .primary
                 )
             )
         }
@@ -276,10 +473,23 @@ final class HistoryViewModel {
                     title: appLocalized("actions.pasteAsPNG", fallback: "Paste as PNG"),
                     systemImage: "photo.on.rectangle",
                     shortcutKeys: ["⇧", "↵"],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .primary
                 )
             )
         }
+
+        actions.append(
+            HistoryActionItem(
+                kind: .pasteAndKeepOpen,
+                title: appLocalized("actions.pasteKeepOpen", fallback: "Paste and Keep Window Open"),
+                systemImage: "doc.on.clipboard",
+                shortcutKeys: ["⌥", "↵"],
+                isDestructive: false,
+                group: .primary,
+                usesTargetAppIcon: true
+            )
+        )
 
         actions.append(
             HistoryActionItem(
@@ -287,7 +497,19 @@ final class HistoryViewModel {
                 title: appLocalized("actions.copy", fallback: "Copy"),
                 systemImage: "doc.on.doc",
                 shortcutKeys: ["⌘", "C"],
-                isDestructive: false
+                isDestructive: false,
+                group: .primary
+            )
+        )
+
+        actions.append(
+            HistoryActionItem(
+                kind: .share,
+                title: appLocalized("actions.share", fallback: "Share…"),
+                systemImage: "square.and.arrow.up",
+                shortcutKeys: [],
+                isDestructive: false,
+                group: .secondary
             )
         )
 
@@ -298,7 +520,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.copyHex", fallback: "Copy HEX"),
                     systemImage: "number",
                     shortcutKeys: [],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
             actions.append(
@@ -307,7 +530,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.copyRGB", fallback: "Copy RGB"),
                     systemImage: "paintpalette",
                     shortcutKeys: [],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
             actions.append(
@@ -316,7 +540,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.copyHSL", fallback: "Copy HSL"),
                     systemImage: "circle.lefthalf.filled",
                     shortcutKeys: [],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
         }
@@ -324,20 +549,12 @@ final class HistoryViewModel {
         if item.type == .image {
             actions.append(
                 HistoryActionItem(
-                    kind: .copyTextFromImage,
-                    title: appLocalized("actions.copyTextFromImage", fallback: "Copy Text from Image"),
-                    systemImage: "text.viewfinder",
-                    shortcutKeys: [],
-                    isDestructive: false
-                )
-            )
-            actions.append(
-                HistoryActionItem(
-                    kind: .copyTextFromQRCode,
-                    title: appLocalized("actions.copyTextFromQRCode", fallback: "Copy Text from QR Code"),
-                    systemImage: "qrcode.viewfinder",
-                    shortcutKeys: [],
-                    isDestructive: false
+                    kind: .annotateInPreview,
+                    title: appLocalized("actions.annotateInPreview", fallback: "Annotate in Preview"),
+                    systemImage: "pencil.tip.crop.circle",
+                    shortcutKeys: ["⇧", "⌘", "A"],
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
             actions.append(
@@ -346,7 +563,28 @@ final class HistoryViewModel {
                     title: appLocalized("actions.saveImage", fallback: "Save Image…"),
                     systemImage: "square.and.arrow.down",
                     shortcutKeys: ["⌘", "S"],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
+                )
+            )
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyTextFromImage,
+                    title: appLocalized("actions.copyTextFromImage", fallback: "Copy Text from Image"),
+                    systemImage: "text.viewfinder",
+                    shortcutKeys: ["⌥", "⌘", "C"],
+                    isDestructive: false,
+                    group: .secondary
+                )
+            )
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyTextFromQRCode,
+                    title: appLocalized("actions.copyTextFromQRCode", fallback: "Copy Text from QR Code"),
+                    systemImage: "qrcode.viewfinder",
+                    shortcutKeys: ["⌥", "⇧", "⌘", "C"],
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
         }
@@ -357,7 +595,8 @@ final class HistoryViewModel {
                 title: appLocalized("actions.quickLook", fallback: "Quick Look"),
                 systemImage: "eye",
                 shortcutKeys: ["⌘", "Y"],
-                isDestructive: false
+                isDestructive: false,
+                group: .secondary
             )
         )
 
@@ -368,7 +607,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.editContent", fallback: "Edit Content…"),
                     systemImage: "pencil",
                     shortcutKeys: ["⌘", "E"],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
         }
@@ -379,7 +619,8 @@ final class HistoryViewModel {
                 title: appLocalized("actions.rename", fallback: "Rename…"),
                 systemImage: "character.cursor.ibeam",
                 shortcutKeys: ["⇧", "⌘", "R"],
-                isDestructive: false
+                isDestructive: false,
+                group: .secondary
             )
         )
 
@@ -391,7 +632,8 @@ final class HistoryViewModel {
                     : appLocalized("actions.pin", fallback: "Pin"),
                 systemImage: item.isPinned ? "pin.slash" : "pin",
                 shortcutKeys: ["⇧", "⌘", "P"],
-                isDestructive: false
+                isDestructive: false,
+                group: .secondary
             )
         )
 
@@ -402,7 +644,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.openLink", fallback: "Open Link"),
                     systemImage: "arrow.up.right.square",
                     shortcutKeys: ["⌘", "O"],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
         }
@@ -414,7 +657,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.composeEmail", fallback: "Compose Email"),
                     systemImage: "envelope",
                     shortcutKeys: ["⌘", "O"],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
         }
@@ -426,7 +670,8 @@ final class HistoryViewModel {
                     title: appLocalized("actions.showInFinder", fallback: "Show in Finder"),
                     systemImage: "folder",
                     shortcutKeys: ["⌘", "O"],
-                    isDestructive: false
+                    isDestructive: false,
+                    group: .secondary
                 )
             )
         }
@@ -437,9 +682,11 @@ final class HistoryViewModel {
                 title: appLocalized("actions.delete", fallback: "Delete Entry"),
                 systemImage: "trash",
                 shortcutKeys: ["⌃", "X"],
-                isDestructive: true
+                isDestructive: true,
+                group: .destructive
             )
         )
+        actions.append(deleteRecentAction())
         actions.append(clearHistoryAction())
         return actions
     }
@@ -544,8 +791,10 @@ final class HistoryViewModel {
 
     func dismissOverlays() {
         isActionsMenuOpen = false
+        actionSearchQuery = ""
         isFilterMenuOpen = false
         isClearConfirmationPresented = false
+        isDeleteRecentPresented = false
         isQuickLookPresented = false
         isRenameOverlayPresented = false
         isEditOverlayPresented = false
@@ -808,6 +1057,8 @@ final class HistoryViewModel {
     func toggleActionsMenu() {
         if isActionsMenuOpen {
             isActionsMenuOpen = false
+            actionSearchQuery = ""
+            requestSearchFocus()
             return
         }
         isFilterMenuOpen = false
@@ -816,12 +1067,13 @@ final class HistoryViewModel {
             selectedActionIndex = 0
             return
         }
+        actionSearchQuery = ""
         selectedActionIndex = 0
         isActionsMenuOpen = true
     }
 
     func moveActionSelection(delta: Int) {
-        let count = availableActions.count
+        let count = filteredActions.count
         guard isActionsMenuOpen, count > 0 else {
             return
         }
@@ -833,13 +1085,15 @@ final class HistoryViewModel {
         guard isActionsMenuOpen else {
             return false
         }
-        let actions = availableActions
+        let actions = filteredActions
         guard actions.indices.contains(selectedActionIndex) else {
             isActionsMenuOpen = false
+            actionSearchQuery = ""
             return false
         }
         let kind = actions[selectedActionIndex].kind
         isActionsMenuOpen = false
+        actionSearchQuery = ""
         await performAction(kind)
         return true
     }
@@ -852,8 +1106,12 @@ final class HistoryViewModel {
             _ = await performPasteWithoutFormatting()
         case .pasteAsPNG:
             _ = await performPasteAsPNG()
+        case .pasteAndKeepOpen:
+            _ = await performPasteAndKeepOpen()
         case .copy:
             _ = await performCopy()
+        case .share:
+            _ = performShare()
         case .copyColorHEX:
             _ = await performCopyColorFormat(.hex)
         case .copyColorRGB:
@@ -866,6 +1124,8 @@ final class HistoryViewModel {
             _ = await performCopyTextFromQRCode()
         case .saveImage:
             _ = performSaveImage()
+        case .annotateInPreview:
+            _ = performAnnotateInPreview()
         case .quickLook:
             toggleQuickLook()
         case .editContent:
@@ -882,6 +1142,8 @@ final class HistoryViewModel {
             performRevealInFinder()
         case .delete:
             performDeleteSelected()
+        case .deleteRecent:
+            requestDeleteRecent()
         case .clearHistory:
             requestClearHistory()
         }
@@ -895,7 +1157,81 @@ final class HistoryViewModel {
             return nil
         }
         isActionsMenuOpen = false
+        actionSearchQuery = ""
         return await pasteDispatcher.paste(item: item, target: targetApplication)
+    }
+
+    @discardableResult
+    func performPasteAndKeepOpen() async -> PasteOutcome? {
+        guard let item = selectedItem else {
+            return nil
+        }
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
+        let outcome = await pasteDispatcher.pasteAndKeepOpen(item: item, target: targetApplication)
+        if outcome == .copiedOnly {
+            showStatusBanner(appLocalized("history.action.copyDone", fallback: "Copied"))
+        }
+        return outcome
+    }
+
+    @discardableResult
+    func performShare() -> Bool {
+        guard let item = selectedItem else {
+            return false
+        }
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
+        let shareables = shareableItems(for: item)
+        guard !shareables.isEmpty else {
+            return false
+        }
+        return itemSharer.share(items: shareables)
+    }
+
+    func shareableItems(for item: ClipboardItem) -> [Any] {
+        switch item.type {
+        case .image:
+            if let data = store.readImageData(for: item), let image = NSImage(data: data) {
+                return [image]
+            }
+            return []
+        case .file:
+            return item.files.compactMap { file in
+                FileManager.default.fileExists(atPath: file.path) ? URL(fileURLWithPath: file.path) : nil
+            }
+        case .link:
+            if let raw = item.urlString ?? item.plainText, let url = URL(string: raw) {
+                return [url]
+            }
+            return item.plainText.map { [$0] } ?? []
+        case .email:
+            return [item.plainText ?? item.title]
+        case .text, .color:
+            if let text = item.plainText ?? item.color?.rawValue, !text.isEmpty {
+                return [text]
+            }
+            return item.title.isEmpty ? [] : [item.title]
+        }
+    }
+
+    @discardableResult
+    func performAnnotateInPreview() -> Bool {
+        guard let item = selectedItem, item.type == .image,
+              let data = store.readImageData(for: item) else {
+            return false
+        }
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
+        let baseName: String
+        if item.hasCustomTitle {
+            baseName = item.displayTitle
+        } else if let image = item.image {
+            baseName = "Bufer-\(image.width)x\(image.height)"
+        } else {
+            baseName = "Bufer-Image"
+        }
+        return imageAnnotator.openInPreview(data, suggestedName: baseName)
     }
 
     @discardableResult
@@ -1189,13 +1525,75 @@ final class HistoryViewModel {
         clampActionSelection()
     }
 
+    func requestDeleteRecent() {
+        guard totalItemCount > 0 else {
+            return
+        }
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
+        isFilterMenuOpen = false
+        isQuickLookPresented = false
+        isClearConfirmationPresented = false
+        selectedDeleteRecentIndex = 0
+        isDeleteRecentPresented = true
+    }
+
+    func moveDeleteRecentSelection(delta: Int) {
+        let count = RecentDeleteWindow.allCases.count
+        guard isDeleteRecentPresented, count > 0 else {
+            return
+        }
+        selectedDeleteRecentIndex = min(max(selectedDeleteRecentIndex + delta, 0), count - 1)
+    }
+
+    func countRecentEntries(in window: RecentDeleteWindow) -> Int {
+        let cutoff = now().addingTimeInterval(-window.duration)
+        return store.countRecentUnpinned(since: cutoff)
+    }
+
+    @discardableResult
+    func confirmDeleteRecent(_ window: RecentDeleteWindow) -> Int {
+        isDeleteRecentPresented = false
+        let cutoff = now().addingTimeInterval(-window.duration)
+        let removed: Int
+        do {
+            removed = try store.deleteRecentUnpinned(since: cutoff)
+        } catch {
+            return 0
+        }
+        if removed > 0 {
+            clearCaches()
+            selectedItemID = nil
+            reloadItems()
+        }
+        requestSearchFocus()
+        return removed
+    }
+
+    @discardableResult
+    func confirmSelectedDeleteRecent() -> Int {
+        let windows = RecentDeleteWindow.allCases
+        guard windows.indices.contains(selectedDeleteRecentIndex) else {
+            isDeleteRecentPresented = false
+            return 0
+        }
+        return confirmDeleteRecent(windows[selectedDeleteRecentIndex])
+    }
+
+    func cancelDeleteRecent() {
+        isDeleteRecentPresented = false
+        requestSearchFocus()
+    }
+
     func requestClearHistory() {
         guard totalItemCount > 0 else {
             return
         }
         isActionsMenuOpen = false
+        actionSearchQuery = ""
         isFilterMenuOpen = false
         isQuickLookPresented = false
+        isDeleteRecentPresented = false
         isClearConfirmationPresented = true
     }
 
@@ -1274,18 +1672,30 @@ final class HistoryViewModel {
         }
     }
 
+    private func deleteRecentAction() -> HistoryActionItem {
+        HistoryActionItem(
+            kind: .deleteRecent,
+            title: appLocalized("actions.deleteRecent", fallback: "Delete Recent Entries…"),
+            systemImage: "clock.arrow.circlepath",
+            shortcutKeys: ["⇧", "⌘", "X"],
+            isDestructive: true,
+            group: .destructive
+        )
+    }
+
     private func clearHistoryAction() -> HistoryActionItem {
         HistoryActionItem(
             kind: .clearHistory,
             title: appLocalized("actions.clearHistory", fallback: "Clear History"),
             systemImage: "trash.slash",
             shortcutKeys: ["⌃", "⇧", "X"],
-            isDestructive: true
+            isDestructive: true,
+            group: .destructive
         )
     }
 
     private func clampActionSelection() {
-        let count = availableActions.count
+        let count = filteredActions.count
         if count == 0 {
             selectedActionIndex = 0
         } else {
