@@ -196,13 +196,14 @@ sparkle_autoupdate="$staged_sparkle/Versions/B/Autoupdate"
   print -u2 "Sparkle helper is missing: $sparkle_autoupdate"
   exit 1
 }
-codesign --force --sign - --timestamp=none --options runtime "$sparkle_xpc_downloader"
-codesign --force --sign - --timestamp=none --options runtime "$sparkle_xpc_installer"
-codesign --force --sign - --timestamp=none --options runtime "$sparkle_updater"
-codesign --force --sign - --timestamp=none --options runtime "$sparkle_autoupdate"
-codesign --force --sign - --timestamp=none "$staged_sparkle"
+sign_identity=${BUFER_SIGN_IDENTITY:--}
+codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_xpc_downloader"
+codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_xpc_installer"
+codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_updater"
+codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_autoupdate"
+codesign --force --sign "$sign_identity" --timestamp=none "$staged_sparkle"
 
-codesign --force --sign - --timestamp=none "$staging_app"
+codesign --force --sign "$sign_identity" --timestamp=none "$staging_app"
 codesign --verify --deep --strict --verbose=2 "$staging_app"
 
 plutil -lint "$staging_app/Contents/Info.plist"
