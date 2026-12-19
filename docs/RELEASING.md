@@ -53,15 +53,18 @@ smoke-tests the bundle including the single-instance guard, and finally builds
 and verifies the release artifacts.
 
 `scripts/package-app.sh` builds release binaries, validates the Sparkle
-framework tree, assembles `dist/Bufer.app` with `Sparkle.framework`, thins every
+framework tree, assembles `dist/Bufer.app` with `Sparkle.framework` in a
+temporary directory before swapping it atomically into place, thins every
 Sparkle Mach-O to `arm64`, removes Sparkle headers and modules, strips local
 symbols from the executable, copies `Info.plist`, `Bufer.icns` and explicit
 `ru.lproj`/`en.lproj` string tables, and signs the bundle inner-to-outer via
 `BUFER_SIGN_IDENTITY` (default `-`, ad-hoc) without `--deep`: Sparkle helpers
 (preserving `--options runtime` on `XPCServices/*.xpc`, `Updater.app` and
-`Autoupdate`) and the framework first, then the host app. Deep-signing the host
-would re-sign Sparkle's helpers and overwrite their hardened runtime flag. The
-script finishes with `codesign --verify --deep --strict` and the static bundle
+`Autoupdate`) and the framework first, then the host app (automatically adding
+`--timestamp --options runtime` to all targets when `BUFER_SIGN_IDENTITY` is a
+non-ad-hoc Developer ID identity). Deep-signing the host would re-sign
+Sparkle's helpers and overwrite their hardened runtime flag. The script
+finishes with `codesign --verify --deep --strict` and the static bundle
 checks.
 
 `scripts/smoke-test-app.sh` runs the static checks by default and then launches
@@ -70,9 +73,9 @@ resources (`Bufer.icns`, `ru.lproj`, `en.lproj`) and localization table pairs,
 contains no private tooling or Sparkle headers, has `arm64`-only Mach-O binaries,
 keeps hardened runtime on Sparkle's XPC helpers, and satisfies the update plist
 constraints. In live mode it starts the app with an isolated temporary
-`BUFER_DATA_DIR` and `BUFER_DISABLE_UPDATER=1`, verifies that the session lock is
-claimed, launches a second copy and requires it to exit with status `0` without
-disturbing the primary. Full launch mode refuses to run against an installed
+`BUFER_DATA_DIR`, `BUFER_DISABLE_UPDATER=1` and `BUFER_DISABLE_LINK_PREVIEWS=1`,
+polls until the session lock is claimed, launches a second copy and requires it
+to exit with status `0` without disturbing the primary. Full launch mode refuses to run against an installed
 `/Applications/Bufer.app` or `~/Applications/Bufer.app` copy, so cleanup cannot
 touch an installed copy; `BUFER_SMOKE_STATIC_ONLY=1` stops after the static
 checks without launching anything and still works on installed copies:
@@ -230,10 +233,10 @@ moved or overwritten; a mistake is corrected by the next version.
 
 Three changes, none of which breaks installed copies:
 
-1. pass a "Developer ID Application" certificate via `BUFER_SIGN_IDENTITY` (and
-   add `--options runtime` + timestamping to the framework and host commands in
-   `scripts/package-app.sh`); keep signing inner-to-outer without `--deep` so
-   Sparkle's helpers keep their hardened runtime flag;
+1. pass a "Developer ID Application" certificate via `BUFER_SIGN_IDENTITY`
+   (`scripts/package-app.sh` already applies `--options runtime` and
+   `--timestamp` to the helpers, framework and host app automatically for
+   non-ad-hoc identities while signing inner-to-outer without `--deep`);
 2. add notarization (`notarytool`) and `stapler` for the finished `.dmg` to the
    release process;
 3. leave the EdDSA signature alone — Sparkle checks both, and the key and the

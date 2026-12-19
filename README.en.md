@@ -46,11 +46,11 @@ The Bufer icon appears in the menu bar. Left-clicking opens the Settings popover
 
 ### Clipboard History
 
-Press `⌥V` (`Option + V`) to open the floating panel. Search is focused immediately and the first entry is selected. You can drag the panel anywhere on screen and its position is remembered between openings. The panel closes on `Esc`, on a click outside it, or after an action completes.
+Press `⌥V` (`Option + V`) to open the floating panel. Search is focused immediately and the first entry is selected. You can drag the panel anywhere on screen and its position is remembered between openings; double-clicking the header re-centers it on the active screen. The panel closes on `Esc`, `⌘W`, on a click outside it, or after an action completes.
 
-- **Search and filter.** Typing in the search field filters entries immediately by text, link, email, page title, file name and custom entry name. To the right of the search field is the type menu (`⌘P`): "All Types", "Text", "Links", "Emails", "Images", "Files", "Colors".
+- **Search and filter.** Typing in the search field filters entries immediately by text, link, email, page title, file name, image dimensions (including `1920x1080`) and custom entry name. To the right of the search field is the type menu (`⌘P`): "All Types", "Text", "Links", "Emails", "Images", "Files", "Colors". When nothing matches, a one-click reset button clears the search and filter.
 - **List.** On the left entries are grouped into sections: pinned entries at the top, then "Today", "Yesterday" and dates. Each entry has an icon (or site favicon for links when previews are enabled) or thumbnail, a one-line summary and a pin symbol when pinned.
-- **Preview and Information.** On the right the selected entry shows its content: text, website preview (`og:image` and title), email address, frameless image on glass, file with its path (plus an inline preview for text and source-code files) or color with `HEX`, `RGB`, `HSL` and `OKLCH` formats. Below the preview is the Information table: source, type, `URL` and `Title` for links, dimensions or character and word counts, times copied, last copied time.
+- **Preview and Information.** On the right the selected entry shows its content: prose or a monospaced code card, website preview (`og:image` and title), email address, frameless image on glass, file with its path (plus inline previews for text, source-code and single image files) or color with `HEX`, `RGB`, `HSL` and `OKLCH` formats (with a checkerboard behind translucent swatches). Below the preview is the Information table: source, type, `URL` and `Title` for links, dimensions or character and word counts, times copied, last copied time.
 - **Copying the same content again.** Copying identical content again does not create a duplicate: the entry moves to the top, its copy count increases and its last-copied time updates.
 
 Entry types:
@@ -59,22 +59,22 @@ Entry types:
 - **Link** — web addresses and URIs with open support. For public web links Bufer can fetch the preview image (`og:image`), page title and site icon with local caching (toggleable in Settings).
 - **Email** — email addresses and `mailto:` links with quick compose (`⌘O`).
 - **Image** — raster images up to 25 MB; a thumbnail is generated for the list. Supports offline OCR text (`⌥⌘C`) and QR-code (`⌥⇧⌘C`) extraction via Apple Vision (recording extracted text into history when tracking is active), saving as PNG (`⌘S`), annotating in Preview (`⇧⌘A`), pasting as PNG (`⇧↵`) and Quick Look (`⌘Y`). Images larger than 25 MB are skipped whole.
-- **File** — one or more files from Finder with system icons, paths and inline content previews for text and source-code files. If a file is no longer available, the panel says so.
-- **Color** — strings such as `#RRGGBB`, `rgb(...)`, `hsl(...)` and `oklch(...)` with a color swatch, format breakdown and direct `HEX`/`RGB`/`HSL`/`OKLCH` copy actions.
+- **File** — one or more files from Finder with system icons, paths and inline previews for text, source-code and single image files. If a file is no longer available, the panel warns you.
+- **Color** — strings such as `#RRGGBB`, `rgb(...)`, `hsl(...)` and `oklch(...)` (including CSS Color 4 slash-alpha syntax) with a color swatch, format breakdown and direct `HEX`/`RGB`/`HSL`/`OKLCH` copy actions.
 
 Keys in the panel:
 
-- `↑` / `↓` — move to the previous or next entry;
-- `↵` — perform the primary action: paste into the active application (or copy when Accessibility is not granted);
-- `⇧↵` — paste without formatting (for text, links, emails and colors) or paste as PNG (for images);
+- `↑` / `↓` (plus `⌃N` / `⌃P`, `Page Up` / `Page Down`, `⌘↑` / `⌘↓`) — move through the entry list;
+- `↵` — perform the primary action: paste into the active application (or copy when Accessibility is not granted or there is no active target window);
+- `⇧↵` — paste without formatting (for text, links, emails, colors and file paths) or paste as PNG (for images);
 - `⌥↵` — paste and keep the window open;
 - `⌘C` or `⌘↵` — copy the selection without pasting;
 - `⌥⌘C` — extract and copy text from an image (OCR);
 - `⌥⇧⌘C` — extract and copy text from a QR code in an image;
 - `⌘P` — open the type filter menu;
-- `⌘Y` — Quick Look the selected entry;
-- `⌘E` — edit text, link, email or color content;
-- `⇧⌘R` — rename the entry;
+- `⌘Y` — Quick Look the selected entry (`Space` or `Esc` closes it);
+- `⌘E` — edit text, link, email or color content (with Undo `⌘Z` and Redo `⇧⌘Z`);
+- `⇧⌘R` — rename the entry (`↵` or `⌘↵` confirms);
 - `⌘S` — save an image as PNG;
 - `⇧⌘A` — open an image in Preview to annotate;
 - `⇧⌘P` — pin or unpin the entry;
@@ -85,9 +85,10 @@ Keys in the panel:
 - `⌘1`–`⌘9` — perform the primary action for the entry at that position in the list;
 - `⌘K` — open the actions menu;
 - `⌘,` — open Settings (same as clicking the bottom-left `Bufer` pill);
-- `Esc` — clear the actions menu search, dismiss an overlay, clear the history search, or close the panel.
+- `⌘W` — close the panel;
+- `Esc` — clear the actions menu search, dismiss an overlay, clear the history search, reset the active type filter, or close the panel.
 
-The actions menu (`⌘K`) groups commands for the selected entry: paste (including "Paste and Keep Window Open", plain text or PNG), copy (including `HEX`/`RGB`/`HSL`/`OKLCH` color formats and image OCR/QR), the system "Share…" sheet, saving or annotating images in Preview, Quick Look, editing, renaming, pinning, opening links/email/Finder, deleting the entry, "Delete Recent Entries…" and "Clear History". A built-in search bar at the bottom filters actions immediately; arrow keys move through the list and `↵` runs the item. Clearing history and deleting recent entries remove only unpinned entries together with their attachments; pinned entries stay. Clear History is also available from the menu-bar menu and Settings.
+The actions menu (`⌘K`) groups commands for the selected entry: paste (including "Paste and Keep Window Open", plain text, file paths or PNG; when Accessibility is not granted or there is no target app, labels switch cleanly to Copy mode without a duplicate Copy row), copy (including `HEX`/`RGB`/`HSL`/`OKLCH` color formats and image OCR/QR), the system "Share…" sheet, saving or annotating images in Preview, Quick Look, editing, renaming, pinning, opening links/email/Finder, deleting the entry, "Delete Recent Entries…" and "Clear History". A built-in search bar at the bottom filters actions immediately using both localized titles and English keywords (such as `ocr`, `qr`, `pin`); arrow keys move through the list and `↵` runs the item. Clearing history and deleting recent entries remove only unpinned entries together with their attachments; pinned entries stay. Clear History is also available from the menu-bar menu and Settings.
 
 ### Settings
 
@@ -99,9 +100,9 @@ The popover opens when you click the Bufer icon in the menu bar:
 - **Excluded Applications** — applications whose copies never enter history. Add an application from Applications, remove any entry or reset the list to the default set.
 - **System** — theme "System", "Light" or "Dark", the "Fetch Link Previews" switch and the "Launch at Login" switch. If macOS requires approval for login launch, a button to open System Settings appears next to it.
 - **Updates** — the "Check for Updates" button and the state of the check.
-- The header has "Open History" and status refresh buttons; the footer shows the version and "Quit Bufer".
+- The header has "Open History" and status refresh buttons (refreshing Accessibility, Pasteboard access and Launch at Login); the footer shows the version and "Quit Bufer".
 
-If macOS restricts clipboard access and requires confirmation or denies reading, the popover shows a warning banner with the current state.
+If macOS restricts clipboard access and requires confirmation or denies reading, the popover shows a warning banner with the current state and a button to open access settings. If `config.json` or history storage is degraded, the popover shows a banner with a one-click "Restore Defaults" action.
 
 Two habits worth knowing in advance:
 
@@ -125,8 +126,8 @@ Updating is refused while the application runs from a mounted disk image or a qu
 
 - Everything stays local by default: there is no telemetry, analytics, account, advertising or cloud sync. OCR text and QR-code extraction from images run completely offline via Apple Vision.
 - The network is used only for optional Sparkle update checks over HTTPS and (when "Fetch Link Previews" is enabled) for loading the page title, `og:image` and site icon of public web links. Link preview requests use an ephemeral cookie-free session without credentials, skip `localhost`, private and non-public IPs (including after DNS resolution, on redirects and by actual remote connection address, allowing only global unicast IPv6 `2000::/3`), block HTTPS-to-HTTP downgrades, skip URLs carrying sensitive query parameters like tokens or keys, cap source image dimensions before decoding, and cache normalized thumbnails locally in `blobs/`. Turning the switch off in Settings stops all link preview requests.
-- **Sensitive data stays out of history.** The application ignores pasteboard items marked as concealed, transient or auto-generated (`org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`, `org.nspasteboard.AutoGeneratedType` and legacy password-manager markers) and copies from excluded applications. By default Apple Passwords, Keychain Access, 1Password, 1Password 7, Bitwarden, KeePassXC, Proton Pass, Enpass, Dashlane and LastPass are excluded; the list can be changed in Settings. The source of a copy is determined by the application active at the time of copying; if an application does not mark its data as confidential, exclude it manually.
-- History and settings live in `~/Library/Application Support/Bufer/` (`0700` directory): `config.json`, `history.json` and the `blobs/` folder for images and formatted text, created atomically with `0600` permissions. The single-instance lock file `dev.gotacat.Bufer.instance.lock` (`0600`) lives there too. If `config.json` or `history.json` is corrupted, Bufer preserves a backup beside it (`config.corrupt-*.json` or `history.corrupt-*.json`) instead of silently overwriting it; a degraded config load keeps tracking paused and link previews off until settings are saved. Copied content, file paths and metadata are readable only by your account; enable FileVault to encrypt the disk.
+- **Sensitive data stays out of history.** The application ignores pasteboard items marked as concealed, transient or auto-generated (`org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`, `org.nspasteboard.AutoGeneratedType` and legacy password-manager markers) and copies from excluded applications. By default Apple Passwords, Keychain Access, 1Password, 1Password 7, Bitwarden, KeePassXC, Proton Pass, Enpass, Dashlane and LastPass are excluded; the list can be changed in Settings. The source of a copy is determined by both the frontmost application at copy time and `org.nspasteboard.source` when provided (covering menu-bar password managers); if an application neither marks its data as confidential nor reports its source, exclude it manually.
+- History and settings live in `~/Library/Application Support/Bufer/` (`0700` directory): `config.json`, `history.json` and the `blobs/` folder for images and formatted text, created atomically with `fsync` and `0600` permissions. The single-instance lock file `dev.gotacat.Bufer.instance.lock` (`0600`) lives there too. Temporary copies opened in Preview (`$TMPDIR/bufer-preview/`) are cleaned up automatically after 24 hours and on Clear History. If `config.json` or `history.json` is corrupted, Bufer preserves a backup beside it (`config.corrupt-*.json` or `history.corrupt-*.json`) instead of silently overwriting it; a degraded config load keeps tracking paused and link previews off until settings are saved or restored. When `history.json` reaches the 64 MB manifest cap, the oldest unpinned entries are evicted automatically while pinned entries stay. Copied content, file paths and metadata are readable only by your account; enable FileVault to encrypt the disk.
 - The application never writes clipboard contents, paths or file names to logs, diagnostics, error text or the update channel.
 - If you enable "Launch at Login" for a copy in Applications and macOS's standard mechanism does not find the application, Bufer creates `~/Library/LaunchAgents/dev.gotacat.Bufer.plist` (`0600` permissions) and removes it when you turn "Launch at Login" off.
 - If macOS restricts clipboard access, Bufer does not bypass the restriction and reports the access state in Settings. Accessibility permission is needed only for automatic pasting with `⌘V`; without it the application only copies the selection to the clipboard.
