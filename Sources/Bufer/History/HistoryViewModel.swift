@@ -156,6 +156,7 @@ final class HistoryViewModel {
             }
         }
     }
+    private(set) var selectionKeyboardScrollToken: Int = 0
     var activeOverlay: HistoryOverlay? = nil {
         didSet {
             if oldValue == .actionsMenu && activeOverlay != .actionsMenu {
@@ -293,7 +294,7 @@ final class HistoryViewModel {
     @ObservationIgnored private let configProvider: () -> BuferConfig
 
     @ObservationIgnored private let mediaCache: HistoryMediaCache
-    @ObservationIgnored private var flatItemIndexByID: [UUID: Int] = [:]
+    @ObservationIgnored private(set) var flatItemIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var sectionStartOffsets: [HistorySection.ID: Int] = [:]
     @ObservationIgnored private var attemptedLinkMetadataIDs: Set<UUID> = []
     @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -790,10 +791,12 @@ final class HistoryViewModel {
         }
         guard let selectedItemID, let currentIndex = flatItemIndexByID[selectedItemID] else {
             self.selectedItemID = (delta < 0 ? flatItems.last : flatItems.first)?.id
+            selectionKeyboardScrollToken &+= 1
             return
         }
         let nextIndex = min(max(currentIndex + delta, 0), flatItems.count - 1)
         self.selectedItemID = flatItems[nextIndex].id
+        selectionKeyboardScrollToken &+= 1
     }
 
     func selectItem(_ id: UUID) {
@@ -830,6 +833,7 @@ final class HistoryViewModel {
         suppressesFilterReload = false
         selectedItemID = nil
         reloadItems()
+        selectionKeyboardScrollToken &+= 1
         requestSearchFocus()
     }
 
