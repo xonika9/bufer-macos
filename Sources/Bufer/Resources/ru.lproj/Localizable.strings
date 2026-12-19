@@ -114,8 +114,11 @@
 "editContent.saveHint" = "⌘↵ — сохранить";
 "action.save" = "Сохранить";
 "quickLook.close" = "Закрыть";
+"status.ocr.scanning" = "Распознаю текст…";
 "status.ocr.noText" = "Текст на изображении не найден";
+"status.qr.scanning" = "Ищу QR-код…";
 "status.qr.none" = "QR-код на изображении не найден";
+"status.image.unavailable" = "Изображение недоступно";
 "status.image.saved" = "Изображение сохранено";
 
 /* Подтверждения */

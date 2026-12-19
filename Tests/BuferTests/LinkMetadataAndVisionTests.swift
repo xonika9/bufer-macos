@@ -2,6 +2,8 @@ import AppKit
 import BuferCore
 import CoreImage
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import Bufer
 
@@ -1306,6 +1308,142 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertTrue(menuLines.contains("Delete Entry"), "Expected clean line without leading icon, got: \(menuLines)")
     }
 
+    func testVisionCancelledExtractTextAndExtractQRCodeReturnNil() async throws {
+        let extractor = VisionImageExtractor()
+        let textPNG = try makeTextImagePNG("CANCELLED OCR 2026")
+        let qrPNG = try makeQRCodePNG(for: "https://bufer.gotacat.dev/cancelled-qr")
+
+        let cancelledTextTask = Task<String?, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await extractor.extractText(from: textPNG)
+        }
+        let cancelledText = await cancelledTextTask.value
+        XCTAssertNil(cancelledText)
+
+        let cancelledQRTask = Task<String?, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await extractor.extractQRCode(from: qrPNG)
+        }
+        let cancelledQR = await cancelledQRTask.value
+        XCTAssertNil(cancelledQR)
+
+        let inFlightTextTask = Task<String?, Never> {
+            await extractor.extractText(from: textPNG)
+        }
+        inFlightTextTask.cancel()
+        let inFlightText = await inFlightTextTask.value
+        XCTAssertNil(inFlightText)
+
+        let inFlightQRTask = Task<String?, Never> {
+            await extractor.extractQRCode(from: qrPNG)
+        }
+        inFlightQRTask.cancel()
+        let inFlightQR = await inFlightQRTask.value
+        XCTAssertNil(inFlightQR)
+    }
+
+    func testVisionOCRRespectsEXIF90DegreeRotatedJPEG() throws {
+        let uprightPNG = try makeTextImagePNG("UPRIGHT PNG")
+        let decodedUpright = try XCTUnwrap(VisionImageExtractor.decodeCGImage(from: uprightPNG))
+        XCTAssertEqual(decodedUpright.orientation, .up)
+
+        let rotatedJPEG = try makeRotatedEXIFTextJPEG("EXIF ROTATED 2026", orientation: .right)
+        let decoded = try XCTUnwrap(VisionImageExtractor.decodeCGImage(from: rotatedJPEG))
+        XCTAssertEqual(decoded.orientation, .up)
+
+        let recognized = try XCTUnwrap(VisionImageExtractor.recognizeTextSync(from: rotatedJPEG))
+        let uppercased = recognized.uppercased()
+        XCTAssertTrue(
+            uppercased.contains("EXIF") && uppercased.contains("2026"),
+            "Expected EXIF-rotated OCR to recognize 'EXIF ROTATED 2026', got: \(recognized)"
+        )
+    }
+
+    func testVisionOCRRecognizesMixedCyrillicAndLatinAndResolvesLanguageHints() throws {
+        let resolved = VisionImageExtractor.resolvedRecognitionLanguages(
+            preferredLanguages: ["fr-FR", "en-GB", "zz-ZZ"],
+            supportedLanguages: ["en-US", "fr-FR", "ru-RU", "de-DE"]
+        )
+        XCTAssertEqual(resolved, ["fr-FR", "en-US", "ru-RU"])
+
+        let resolvedRuFirst = VisionImageExtractor.resolvedRecognitionLanguages(
+            preferredLanguages: ["ru", "en"],
+            supportedLanguages: ["en-US", "ru-RU"]
+        )
+        XCTAssertEqual(resolvedRuFirst, ["ru-RU", "en-US"])
+
+        let mixedPNG = try makeTextImagePNG("Настройки Settings 2026", width: 640, height: 140, fontSize: 38)
+        let recognized = try XCTUnwrap(VisionImageExtractor.recognizeTextSync(from: mixedPNG))
+        XCTAssertTrue(
+            recognized.contains("Настройки"),
+            "Expected Cyrillic word 'Настройки' in OCR result, got: \(recognized)"
+        )
+        XCTAssertTrue(
+            recognized.contains("Settings"),
+            "Expected Latin word 'Settings' in OCR result, got: \(recognized)"
+        )
+        XCTAssertTrue(
+            recognized.contains("2026"),
+            "Expected '2026' in OCR result, got: \(recognized)"
+        )
+    }
+
+    func testLeadingTokenBoundaryHelperUsesExactIndexSlices() throws {
+        XCTAssertNil(VisionImageExtractor.extractLeadingTokenParts(from: "1. Item"))
+        XCTAssertNil(VisionImageExtractor.extractLeadingTokenParts(from: "   1.   Item  "))
+        XCTAssertNil(VisionImageExtractor.extractLeadingTokenParts(from: "SingleWord"))
+        XCTAssertNil(VisionImageExtractor.extractLeadingTokenParts(from: "• A"))
+        XCTAssertNil(VisionImageExtractor.extractLeadingTokenParts(from: "   \n  "))
+
+        let bullet = "• Item"
+        let bulletParts = try XCTUnwrap(VisionImageExtractor.extractLeadingTokenParts(from: bullet))
+        XCTAssertEqual(bulletParts.trimmed, "• Item")
+        XCTAssertEqual(bulletParts.firstToken, "•")
+        XCTAssertEqual(bulletParts.rest, "Item")
+        XCTAssertEqual(bulletParts.nextWord, "Item")
+        XCTAssertEqual(String(bullet[bulletParts.firstTokenRange]), "•")
+        XCTAssertEqual(String(bullet[bulletParts.nextWordRange]), "Item")
+
+        let padded = "   •   Item details  \n"
+        let paddedParts = try XCTUnwrap(VisionImageExtractor.extractLeadingTokenParts(from: padded))
+        XCTAssertEqual(paddedParts.trimmed, "•   Item details")
+        XCTAssertEqual(paddedParts.firstToken, "•")
+        XCTAssertEqual(paddedParts.rest, "Item details")
+        XCTAssertEqual(paddedParts.nextWord, "Item")
+        XCTAssertEqual(String(padded[paddedParts.firstTokenRange]), "•")
+        XCTAssertEqual(String(padded[paddedParts.nextWordRange]), "Item")
+
+        let repeated = "  C Copy C"
+        let repeatedParts = try XCTUnwrap(VisionImageExtractor.extractLeadingTokenParts(from: repeated))
+        XCTAssertEqual(String(repeated[repeatedParts.firstTokenRange]), "C")
+        XCTAssertEqual(String(repeated[repeatedParts.nextWordRange]), "Copy")
+        XCTAssertEqual(repeated.distance(from: repeated.startIndex, to: repeatedParts.firstTokenRange.lowerBound), 2)
+        XCTAssertEqual(repeated.distance(from: repeated.startIndex, to: repeatedParts.nextWordRange.lowerBound), 4)
+    }
+
+    func testVisionOrdersMultipleQRCodesTopToBottomThenLeftToRight() throws {
+        let scrambled: [(payload: String, boundingBox: CGRect)] = [
+            ("BR", CGRect(x: 0.60, y: 0.10, width: 0.25, height: 0.25)),
+            ("TR", CGRect(x: 0.60, y: 0.61, width: 0.25, height: 0.25)),
+            ("BL", CGRect(x: 0.10, y: 0.09, width: 0.25, height: 0.25)),
+            ("TL", CGRect(x: 0.10, y: 0.60, width: 0.25, height: 0.25)),
+            ("TL", CGRect(x: 0.11, y: 0.60, width: 0.25, height: 0.25))
+        ]
+        XCTAssertEqual(
+            VisionImageExtractor.orderedQRPayloads(from: scrambled),
+            ["TL", "TR", "BL", "BR"]
+        )
+
+        let gridPNG = try makeMultiQRCodeGridPNG(
+            topLeft: "QR-1-TL",
+            topRight: "QR-2-TR",
+            bottomLeft: "QR-3-BL",
+            bottomRight: "QR-4-BR"
+        )
+        let detected = try XCTUnwrap(VisionImageExtractor.detectQRCodeSync(from: gridPNG))
+        XCTAssertEqual(detected, "QR-1-TL\nQR-2-TR\nQR-3-BL\nQR-4-BR")
+    }
+
     // MARK: - Helpers
 
     private func makeMultilineProseImagePNG(_ lines: [String]) throws -> Data {
@@ -1392,20 +1530,123 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 
-    private func makeTextImagePNG(_ text: String) throws -> Data {
-        let size = NSSize(width: 480, height: 140)
+    private func makeTextImagePNG(
+        _ text: String,
+        width: CGFloat = 480,
+        height: CGFloat = 140,
+        fontSize: CGFloat = 42
+    ) throws -> Data {
+        let size = NSSize(width: width, height: height)
         let image = NSImage(size: size)
         image.lockFocus()
         NSColor.white.setFill()
         NSRect(origin: .zero, size: size).fill()
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 42, weight: .bold),
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .bold),
             .foregroundColor: NSColor.black
         ]
         NSAttributedString(string: text, attributes: attributes).draw(at: NSPoint(x: 24, y: 44))
         image.unlockFocus()
         let tiff = try XCTUnwrap(image.tiffRepresentation)
         let rep = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    private func makeRotatedEXIFTextJPEG(
+        _ text: String,
+        orientation: CGImagePropertyOrientation
+    ) throws -> Data {
+        let uprightPNG = try makeTextImagePNG(text, width: 520, height: 140, fontSize: 40)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(uprightPNG as CFData, nil))
+        let uprightImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+
+        let rotatedWidth = uprightImage.height
+        let rotatedHeight = uprightImage.width
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: rotatedWidth,
+                height: rotatedHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: rotatedWidth, height: rotatedHeight))
+        context.translateBy(x: CGFloat(rotatedWidth), y: 0)
+        context.rotate(by: .pi / 2)
+        context.draw(uprightImage, in: CGRect(x: 0, y: 0, width: uprightImage.width, height: uprightImage.height))
+        let rotatedCGImage = try XCTUnwrap(context.makeImage())
+
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(
+                output as CFMutableData,
+                UTType.jpeg.identifier as CFString,
+                1,
+                nil
+            )
+        )
+        let properties: [CFString: Any] = [
+            kCGImagePropertyOrientation: orientation.rawValue,
+            kCGImageDestinationLossyCompressionQuality: 0.95
+        ]
+        CGImageDestinationAddImage(destination, rotatedCGImage, properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    private func makeMultiQRCodeGridPNG(
+        topLeft: String,
+        topRight: String,
+        bottomLeft: String,
+        bottomRight: String
+    ) throws -> Data {
+        func renderQRCGImage(_ payload: String) throws -> CGImage {
+            let filter = try XCTUnwrap(CIFilter(name: "CIQRCodeGenerator"))
+            filter.setValue(Data(payload.utf8), forKey: "inputMessage")
+            filter.setValue("M", forKey: "inputCorrectionLevel")
+            let output = try XCTUnwrap(filter.outputImage)
+            let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+            let context = CIContext()
+            return try XCTUnwrap(context.createCGImage(scaled, from: scaled.extent))
+        }
+
+        let tl = try renderQRCGImage(topLeft)
+        let tr = try renderQRCGImage(topRight)
+        let bl = try renderQRCGImage(bottomLeft)
+        let br = try renderQRCGImage(bottomRight)
+
+        let canvasSize = 800
+        let cellSize = 260
+        let margin = 80
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: canvasSize,
+                height: canvasSize,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        context.interpolationQuality = .none
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: canvasSize, height: canvasSize))
+
+        // CGContext origin is bottom-left.
+        context.draw(tl, in: CGRect(x: margin, y: canvasSize - margin - cellSize, width: cellSize, height: cellSize))
+        context.draw(tr, in: CGRect(x: canvasSize - margin - cellSize, y: canvasSize - margin - cellSize, width: cellSize, height: cellSize))
+        context.draw(bl, in: CGRect(x: margin, y: margin, width: cellSize, height: cellSize))
+        context.draw(br, in: CGRect(x: canvasSize - margin - cellSize, y: margin, width: cellSize, height: cellSize))
+
+        let gridCGImage = try XCTUnwrap(context.makeImage())
+        let rep = NSBitmapImageRep(cgImage: gridCGImage)
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 }

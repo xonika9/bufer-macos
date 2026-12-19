@@ -1378,6 +1378,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(viewModel.flatItems.contains(where: { $0.urlString == "https://qr.example.com" }))
 
         viewModel.selectItem(image.id)
+        viewModel.clearCaches()
         let countBeforeEmpty = harness.writer.payloads.count
         extractor.ocrResult = nil
         extractor.qrResult = nil
@@ -1828,6 +1829,160 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let result = await task.value
 
         XCTAssertNil(result)
+        XCTAssertEqual(harness.store.itemCount, 1)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertNil(viewModel.statusBannerMessage)
+    }
+
+    @MainActor
+    func testImageExtractionShowsScanningBannerAndClearsOnCompleteAndCancel() async throws {
+        let directory = try makeDirectory()
+        let gated = GatedImageTextExtractor()
+        let harness = try makeHarness(
+            directory: directory,
+            imageTextExtractor: gated
+        )
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        // OCR: banner visible while suspended, cleared on completion.
+        let ocrTask = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await gated.waitForStart()
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.ocr.scanning", fallback: "Recognizing text…")
+        )
+        gated.complete(with: "Banner OCR Result")
+        let ocrResult = await ocrTask.value
+        XCTAssertEqual(ocrResult, "Banner OCR Result")
+        XCTAssertNil(viewModel.statusBannerMessage)
+
+        // QR: banner visible while suspended, cleared immediately on cancel.
+        viewModel.selectItem(image.id)
+        viewModel.startCopyTextFromQRCodeTask()
+        await gated.waitForQRStart()
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.qr.scanning", fallback: "Scanning QR code…")
+        )
+        viewModel.cancelPendingImageExtraction()
+        XCTAssertNil(viewModel.statusBannerMessage)
+        gated.completeQR(with: "Late QR")
+        await Task.yield()
+        XCTAssertNil(viewModel.statusBannerMessage)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Banner OCR Result")
+    }
+
+    @MainActor
+    func testMissingImageBlobShowsDistinctUnavailableBanner() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Should not run", qrResult: "Should not run")
+        let harness = try makeHarness(
+            directory: directory,
+            imageTextExtractor: extractor
+        )
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        let blobFilename = try XCTUnwrap(image.image?.blobFilename)
+        try FileManager.default.removeItem(
+            at: directory.appendingPathComponent("blobs", isDirectory: true).appendingPathComponent(blobFilename)
+        )
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let unavailableMessage = appLocalized("status.image.unavailable", fallback: "Image unavailable")
+        let noTextMessage = appLocalized("status.ocr.noText", fallback: "No text found in image")
+        let noQRMessage = appLocalized("status.qr.none", fallback: "No QR code found in image")
+        XCTAssertNotEqual(unavailableMessage, noTextMessage)
+        XCTAssertNotEqual(unavailableMessage, noQRMessage)
+
+        let ocrResult = await viewModel.performCopyTextFromImage()
+        XCTAssertNil(ocrResult)
+        XCTAssertEqual(viewModel.statusBannerMessage, unavailableMessage)
+        XCTAssertEqual(extractor.ocrCallCount, 0)
+
+        let qrResult = await viewModel.performCopyTextFromQRCode()
+        XCTAssertNil(qrResult)
+        XCTAssertEqual(viewModel.statusBannerMessage, unavailableMessage)
+        XCTAssertEqual(extractor.qrCallCount, 0)
+    }
+
+    @MainActor
+    func testImageExtractionCachesResultsByContentHashAndModeAndClearsOnClearCaches() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Cached OCR", qrResult: "https://cached.qr")
+        let harness = try makeHarness(
+            directory: directory,
+            imageTextExtractor: extractor
+        )
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 36, height: 28, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let firstOCR = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(firstOCR, "Cached OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+
+        viewModel.selectItem(image.id)
+        let secondOCR = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(secondOCR, "Cached OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+
+        viewModel.selectItem(image.id)
+        let firstQR = await viewModel.performCopyTextFromQRCode()
+        XCTAssertEqual(firstQR, "https://cached.qr")
+        XCTAssertEqual(extractor.qrCallCount, 1)
+
+        viewModel.selectItem(image.id)
+        let secondQR = await viewModel.performCopyTextFromQRCode()
+        XCTAssertEqual(secondQR, "https://cached.qr")
+        XCTAssertEqual(extractor.qrCallCount, 1)
+
+        viewModel.clearCaches()
+        viewModel.selectItem(image.id)
+        let thirdOCR = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(thirdOCR, "Cached OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 2)
+    }
+
+    @MainActor
+    func testActionsMenuImageExtractionIsCancelledByCancelPendingImageExtraction() async throws {
+        let directory = try makeDirectory()
+        let gated = GatedImageTextExtractor()
+        let harness = try makeHarness(
+            directory: directory,
+            imageTextExtractor: gated
+        )
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        viewModel.toggleActionsMenu()
+        let ocrIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .copyTextFromImage })
+        )
+        viewModel.selectedActionIndex = ocrIndex
+        let started = await viewModel.performSelectedMenuAction()
+        XCTAssertTrue(started)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+
+        await gated.waitForStart()
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.ocr.scanning", fallback: "Recognizing text…")
+        )
+
+        viewModel.cancelPendingImageExtraction()
+        await gated.waitForCancellation()
+
+        XCTAssertGreaterThanOrEqual(gated.cancellationCount, 1)
+        XCTAssertNil(viewModel.statusBannerMessage)
         XCTAssertEqual(harness.store.itemCount, 1)
         XCTAssertTrue(harness.writer.payloads.isEmpty)
     }
@@ -2346,8 +2501,19 @@ private final class FakeItemSharer: ItemSharing {
 }
 
 private final class FakeImageTextExtractor: ImageTextExtracting, @unchecked Sendable {
+    private let lock = NSLock()
     var ocrResult: String?
     var qrResult: String?
+    private var _ocrCallCount = 0
+    private var _qrCallCount = 0
+
+    var ocrCallCount: Int {
+        lock.withLock { _ocrCallCount }
+    }
+
+    var qrCallCount: Int {
+        lock.withLock { _qrCallCount }
+    }
 
     init(ocrResult: String? = nil, qrResult: String? = nil) {
         self.ocrResult = ocrResult
@@ -2355,11 +2521,13 @@ private final class FakeImageTextExtractor: ImageTextExtracting, @unchecked Send
     }
 
     func extractText(from imageData: Data) async -> String? {
-        ocrResult
+        lock.withLock { _ocrCallCount += 1 }
+        return ocrResult
     }
 
     func extractQRCode(from imageData: Data) async -> String? {
-        qrResult
+        lock.withLock { _qrCallCount += 1 }
+        return qrResult
     }
 }
 
@@ -2429,23 +2597,85 @@ private final class GatedLinkMetadataFetcher: LinkMetadataFetching, @unchecked S
 private final class GatedImageTextExtractor: ImageTextExtracting, @unchecked Sendable {
     private let lock = NSLock()
     private var started = false
+    private var qrStarted = false
+    private var cancelledOCR = false
+    private var cancelledQR = false
+    private var _cancellationCount = 0
     private var startWaiter: CheckedContinuation<Void, Never>?
+    private var qrStartWaiter: CheckedContinuation<Void, Never>?
+    private var cancelWaiter: CheckedContinuation<Void, Never>?
     private var extractContinuation: CheckedContinuation<String?, Never>?
+    private var qrContinuation: CheckedContinuation<String?, Never>?
+
+    var cancellationCount: Int {
+        lock.withLock { _cancellationCount }
+    }
 
     func extractText(from imageData: Data) async -> String? {
-        await withCheckedContinuation { continuation in
-            let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
-                started = true
-                extractContinuation = continuation
-                let current = startWaiter
-                startWaiter = nil
-                return current
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let (waiter, alreadyCancelled): (CheckedContinuation<Void, Never>?, Bool) = lock.withLock {
+                    started = true
+                    let current = startWaiter
+                    startWaiter = nil
+                    if cancelledOCR || Task.isCancelled {
+                        return (current, true)
+                    }
+                    extractContinuation = continuation
+                    return (current, false)
+                }
+                waiter?.resume()
+                if alreadyCancelled {
+                    continuation.resume(returning: nil)
+                }
             }
-            waiter?.resume()
+        } onCancel: {
+            let (cont, cancelCont): (CheckedContinuation<String?, Never>?, CheckedContinuation<Void, Never>?) = lock.withLock {
+                cancelledOCR = true
+                _cancellationCount += 1
+                let current = extractContinuation
+                extractContinuation = nil
+                let waiter = cancelWaiter
+                cancelWaiter = nil
+                return (current, waiter)
+            }
+            cont?.resume(returning: nil)
+            cancelCont?.resume()
         }
     }
 
-    func extractQRCode(from imageData: Data) async -> String? { nil }
+    func extractQRCode(from imageData: Data) async -> String? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let (waiter, alreadyCancelled): (CheckedContinuation<Void, Never>?, Bool) = lock.withLock {
+                    qrStarted = true
+                    let current = qrStartWaiter
+                    qrStartWaiter = nil
+                    if cancelledQR || Task.isCancelled {
+                        return (current, true)
+                    }
+                    qrContinuation = continuation
+                    return (current, false)
+                }
+                waiter?.resume()
+                if alreadyCancelled {
+                    continuation.resume(returning: nil)
+                }
+            }
+        } onCancel: {
+            let (cont, cancelCont): (CheckedContinuation<String?, Never>?, CheckedContinuation<Void, Never>?) = lock.withLock {
+                cancelledQR = true
+                _cancellationCount += 1
+                let current = qrContinuation
+                qrContinuation = nil
+                let waiter = cancelWaiter
+                cancelWaiter = nil
+                return (current, waiter)
+            }
+            cont?.resume(returning: nil)
+            cancelCont?.resume()
+        }
+    }
 
     func waitForStart() async {
         await withCheckedContinuation { continuation in
@@ -2460,10 +2690,45 @@ private final class GatedImageTextExtractor: ImageTextExtracting, @unchecked Sen
         }
     }
 
+    func waitForQRStart() async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted: Bool = lock.withLock {
+                if qrStarted { return true }
+                qrStartWaiter = continuation
+                return false
+            }
+            if alreadyStarted {
+                continuation.resume()
+            }
+        }
+    }
+
+    func waitForCancellation() async {
+        await withCheckedContinuation { continuation in
+            let alreadyCancelled: Bool = lock.withLock {
+                if _cancellationCount > 0 { return true }
+                cancelWaiter = continuation
+                return false
+            }
+            if alreadyCancelled {
+                continuation.resume()
+            }
+        }
+    }
+
     func complete(with text: String?) {
         let cont: CheckedContinuation<String?, Never>? = lock.withLock {
             let current = extractContinuation
             extractContinuation = nil
+            return current
+        }
+        cont?.resume(returning: text)
+    }
+
+    func completeQR(with text: String?) {
+        let cont: CheckedContinuation<String?, Never>? = lock.withLock {
+            let current = qrContinuation
+            qrContinuation = nil
             return current
         }
         cont?.resume(returning: text)
