@@ -80,6 +80,7 @@
 "actions.copyHex" = "Копировать HEX";
 "actions.copyRGB" = "Копировать RGB";
 "actions.copyHSL" = "Копировать HSL";
+"actions.copyOKLCH" = "Копировать OKLCH";
 "actions.copyTextFromImage" = "Текст с изображения";
 "actions.copyTextFromQRCode" = "Текст из QR-кода";
 "actions.saveImage" = "Сохранить изображение…";

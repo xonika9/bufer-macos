@@ -160,6 +160,7 @@ enum HistoryActionKind: String, CaseIterable, Sendable, Hashable {
     case copyColorHEX
     case copyColorRGB
     case copyColorHSL
+    case copyColorOKLCH
     case copyTextFromImage
     case copyTextFromQRCode
     case saveImage
@@ -282,6 +283,7 @@ final class HistoryViewModel {
         }
     }
     var selectedActionIndex: Int = 0
+    private(set) var actionKeyboardScrollToken: Int = 0
     var isFilterMenuOpen: Bool = false
     var selectedFilterIndex: Int = 0
     var isClearConfirmationPresented: Bool = false
@@ -592,6 +594,16 @@ final class HistoryViewModel {
                     kind: .copyColorHSL,
                     title: appLocalized("actions.copyHSL", fallback: "Copy HSL"),
                     systemImage: "circle.lefthalf.filled",
+                    shortcutKeys: [],
+                    isDestructive: false,
+                    group: .secondary
+                )
+            )
+            actions.append(
+                HistoryActionItem(
+                    kind: .copyColorOKLCH,
+                    title: appLocalized("actions.copyOKLCH", fallback: "Copy OKLCH"),
+                    systemImage: "swatchpalette",
                     shortcutKeys: [],
                     isDestructive: false,
                     group: .secondary
@@ -1195,6 +1207,7 @@ final class HistoryViewModel {
             return
         }
         selectedActionIndex = min(max(selectedActionIndex + delta, 0), count - 1)
+        actionKeyboardScrollToken &+= 1
     }
 
     @discardableResult
@@ -1237,6 +1250,8 @@ final class HistoryViewModel {
             _ = await performCopyColorFormat(.rgb)
         case .copyColorHSL:
             _ = await performCopyColorFormat(.hsl)
+        case .copyColorOKLCH:
+            _ = await performCopyColorFormat(.oklch)
         case .copyTextFromImage:
             _ = await performCopyTextFromImage()
         case .copyTextFromQRCode:
@@ -1384,10 +1399,14 @@ final class HistoryViewModel {
         case hex
         case rgb
         case hsl
+        case oklch
     }
 
     @discardableResult
-    func performCopyColorFormat(_ format: ColorCopyFormat) async -> PasteOutcome? {
+    func performCopyColorFormat(
+        _ format: ColorCopyFormat,
+        closePanelOnSuccess: Bool = true
+    ) async -> PasteOutcome? {
         guard let item = selectedItem, let color = item.color else {
             return nil
         }
@@ -1400,8 +1419,18 @@ final class HistoryViewModel {
             formatted = color.rgbString
         case .hsl:
             formatted = color.hslString
+        case .oklch:
+            formatted = color.oklchString
         }
-        return await pasteDispatcher.copyText(formatted, target: targetApplication)
+        let outcome = await pasteDispatcher.copyText(
+            formatted,
+            target: targetApplication,
+            closePanelOnSuccess: closePanelOnSuccess
+        )
+        if !closePanelOnSuccess, outcome == .copiedOnly {
+            showStatusBanner("\(appLocalized("history.action.copyDone", fallback: "Copied")): \(formatted)")
+        }
+        return outcome
     }
 
     func performEnableAutoPaste() {

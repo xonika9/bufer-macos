@@ -365,39 +365,120 @@ struct EntryPreviewView: View {
         let blue = payload?.blue ?? 0.5
         let alpha = payload?.alpha ?? 1
         let label = payload?.rawValue ?? payload?.hexString ?? item.title
+        let hex = payload?.hexString ?? item.title
+        let rgb = payload?.rgbString ?? item.title
+        let hsl = payload?.hslString ?? item.title
+        let oklch = payload?.oklchString ?? item.title
 
         return ZStack {
             WindowDragArea()
 
-            VStack(alignment: .leading, spacing: 10) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha))
-                    .frame(width: 184, height: 134)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(AppTheme.hairline, lineWidth: 1)
-                    )
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 7) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha))
+                        .frame(width: 118, height: 112)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(AppTheme.hairline, lineWidth: 1)
+                        )
 
-                Text(label)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(AppTheme.text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 4)
+                    Text(label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .textSelection(.enabled)
+                        .frame(width: 112, alignment: .leading)
+                        .padding(.horizontal, 3)
+                        .padding(.bottom, 2)
+                }
+                .padding(6)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(AppTheme.raised)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(AppTheme.hairline, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+
+                VStack(spacing: 5) {
+                    ColorFormatCopyRow(label: "HEX", value: hex) {
+                        Task { @MainActor in
+                            _ = await model.performCopyColorFormat(.hex, closePanelOnSuccess: false)
+                        }
+                    }
+                    ColorFormatCopyRow(label: "RGB", value: rgb) {
+                        Task { @MainActor in
+                            _ = await model.performCopyColorFormat(.rgb, closePanelOnSuccess: false)
+                        }
+                    }
+                    ColorFormatCopyRow(label: "HSL", value: hsl) {
+                        Task { @MainActor in
+                            _ = await model.performCopyColorFormat(.hsl, closePanelOnSuccess: false)
+                        }
+                    }
+                    ColorFormatCopyRow(label: "OKLCH", value: oklch) {
+                        Task { @MainActor in
+                            _ = await model.performCopyColorFormat(.oklch, closePanelOnSuccess: false)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
-            .padding(6)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(AppTheme.raised)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(AppTheme.hairline, lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+            .padding(.horizontal, 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ColorFormatCopyRow: View {
+    let label: String
+    let value: String
+    let onCopy: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: onCopy) {
+            HStack(alignment: .center, spacing: 6) {
+                Text(label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.textFaint)
+                    .frame(width: 40, alignment: .leading)
+
+                Text(value)
+                    .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(AppTheme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 2)
+
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AppTheme.textSoft)
+                    .opacity(isHovering ? 1 : 0)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 34)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isHovering ? AppTheme.selectionFill : AppTheme.stripeFill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help("\(appLocalized("actions.copy", fallback: "Copy")) \(label)")
+        .accessibilityIdentifier("history.colorFormat.\(label.lowercased())")
+        .accessibilityLabel(Text("\(label): \(value)"))
     }
 }

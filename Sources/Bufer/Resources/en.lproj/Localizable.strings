@@ -80,6 +80,7 @@
 "actions.copyHex" = "Copy HEX";
 "actions.copyRGB" = "Copy RGB";
 "actions.copyHSL" = "Copy HSL";
+"actions.copyOKLCH" = "Copy OKLCH";
 "actions.copyTextFromImage" = "Copy Text from Image";
 "actions.copyTextFromQRCode" = "Copy Text from QR Code";
 "actions.saveImage" = "Save Image…";

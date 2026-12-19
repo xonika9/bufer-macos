@@ -79,6 +79,35 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(gray.rgbString, "rgb(128, 128, 128)")
     }
 
+    func testParsesAndFormatsOKLCH() throws {
+        // sRGB #3B82F6 (rgb(59, 130, 246)) -> oklch(62.3% 0.188 259.8)
+        let blue = try XCTUnwrap(ColorParser.parse("#3B82F6"))
+        XCTAssertEqual(blue.oklchString, "oklch(62.3% 0.188 259.8)")
+
+        let black = try XCTUnwrap(ColorParser.parse("#000000"))
+        XCTAssertEqual(black.oklchString, "oklch(0% 0 0)")
+
+        let white = try XCTUnwrap(ColorParser.parse("#FFFFFF"))
+        XCTAssertEqual(white.oklchString, "oklch(100% 0 0)")
+
+        let semiBlue = try XCTUnwrap(ColorParser.parse("#3B82F680"))
+        XCTAssertEqual(semiBlue.oklchString, "oklch(62.3% 0.188 259.8 / 0.502)")
+
+        // Round-trip parsing of oklch() in both percentage and decimal lightness + alpha.
+        let parsedBlue = try XCTUnwrap(ColorParser.parse("oklch(62.3% 0.188 259.8)"))
+        XCTAssertEqual(parsedBlue.red, 59.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(parsedBlue.green, 130.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(parsedBlue.blue, 246.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(parsedBlue.alpha, 1, accuracy: 0.0001)
+
+        let parsedDecimalAlpha = try XCTUnwrap(ColorParser.parse("oklch(0.623 0.188 259.8deg / 50%)"))
+        XCTAssertEqual(parsedDecimalAlpha.red, 59.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(parsedDecimalAlpha.alpha, 0.5, accuracy: 0.0001)
+
+        let achromatic = try XCTUnwrap(ColorParser.parse("oklch(100% 0 none)"))
+        XCTAssertEqual(achromatic.hexString, "#FFFFFF")
+    }
+
     func testRejectsInvalidColorStrings() {
         let invalid = [
             "",
@@ -107,7 +136,12 @@ final class ColorParserAndClassifierTests: XCTestCase {
             "hsl(0, 100%, 101%)",
             "hsla(0, 100%, 50%)",
             "hsl(violet, 100%, 50%)",
-            "hsl(0, 100%, 50%) trailing"
+            "hsl(0, 100%, 50%) trailing",
+            "oklch(62.3% 0.214)",
+            "oklch(120% 0.2 250)",
+            "oklch(62.3% -0.1 250)",
+            "oklch(62.3% 0.2 250 / 1.5)",
+            "oklch(62.3% 0.2 250 / 0.5 / 0.5)"
         ]
         for raw in invalid {
             XCTAssertNil(ColorParser.parse(raw), "Expected rejection for '\(raw)'")

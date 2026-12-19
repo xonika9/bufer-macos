@@ -85,6 +85,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private var suspendedPreviousApplication: NSRunningApplication?
     private var activeSharePicker: NSSharingServicePicker?
     private var keyMonitor: Any?
+    private var outsideClickMonitor: Any?
     private var resignActiveObserver: (any NSObjectProtocol)?
 
     init(
@@ -192,6 +193,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
+        installOutsideClickMonitor()
         installResignActiveObserver()
         viewModel.requestSearchFocus()
     }
@@ -209,11 +211,13 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
+        installOutsideClickMonitor()
         installResignActiveObserver()
     }
 
     func hide(restoreFocus: Bool = false) {
         removeKeyMonitor()
+        removeOutsideClickMonitor()
         removeResignActiveObserver()
         flushSavedPanelOrigin()
         viewModel.isSharePickerPresented = false
@@ -471,13 +475,45 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard !viewModel.suppressesAutoDismiss else {
             return
         }
-        // In-app popups briefly take key status while Bufer itself remains active;
-        // closing on external clicks is handled by didResignActiveNotification
-        // (and here once inactive).
-        if NSApp.isActive {
+        // Delay one turn so an in-app popup (e.g. Share picker or Settings popover)
+        // finishes updating `suppressesAutoDismiss` or taking key window first.
+        Task { @MainActor [weak self] in
+            guard let self,
+                  self.panel.isVisible,
+                  !self.viewModel.suppressesAutoDismiss,
+                  NSApp.keyWindow !== self.panel else {
+                return
+            }
+            self.hide(restoreFocus: false)
+        }
+    }
+
+    private func installOutsideClickMonitor() {
+        guard outsideClickMonitor == nil else {
             return
         }
-        hide(restoreFocus: false)
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.panel.isVisible,
+                      !self.viewModel.suppressesAutoDismiss else {
+                    return
+                }
+                let screenPoint = NSEvent.mouseLocation
+                if !self.panel.frame.contains(screenPoint) {
+                    self.hide(restoreFocus: false)
+                }
+            }
+        }
+    }
+
+    private func removeOutsideClickMonitor() {
+        if let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            outsideClickMonitor = nil
+        }
     }
 
     private func installResignActiveObserver() {

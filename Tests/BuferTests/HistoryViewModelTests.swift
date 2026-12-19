@@ -571,8 +571,13 @@ final class HistoryViewModelTests: XCTestCase {
         viewModel.toggleActionsMenu()
         XCTAssertTrue(viewModel.isActionsMenuOpen)
         XCTAssertEqual(viewModel.selectedActionIndex, 0)
+        let scrollTokenBefore = viewModel.actionKeyboardScrollToken
+        viewModel.selectedActionIndex = 3
+        XCTAssertEqual(viewModel.actionKeyboardScrollToken, scrollTokenBefore)
+        viewModel.selectedActionIndex = 0
         viewModel.moveActionSelection(delta: 1)
         XCTAssertEqual(viewModel.selectedActionIndex, 1)
+        XCTAssertEqual(viewModel.actionKeyboardScrollToken, scrollTokenBefore + 1)
         viewModel.moveActionSelection(delta: 1)
         XCTAssertEqual(viewModel.selectedActionIndex, 2)
         viewModel.moveActionSelection(delta: -10)
@@ -1168,12 +1173,18 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertTrue(colorKinds.contains(.copyColorHEX))
         XCTAssertTrue(colorKinds.contains(.copyColorRGB))
         XCTAssertTrue(colorKinds.contains(.copyColorHSL))
+        XCTAssertTrue(colorKinds.contains(.copyColorOKLCH))
         _ = await viewModel.performCopyColorFormat(.hex)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "#336699")
         _ = await viewModel.performCopyColorFormat(.rgb)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "rgb(51, 102, 153)")
         _ = await viewModel.performCopyColorFormat(.hsl)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, color.color?.hslString)
+        let closeCountBeforeInline = harness.closePanel.count
+        _ = await viewModel.performCopyColorFormat(.oklch, closePanelOnSuccess: false)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, color.color?.oklchString)
+        XCTAssertEqual(harness.closePanel.count, closeCountBeforeInline)
+        XCTAssertNotNil(viewModel.statusBannerMessage)
 
         // Image actions: Paste as PNG, Save Image, OCR, QR.
         viewModel.selectItem(image.id)

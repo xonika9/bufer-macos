@@ -133,12 +133,30 @@ struct ClipboardHistoryView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
         }
+        .overlay {
+            if model.isFilterMenuOpen {
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        model.isFilterMenuOpen = false
+                    }
+            }
+        }
         .overlay(alignment: .topTrailing) {
             if model.isFilterMenuOpen {
                 TypeFilterMenuView(model: model, titleProvider: filterTitle(_:))
                     .padding(.top, 46)
                     .padding(.trailing, 16)
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+            }
+        }
+        .overlay {
+            if model.isActionsMenuOpen {
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        model.toggleActionsMenu()
+                    }
             }
         }
         .overlay(alignment: .bottomTrailing) {

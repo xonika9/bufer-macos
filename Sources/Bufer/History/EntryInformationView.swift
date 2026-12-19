@@ -235,27 +235,7 @@ struct EntryInformationView: View {
                 )
             }
         case .color:
-            let payload = item.color
-            result.append(
-                InformationRow(
-                    label: "HEX",
-                    value: payload?.hexString ?? item.title
-                )
-            )
-            result.append(
-                InformationRow(
-                    label: "RGB",
-                    value: payload?.rgbString ?? item.title,
-                    lineLimit: 2
-                )
-            )
-            result.append(
-                InformationRow(
-                    label: "HSL",
-                    value: payload?.hslString ?? item.title,
-                    lineLimit: 2
-                )
-            )
+            break
         }
 
         if item.timesCopied > 1 {

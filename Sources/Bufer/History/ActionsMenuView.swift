@@ -31,6 +31,11 @@ struct ActionsMenuView: View {
 
     var body: some View {
         let actions = model.filteredActions
+        let dividerCount = zip(actions, actions.dropFirst()).filter { $0.0.group != $0.1.group }.count
+        let contentHeight: CGFloat = actions.isEmpty
+            ? 64
+            : CGFloat(actions.count) * 32 + CGFloat(max(0, actions.count - 1)) * 2 + CGFloat(dividerCount) * 11 + 8
+        let scrollHeight = min(contentHeight, 264)
         VStack(alignment: .leading, spacing: 0) {
             Text(model.actionsMenuHeaderTitle)
                 .font(.system(size: 12, weight: .medium))
@@ -69,14 +74,14 @@ struct ActionsMenuView: View {
                 }
                 .defaultScrollAnchor(.top)
                 .scrollIndicators(.automatic)
-                .frame(maxHeight: 264)
+                .frame(height: scrollHeight)
                 .onAppear {
                     if !actions.isEmpty {
                         proxy.scrollTo(0, anchor: .top)
                     }
                 }
-                .onChange(of: model.selectedActionIndex) { _, newIndex in
-                    proxy.scrollTo(newIndex, anchor: .center)
+                .onChange(of: model.actionKeyboardScrollToken) { _, _ in
+                    proxy.scrollTo(model.selectedActionIndex)
                 }
                 .onChange(of: model.actionSearchQuery) { _, _ in
                     if !actions.isEmpty {

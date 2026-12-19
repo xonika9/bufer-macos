@@ -48,6 +48,17 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
         return "hsla(\(h), \(s)%, \(l)%, \(ColorParser.formatDecimal(alpha, maxFractionDigits: 3)))"
     }
 
+    public var oklchString: String {
+        let oklch = ColorParser.rgbToOKLCH(red: red, green: green, blue: blue)
+        let l = ColorParser.formatDecimal(oklch.lightness * 100, maxFractionDigits: 1)
+        let c = ColorParser.formatDecimal(oklch.chroma, maxFractionDigits: 3)
+        let h = ColorParser.formatDecimal(oklch.hue, maxFractionDigits: 1)
+        if alpha >= 1 - 0.0005 {
+            return "oklch(\(l)% \(c) \(h))"
+        }
+        return "oklch(\(l)% \(c) \(h) / \(ColorParser.formatDecimal(alpha, maxFractionDigits: 3)))"
+    }
+
     private static func byte(_ component: Double) -> Int {
         Int((component * 255).rounded())
     }
@@ -70,6 +81,9 @@ public enum ColorParser {
         }
         if lowered.hasPrefix("hsl(") || lowered.hasPrefix("hsla(") {
             return parseHSLFunction(trimmed)
+        }
+        if lowered.hasPrefix("oklch(") {
+            return parseOKLCHFunction(trimmed)
         }
         return nil
     }
@@ -190,6 +204,98 @@ public enum ColorParser {
             alpha: alpha,
             rawValue: raw
         )
+    }
+
+    private static func parseOKLCHFunction(_ raw: String) -> ColorPayload? {
+        let prefix = "oklch("
+        guard raw.hasSuffix(")"), raw.count > prefix.count + 1 else {
+            return nil
+        }
+        let start = raw.index(raw.startIndex, offsetBy: prefix.count)
+        let inner = String(raw[start..<raw.index(before: raw.endIndex)])
+
+        let colorPart: String
+        let alpha: Double
+        if let slashIndex = inner.firstIndex(of: "/") {
+            colorPart = String(inner[..<slashIndex])
+            let alphaPart = String(inner[inner.index(after: slashIndex)...])
+            guard !alphaPart.contains("/"), let parsedAlpha = parseAlpha(alphaPart) else {
+                return nil
+            }
+            alpha = parsedAlpha
+        } else {
+            colorPart = inner
+            alpha = 1
+        }
+
+        let tokens = colorPart.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard tokens.count == 3 else {
+            return nil
+        }
+
+        guard let lightness = parseOKLCHLightness(tokens[0]),
+              let chroma = parseOKLCHChroma(tokens[1]),
+              let hue = parseAngleDegrees(tokens[2]) else {
+            return nil
+        }
+
+        let rgb = oklchToRGB(lightness: lightness, chroma: chroma, hue: hue)
+        return ColorPayload(
+            red: rgb.red,
+            green: rgb.green,
+            blue: rgb.blue,
+            alpha: alpha,
+            rawValue: raw
+        )
+    }
+
+    private static func parseOKLCHLightness(_ token: String) -> Double? {
+        let trimmed = token.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasSuffix("%") {
+            return parsePercentage(trimmed)
+        }
+        guard let value = Double(trimmed), value.isFinite, (0...1).contains(value) else {
+            return nil
+        }
+        return value
+    }
+
+    private static func parseOKLCHChroma(_ token: String) -> Double? {
+        let trimmed = token.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasSuffix("%") {
+            guard let fraction = parsePercentage(trimmed) else {
+                return nil
+            }
+            return fraction * 0.4
+        }
+        guard let value = Double(trimmed), value.isFinite, value >= 0, value <= 0.5 else {
+            return nil
+        }
+        return value
+    }
+
+    private static func parseAngleDegrees(_ token: String) -> Double? {
+        let trimmed = token.trimmingCharacters(in: .whitespaces).lowercased()
+        if trimmed == "none" {
+            return 0
+        }
+        let rawDegrees: Double?
+        if trimmed.hasSuffix("deg") {
+            rawDegrees = Double(trimmed.dropLast(3))
+        } else if trimmed.hasSuffix("grad") {
+            rawDegrees = Double(trimmed.dropLast(4)).map { $0 * 0.9 }
+        } else if trimmed.hasSuffix("rad") {
+            rawDegrees = Double(trimmed.dropLast(3)).map { $0 * 180.0 / .pi }
+        } else if trimmed.hasSuffix("turn") {
+            rawDegrees = Double(trimmed.dropLast(4)).map { $0 * 360.0 }
+        } else {
+            rawDegrees = Double(trimmed)
+        }
+        guard let degrees = rawDegrees, degrees.isFinite else {
+            return nil
+        }
+        return ((degrees.truncatingRemainder(dividingBy: 360)) + 360)
+            .truncatingRemainder(dividingBy: 360)
     }
 
     private static func parseFunctionArguments(
@@ -314,6 +420,75 @@ public enum ColorParser {
         }
         let normalizedHue = hue < 0 ? hue + 360 : hue
         return (normalizedHue, saturation, lightness)
+    }
+
+    static func rgbToOKLCH(
+        red: Double,
+        green: Double,
+        blue: Double
+    ) -> (lightness: Double, chroma: Double, hue: Double) {
+        let r = srgbToLinear(clamp(red))
+        let g = srgbToLinear(clamp(green))
+        let b = srgbToLinear(clamp(blue))
+
+        let l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b
+        let m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b
+        let s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b
+
+        let lRoot = cbrt(l)
+        let mRoot = cbrt(m)
+        let sRoot = cbrt(s)
+
+        let lightness = clamp(0.2104542553 * lRoot + 0.7936177850 * mRoot - 0.0040720468 * sRoot)
+        let a = 1.9779984951 * lRoot - 2.4285922050 * mRoot + 0.4505937099 * sRoot
+        let bComponent = 0.0259040371 * lRoot + 0.7827717662 * mRoot - 0.8086757660 * sRoot
+
+        let chroma = hypot(a, bComponent)
+        guard chroma >= 0.0001 else {
+            return (lightness, 0, 0)
+        }
+        let degrees = atan2(bComponent, a) * 180.0 / .pi
+        let normalizedHue = degrees < 0 ? degrees + 360.0 : degrees
+        return (lightness, chroma, normalizedHue)
+    }
+
+    static func oklchToRGB(
+        lightness: Double,
+        chroma: Double,
+        hue: Double
+    ) -> (red: Double, green: Double, blue: Double) {
+        let radians = hue * .pi / 180.0
+        let a = chroma * cos(radians)
+        let bComponent = chroma * sin(radians)
+
+        let lRoot = lightness + 0.3963377774 * a + 0.2158037573 * bComponent
+        let mRoot = lightness - 0.1055613458 * a - 0.0638541728 * bComponent
+        let sRoot = lightness - 0.0894841775 * a - 1.2914855480 * bComponent
+
+        let l = lRoot * lRoot * lRoot
+        let m = mRoot * mRoot * mRoot
+        let s = sRoot * sRoot * sRoot
+
+        let linearR = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+        let linearG = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+        let linearB = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+
+        return (
+            linearToSRGB(linearR),
+            linearToSRGB(linearG),
+            linearToSRGB(linearB)
+        )
+    }
+
+    private static func srgbToLinear(_ value: Double) -> Double {
+        value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+    }
+
+    private static func linearToSRGB(_ value: Double) -> Double {
+        let clamped = clamp(value)
+        return clamped <= 0.0031308
+            ? 12.92 * clamped
+            : 1.055 * pow(clamped, 1.0 / 2.4) - 0.055
     }
 
     static func formatDecimal(_ value: Double, maxFractionDigits: Int) -> String {
