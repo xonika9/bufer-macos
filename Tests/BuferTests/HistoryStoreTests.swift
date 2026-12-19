@@ -821,13 +821,11 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(store.readImageData(for: imageUsingSixMB)?.count, 6 * 1024 * 1024)
 
-        var written: [String] = []
         for badName in ["", ".", "..", ".hidden.png", "../escape.png", "sub/file.png", "bad name.png"] {
-            XCTAssertThrowsError(try store.writeBlobLocked(Data([1, 2, 3]), named: badName, written: &written)) { error in
+            XCTAssertThrowsError(try store.writeBlob(Data([1, 2, 3]), named: badName)) { error in
                 XCTAssertEqual(error as? BuferPrivateStorageError, .writeFailed(EINVAL))
             }
         }
-        XCTAssertTrue(written.isEmpty)
     }
 
     func testCorruptAndOversizedManifestsArePreservedOnLaunch() throws {
@@ -1333,5 +1331,496 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             .appendingPathComponent("blobs", isDirectory: true)
             .appendingPathComponent(orphanName)
         XCTAssertEqual(try Data(contentsOf: relocatedOrphan), orphanSentinel)
+    }
+
+    // MARK: - Out-of-lock blob staging, self-healing, dedup, and prune overlap
+
+    func testStagedBlobsAreWrittenOutsideLockAndProtectedFromOrphanCleanup() throws {
+        let (store, directory) = try makeStore()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let staleOrphan = blobsDirectory.appendingPathComponent("stale-orphan.png")
+        try Data("orphan".utf8).write(to: staleOrphan)
+
+        let png = makeTestPNG(width: 48, height: 32)
+        var hookCallCount = 0
+        var orphansRemovedDuringStage = -1
+        var itemCountDuringStage = -1
+
+        store.onAfterStageBlobsForTesting = {
+            hookCallCount += 1
+            // Calling lock-acquiring getters on the same thread proves `lock` is NOT held during staging.
+            itemCountDuringStage = store.itemCount
+            _ = store.items
+            _ = store.currentClearGeneration()
+            orphansRemovedDuringStage = store.cleanupOrphanBlobs()
+        }
+
+        let recorded = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true),
+                config: .default,
+                now: fixedDate()
+            )
+        )
+        store.onAfterStageBlobsForTesting = nil
+
+        XCTAssertEqual(hookCallCount, 1)
+        XCTAssertEqual(itemCountDuringStage, 0)
+        XCTAssertEqual(orphansRemovedDuringStage, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleOrphan.path))
+        XCTAssertEqual(store.itemCount, 1)
+        XCTAssertEqual(store.readImageData(for: recorded), png)
+        XCTAssertNotNil(store.readThumbnailData(for: recorded))
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: blobsDirectory)),
+            Set([recorded.image!.blobFilename, recorded.image!.thumbnailFilename])
+        )
+
+        // Verify `updateLinkMetadata` also stages outside `lock`, protects staged blobs from orphan cleanup,
+        // and cleans up staged blobs if the item is deleted before commit.
+        let link = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: "https://example.com/staged",
+                    urlString: "https://example.com/staged"
+                ),
+                config: .default,
+                now: fixedDate().addingTimeInterval(10)
+            )
+        )
+        let secondOrphan = blobsDirectory.appendingPathComponent("stale-orphan-2.png")
+        try Data("orphan2".utf8).write(to: secondOrphan)
+
+        var linkHookCalls = 0
+        var linkOrphansRemoved = -1
+        store.onAfterStageBlobsForTesting = {
+            linkHookCalls += 1
+            linkOrphansRemoved = store.cleanupOrphanBlobs()
+            // Delete the link before commit to exercise staged blob rollback cleanup.
+            _ = try? store.delete(id: link.id)
+        }
+
+        let updatedLink = try store.updateLinkMetadata(
+            id: link.id,
+            expectedURLString: "https://example.com/staged",
+            pageTitle: "Deleted Mid-Stage",
+            previewImageData: makeTestPNG(width: 24, height: 24),
+            faviconData: makeTestPNG(width: 16, height: 16),
+            fetchedAt: fixedDate().addingTimeInterval(11)
+        )
+        store.onAfterStageBlobsForTesting = nil
+
+        XCTAssertNil(updatedLink)
+        XCTAssertEqual(linkHookCalls, 1)
+        XCTAssertEqual(linkOrphansRemoved, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondOrphan.path))
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: blobsDirectory)),
+            Set([recorded.image!.blobFilename, recorded.image!.thumbnailFilename])
+        )
+    }
+
+    func testConcurrentRecordItemsOrphanCleanupAndClearUnpinnedLeaveZeroLeakedBlobs() throws {
+        let (store, directory) = try makeStore()
+        let base = fixedDate()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+
+        let pinnedPNG = makeTestImageData(width: 20, height: 20, type: "public.png" as CFString, red: 0.1, green: 0.2, blue: 0.9)
+        let pinnedItem = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: pinnedPNG, imageIsPNG: true),
+                config: .default,
+                now: base
+            )
+        )
+        _ = try store.togglePin(id: pinnedItem.id, now: base.addingTimeInterval(1))
+
+        let pngVariants: [Data] = (0..<6).map { idx in
+            makeTestImageData(
+                width: 16 + idx * 2,
+                height: 16,
+                type: "public.png" as CFString,
+                red: CGFloat(idx + 1) / 8.0,
+                green: 0.3,
+                blue: 0.4
+            )
+        }
+
+        DispatchQueue.concurrentPerform(iterations: 48) { index in
+            let timestamp = base.addingTimeInterval(Double(index + 10))
+            switch index % 6 {
+            case 0, 1:
+                let png = pngVariants[index % pngVariants.count]
+                _ = try? store.record(
+                    snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true),
+                    config: .default,
+                    now: timestamp
+                )
+            case 2:
+                let rtf = Data("{\\rtf1\\ansi concurrent-\(index % 4)}".utf8)
+                let html = Data("<p>concurrent-\(index % 4)</p>".utf8)
+                _ = try? store.record(
+                    snapshot: PasteboardSnapshot(
+                        plainText: "rich-\(index % 4)",
+                        rtfData: rtf,
+                        htmlData: html
+                    ),
+                    config: .default,
+                    now: timestamp
+                )
+            case 3:
+                _ = store.items
+                _ = store.itemCount
+                _ = store.currentClearGeneration()
+            case 4:
+                _ = store.cleanupOrphanBlobs()
+            default:
+                if index % 12 == 5 {
+                    _ = try? store.clearUnpinned()
+                } else {
+                    _ = store.cleanupOrphanBlobs()
+                    _ = store.items
+                }
+            }
+        }
+
+        let finalItems = store.items
+        XCTAssertTrue(finalItems.contains(where: { $0.id == pinnedItem.id }))
+        XCTAssertEqual(store.readImageData(for: pinnedItem), pinnedPNG)
+
+        var expectedBlobs: Set<String> = []
+        for item in finalItems {
+            if let image = item.image {
+                expectedBlobs.insert(image.blobFilename)
+                expectedBlobs.insert(image.thumbnailFilename)
+                XCTAssertNotNil(store.readImageData(for: item))
+                XCTAssertNotNil(store.readThumbnailData(for: item))
+            }
+            if let richText = item.richText {
+                if let rtf = richText.rtfBlobFilename {
+                    expectedBlobs.insert(rtf)
+                    XCTAssertNotNil(store.readRTFData(for: item))
+                }
+                if let html = richText.htmlBlobFilename {
+                    expectedBlobs.insert(html)
+                    XCTAssertNotNil(store.readHTMLData(for: item))
+                }
+            }
+            if let linkMetadata = item.linkMetadata {
+                if let preview = linkMetadata.previewImageFilename {
+                    expectedBlobs.insert(preview)
+                    XCTAssertNotNil(store.readLinkPreviewImageData(for: item))
+                }
+                if let favicon = linkMetadata.faviconFilename {
+                    expectedBlobs.insert(favicon)
+                    XCTAssertNotNil(store.readLinkFaviconData(for: item))
+                }
+            }
+        }
+
+        let diskBlobs = Set(directoryEntryNames(at: blobsDirectory))
+        XCTAssertEqual(diskBlobs, expectedBlobs)
+        XCTAssertEqual(store.cleanupOrphanBlobs(), 0)
+        XCTAssertEqual(HistoryStore(directoryURL: directory).items, finalItems)
+    }
+
+    func testImageDeduplicationSelfHealsMissingMainAndThumbnailBlobs() throws {
+        let (store, directory) = try makeStore()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let png = makeTestPNG(width: 64, height: 48)
+        let t0 = fixedDate(hour: 10)
+
+        let original = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true),
+                config: .default,
+                now: t0
+            )
+        )
+        let originalImage = try XCTUnwrap(original.image)
+        XCTAssertEqual(store.readImageData(for: original), png)
+        XCTAssertNotNil(store.readThumbnailData(for: original))
+
+        // Healthy re-copy should not stage any blobs.
+        var healthyStageCalls = 0
+        store.onAfterStageBlobsForTesting = { healthyStageCalls += 1 }
+        let healthyRecopy = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true),
+                config: .default,
+                now: t0.addingTimeInterval(5)
+            )
+        )
+        store.onAfterStageBlobsForTesting = nil
+        XCTAssertEqual(healthyStageCalls, 0)
+        XCTAssertEqual(healthyRecopy.id, original.id)
+        XCTAssertEqual(healthyRecopy.timesCopied, 2)
+        XCTAssertEqual(healthyRecopy.image, originalImage)
+
+        // Delete only the main `.png` blob and re-copy: main blob heals, healthy thumbnail stays intact.
+        try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(originalImage.blobFilename))
+        XCTAssertNil(store.readImageData(for: healthyRecopy))
+
+        let healedMain = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true),
+                config: .default,
+                now: t0.addingTimeInterval(10)
+            )
+        )
+        let healedMainMeta = try XCTUnwrap(healedMain.image)
+        XCTAssertEqual(healedMain.id, original.id)
+        XCTAssertEqual(healedMain.timesCopied, 3)
+        XCTAssertEqual(healedMainMeta.thumbnailFilename, originalImage.thumbnailFilename)
+        XCTAssertEqual(store.readImageData(for: healedMain), png)
+        XCTAssertNotNil(store.readThumbnailData(for: healedMain))
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: blobsDirectory)),
+            Set([healedMainMeta.blobFilename, healedMainMeta.thumbnailFilename])
+        )
+
+        // Delete only the `.thumb.png` blob and re-copy: thumbnail heals, healthy main blob stays intact.
+        try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(healedMainMeta.thumbnailFilename))
+        XCTAssertNil(store.readThumbnailData(for: healedMain))
+
+        let healedThumb = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true),
+                config: .default,
+                now: t0.addingTimeInterval(20)
+            )
+        )
+        let healedThumbMeta = try XCTUnwrap(healedThumb.image)
+        XCTAssertEqual(healedThumb.id, original.id)
+        XCTAssertEqual(healedThumb.timesCopied, 4)
+        XCTAssertEqual(healedThumbMeta.blobFilename, healedMainMeta.blobFilename)
+        XCTAssertEqual(store.readImageData(for: healedThumb), png)
+        XCTAssertNotNil(store.readThumbnailData(for: healedThumb))
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: blobsDirectory)),
+            Set([healedThumbMeta.blobFilename, healedThumbMeta.thumbnailFilename])
+        )
+
+        // Delete both `.png` and `.thumb.png` and re-copy: both restore and persist across reload.
+        try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(healedThumbMeta.blobFilename))
+        try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(healedThumbMeta.thumbnailFilename))
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        let healedBoth = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true),
+                config: .default,
+                now: t0.addingTimeInterval(30)
+            )
+        )
+        let healedBothMeta = try XCTUnwrap(healedBoth.image)
+        XCTAssertEqual(healedBoth.id, original.id)
+        XCTAssertEqual(healedBoth.timesCopied, 5)
+        XCTAssertEqual(store.readImageData(for: healedBoth), png)
+        XCTAssertNotNil(store.readThumbnailData(for: healedBoth))
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: blobsDirectory)),
+            Set([healedBothMeta.blobFilename, healedBothMeta.thumbnailFilename])
+        )
+
+        let reloaded = HistoryStore(directoryURL: directory)
+        let reloadedItem = try XCTUnwrap(reloaded.items.first)
+        XCTAssertEqual(reloadedItem.image, healedBothMeta)
+        XCTAssertEqual(reloaded.readImageData(for: reloadedItem), png)
+        XCTAssertNotNil(reloaded.readThumbnailData(for: reloadedItem))
+    }
+
+    func testIdenticalRTFAndHTMLDeduplicationPreservesFilenamesWithoutDiskChurn() throws {
+        let (store, directory) = try makeStore()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let t0 = fixedDate(hour: 11)
+        let rtf = Data("{\\rtf1\\ansi Identical Styled}".utf8)
+        let html = Data("<p><strong>Identical</strong> Styled</p>".utf8)
+
+        let first = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "Identical Styled", rtfData: rtf, htmlData: html),
+                config: .default,
+                now: t0
+            )
+        )
+        let initialRTFName = try XCTUnwrap(first.richText?.rtfBlobFilename)
+        let initialHTMLName = try XCTUnwrap(first.richText?.htmlBlobFilename)
+        let rtfInodeBefore = (try FileManager.default.attributesOfItem(
+            atPath: blobsDirectory.appendingPathComponent(initialRTFName).path
+        )[.systemFileNumber] as? NSNumber)?.uint64Value
+        let htmlInodeBefore = (try FileManager.default.attributesOfItem(
+            atPath: blobsDirectory.appendingPathComponent(initialHTMLName).path
+        )[.systemFileNumber] as? NSNumber)?.uint64Value
+
+        var stageCalls = 0
+        store.onAfterStageBlobsForTesting = { stageCalls += 1 }
+        let recopied = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "Identical Styled", rtfData: rtf, htmlData: html),
+                config: .default,
+                now: t0.addingTimeInterval(10)
+            )
+        )
+        store.onAfterStageBlobsForTesting = nil
+
+        XCTAssertEqual(stageCalls, 0)
+        XCTAssertEqual(recopied.id, first.id)
+        XCTAssertEqual(recopied.timesCopied, 2)
+        XCTAssertEqual(recopied.richText?.rtfBlobFilename, initialRTFName)
+        XCTAssertEqual(recopied.richText?.htmlBlobFilename, initialHTMLName)
+        let rtfInodeAfter = (try FileManager.default.attributesOfItem(
+            atPath: blobsDirectory.appendingPathComponent(initialRTFName).path
+        )[.systemFileNumber] as? NSNumber)?.uint64Value
+        let htmlInodeAfter = (try FileManager.default.attributesOfItem(
+            atPath: blobsDirectory.appendingPathComponent(initialHTMLName).path
+        )[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(rtfInodeAfter, rtfInodeBefore)
+        XCTAssertEqual(htmlInodeAfter, htmlInodeBefore)
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([initialRTFName, initialHTMLName]))
+
+        // Changing only RTF rotates only the RTF blob while preserving the identical HTML blob and inode.
+        let rtfUpdated = Data("{\\rtf1\\ansi Updated Styled}".utf8)
+        let partialUpdate = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "Identical Styled", rtfData: rtfUpdated, htmlData: html),
+                config: .default,
+                now: t0.addingTimeInterval(20)
+            )
+        )
+        let updatedRTFName = try XCTUnwrap(partialUpdate.richText?.rtfBlobFilename)
+        XCTAssertNotEqual(updatedRTFName, initialRTFName)
+        XCTAssertEqual(partialUpdate.richText?.htmlBlobFilename, initialHTMLName)
+        let htmlInodeAfterPartial = (try FileManager.default.attributesOfItem(
+            atPath: blobsDirectory.appendingPathComponent(initialHTMLName).path
+        )[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(htmlInodeAfterPartial, htmlInodeBefore)
+        XCTAssertEqual(store.readRTFData(for: partialUpdate), rtfUpdated)
+        XCTAssertEqual(store.readHTMLData(for: partialUpdate), html)
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([updatedRTFName, initialHTMLName]))
+
+        // If the RTF blob is deleted on disk, re-copying the same RTF heals it.
+        try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(updatedRTFName))
+        XCTAssertNil(store.readRTFData(for: partialUpdate))
+
+        let healedRTF = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "Identical Styled", rtfData: rtfUpdated, htmlData: html),
+                config: .default,
+                now: t0.addingTimeInterval(30)
+            )
+        )
+        let healedRTFName = try XCTUnwrap(healedRTF.richText?.rtfBlobFilename)
+        XCTAssertEqual(healedRTF.richText?.htmlBlobFilename, initialHTMLName)
+        XCTAssertEqual(store.readRTFData(for: healedRTF), rtfUpdated)
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([healedRTFName, initialHTMLName]))
+    }
+
+    func testRetentionAgeExpiredAndCountPrunedOverlapRetainsExpectedItems() throws {
+        let now = fixedDate(year: 2027, month: 3, day: 1, hour: 12)
+        var config = BuferConfig.default
+        config.historyLimit = .items100
+        config.retentionPeriod = .sevenDays
+
+        // Case A: Total unpinned exceeds limit (110 > 100), but after filtering 15 age-expired items
+        // only 95 remain (<= 100), so all 95 fresh items + pinned items are kept without over-pruning.
+        do {
+            let directory = try makeDirectory()
+            var items: [ClipboardItem] = []
+            let pinnedOld1 = makeItem(title: "pinned-1", lastCopiedAt: now.addingTimeInterval(-30 * 86_400), pinned: true, pinnedAt: now)
+            let pinnedOld2 = makeItem(title: "pinned-2", lastCopiedAt: now.addingTimeInterval(-60 * 86_400), pinned: true, pinnedAt: now)
+            items.append(contentsOf: [pinnedOld1, pinnedOld2])
+
+            var expectedFreshIDs: Set<UUID> = []
+            for idx in 0..<95 {
+                let item = makeItem(
+                    title: "fresh-\(idx)",
+                    lastCopiedAt: now.addingTimeInterval(-Double(idx + 1) * 3600)
+                )
+                items.append(item)
+                expectedFreshIDs.insert(item.id)
+            }
+            for idx in 0..<15 {
+                items.append(
+                    makeItem(
+                        title: "expired-\(idx)",
+                        lastCopiedAt: now.addingTimeInterval(-(7 * 86_400 + Double(idx + 1) * 60))
+                    )
+                )
+            }
+            try writeManifest(items, into: directory)
+
+            let store = HistoryStore(directoryURL: directory)
+            XCTAssertEqual(try store.applyRetention(config: config, now: now), 15)
+            let expectedIDs = expectedFreshIDs.union([pinnedOld1.id, pinnedOld2.id])
+            XCTAssertEqual(Set(store.items.map(\.id)), expectedIDs)
+        }
+
+        // Case B: Both age-expired (10 items) and surviving unpinned count excess (105 > 100, with tied
+        // timestamps at the cutoff boundary to exercise UUID tie-breaking).
+        do {
+            let directory = try makeDirectory()
+            let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+            try FileManager.default.createDirectory(at: blobsDirectory, withIntermediateDirectories: true)
+
+            var items: [ClipboardItem] = []
+            let pinnedOld = makeItem(title: "pinned-old", lastCopiedAt: now.addingTimeInterval(-45 * 86_400), pinned: true, pinnedAt: now)
+            items.append(pinnedOld)
+
+            // 95 strictly newer fresh items
+            var freshItems: [ClipboardItem] = []
+            for idx in 0..<95 {
+                let item = makeItem(
+                    title: "newer-\(idx)",
+                    lastCopiedAt: now.addingTimeInterval(-Double(idx + 1) * 60)
+                )
+                freshItems.append(item)
+            }
+
+            // 10 fresh items with identical timestamps so UUID ascending order decides the 5 kept vs 5 evicted.
+            let tiedTimestamp = now.addingTimeInterval(-3 * 86_400)
+            var tiedItems: [ClipboardItem] = []
+            for idx in 0..<10 {
+                var item = makeItem(title: "tied-\(idx)", lastCopiedAt: tiedTimestamp)
+                let blobName = "\(item.id.uuidString).png"
+                let thumbName = "\(item.id.uuidString).thumb.png"
+                try Data([UInt8(idx + 1)]).write(to: blobsDirectory.appendingPathComponent(blobName))
+                try Data([UInt8(idx + 20)]).write(to: blobsDirectory.appendingPathComponent(thumbName))
+                item.type = .image
+                item.image = ImageMetadata(
+                    width: 1,
+                    height: 1,
+                    byteSize: 1,
+                    blobFilename: blobName,
+                    thumbnailFilename: thumbName
+                )
+                tiedItems.append(item)
+            }
+            freshItems.append(contentsOf: tiedItems)
+
+            var expiredItems: [ClipboardItem] = []
+            for idx in 0..<10 {
+                expiredItems.append(
+                    makeItem(
+                        title: "expired-\(idx)",
+                        lastCopiedAt: now.addingTimeInterval(-(8 * 86_400 + Double(idx) * 60))
+                    )
+                )
+            }
+
+            items.append(contentsOf: expiredItems)
+            items.append(contentsOf: freshItems)
+            try writeManifest(items, into: directory)
+
+            let expectedKeptTied = tiedItems.sorted { $0.id.uuidString < $1.id.uuidString }.prefix(5)
+            let expectedKeptFreshIDs = Set(freshItems.prefix(95).map(\.id)).union(expectedKeptTied.map(\.id))
+            let expectedRetainedIDs = expectedKeptFreshIDs.union([pinnedOld.id])
+            let expectedKeptBlobs = Set(expectedKeptTied.flatMap { [$0.image!.blobFilename, $0.image!.thumbnailFilename] })
+
+            let store = HistoryStore(directoryURL: directory)
+            XCTAssertEqual(try store.applyRetention(config: config, now: now), 15)
+            XCTAssertEqual(Set(store.items.map(\.id)), expectedRetainedIDs)
+            XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), expectedKeptBlobs)
+        }
     }
 }
