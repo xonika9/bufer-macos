@@ -104,6 +104,10 @@ enum HistoryOverlay: Equatable {
 @Observable
 @MainActor
 final class HistoryViewModel {
+    static let maxConcurrentLinkMetadataFetches = 6
+    static let maxLinkMetadataPrefetchBatch = 8
+    static let linkMetadataRetryCooldown: TimeInterval = 5 * 60
+
     static func sanitizeSingleLineQuery(_ raw: String) -> String {
         guard raw.contains(where: { $0.isNewline }) else {
             return raw
@@ -135,7 +139,7 @@ final class HistoryViewModel {
             guard !suppressesFilterReload, searchQuery != oldValue else {
                 return
             }
-            reloadItems()
+            recomputeFilteredSections()
         }
     }
 
@@ -144,14 +148,17 @@ final class HistoryViewModel {
             guard !suppressesFilterReload, selectedFilter != oldValue else {
                 return
             }
-            reloadItems()
+            recomputeFilteredSections()
         }
     }
 
     private(set) var sections: [HistorySection] = []
     var selectedItemID: UUID? {
         didSet {
-            if let item = selectedItem, item.type == .link {
+            if selectedItemID != oldValue {
+                invalidateCachedActions()
+            }
+            if !suppressesSelectionLinkFetch, let item = selectedItem, item.type == .link {
                 ensureLinkMetadata(for: item)
             }
         }
@@ -161,12 +168,16 @@ final class HistoryViewModel {
         didSet {
             if oldValue == .actionsMenu && activeOverlay != .actionsMenu {
                 actionSearchQuery = ""
+                invalidateCachedActions()
             }
             if oldValue == .rename && activeOverlay != .rename {
                 renamingItemID = nil
             }
             if oldValue == .editContent && activeOverlay != .editContent {
                 editingItemID = nil
+            }
+            if oldValue == .deleteRecent && activeOverlay != .deleteRecent {
+                deleteRecentCounts = [:]
             }
         }
     }
@@ -189,6 +200,7 @@ final class HistoryViewModel {
                 return
             }
             if actionSearchQuery != oldValue {
+                invalidateFilteredActions()
                 selectedActionIndex = 0
                 clampActionSelection()
             }
@@ -271,12 +283,33 @@ final class HistoryViewModel {
     var isSharePickerPresented: Bool = false
     private(set) var statusBannerMessage: String?
 
-    var targetAppName: String?
-    var isAccessibilityGranted: Bool
-    private(set) var totalItemCount: Int = 0
+    var targetAppName: String? {
+        didSet {
+            if targetAppName != oldValue {
+                invalidateCachedActions()
+            }
+        }
+    }
+    var isAccessibilityGranted: Bool {
+        didSet {
+            if isAccessibilityGranted != oldValue {
+                invalidateCachedActions()
+            }
+        }
+    }
+    private(set) var totalItemCount: Int = 0 {
+        didSet {
+            if totalItemCount != oldValue {
+                invalidateCachedActions()
+            }
+        }
+    }
     private(set) var searchFocusRequestID: Int = 0
+    private(set) var deleteRecentCounts: [RecentDeleteWindow: Int] = [:]
+    private var actionsCacheVersion: Int = 0
 
     @ObservationIgnored let store: HistoryStore
+    @ObservationIgnored let calendar: Calendar
     @ObservationIgnored var targetApplication: TargetApplication?
     @ObservationIgnored var onOpenSettings: (() -> Void)?
     @ObservationIgnored var itemSharer: any ItemSharing
@@ -290,13 +323,13 @@ final class HistoryViewModel {
     @ObservationIgnored private let imageTextExtractor: any ImageTextExtracting
     @ObservationIgnored private let linkMetadataFetcher: (any LinkMetadataFetching)?
     @ObservationIgnored private let now: () -> Date
-    @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let configProvider: () -> BuferConfig
 
     @ObservationIgnored private let mediaCache: HistoryMediaCache
+    @ObservationIgnored private var allItemsSnapshot: [ClipboardItem] = []
     @ObservationIgnored private(set) var flatItemIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var sectionStartOffsets: [HistorySection.ID: Int] = [:]
-    @ObservationIgnored private var attemptedLinkMetadataIDs: Set<UUID> = []
+    @ObservationIgnored private var attemptedLinkMetadataAt: [UUID: Date] = [:]
     @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     private enum ImageExtractionMode: Hashable {
         case ocr
@@ -315,6 +348,7 @@ final class HistoryViewModel {
 
     static let maxImageExtractionCacheEntries = 64
 
+    @ObservationIgnored private var remainingLinkPrefetchBudget: Int = 0
     @ObservationIgnored private var activeImageExtractionTask: Task<Void, Never>?
     @ObservationIgnored private var activeImageExtractionToken: UUID?
     @ObservationIgnored private var imageExtractionGeneration: UInt64 = 0
@@ -325,6 +359,10 @@ final class HistoryViewModel {
     @ObservationIgnored private var editingItemID: UUID?
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
     @ObservationIgnored private var suppressesFilterReload = false
+    @ObservationIgnored private var suppressesSelectionLinkFetch = false
+    @ObservationIgnored private var cachedAvailableActions: [HistoryActionItem]?
+    @ObservationIgnored private var cachedFilteredActions: [HistoryActionItem]?
+    @ObservationIgnored private(set) var availableActionsBuildCount: Int = 0
 
     private(set) var flatItems: [ClipboardItem] = []
 
@@ -364,6 +402,10 @@ final class HistoryViewModel {
     }
 
     // MARK: - Derived state
+
+    var currentDate: Date {
+        now()
+    }
 
     func sectionStartOffset(for sectionID: HistorySection.ID) -> Int {
         sectionStartOffsets[sectionID] ?? 0
@@ -419,17 +461,27 @@ final class HistoryViewModel {
     }
 
     var filteredActions: [HistoryActionItem] {
+        _ = actionsCacheVersion
+        if isActionsMenuOpen, let cached = cachedFilteredActions {
+            return cached
+        }
         let all = availableActions
         let trimmed = actionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return all
-        }
-        let terms = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        return all.filter { action in
-            terms.allSatisfy { term in
-                action.title.localizedStandardContains(term)
+        let computed: [HistoryActionItem]
+        if trimmed.isEmpty {
+            computed = all
+        } else {
+            let terms = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            computed = all.filter { action in
+                terms.allSatisfy { term in
+                    action.title.localizedStandardContains(term)
+                }
             }
         }
+        if isActionsMenuOpen {
+            cachedFilteredActions = computed
+        }
+        return computed
     }
 
     var primaryActionTitle: String {
@@ -444,6 +496,34 @@ final class HistoryViewModel {
     }
 
     var availableActions: [HistoryActionItem] {
+        _ = actionsCacheVersion
+        if isActionsMenuOpen, let cached = cachedAvailableActions {
+            return cached
+        }
+        let computed = buildAvailableActions()
+        if isActionsMenuOpen {
+            cachedAvailableActions = computed
+        }
+        return computed
+    }
+
+    private func invalidateCachedActions() {
+        cachedAvailableActions = nil
+        cachedFilteredActions = nil
+        if isActionsMenuOpen {
+            actionsCacheVersion &+= 1
+        }
+    }
+
+    private func invalidateFilteredActions() {
+        cachedFilteredActions = nil
+        if isActionsMenuOpen {
+            actionsCacheVersion &+= 1
+        }
+    }
+
+    private func buildAvailableActions() -> [HistoryActionItem] {
+        availableActionsBuildCount += 1
         guard let item = selectedItem else {
             if totalItemCount > 0 {
                 return [deleteRecentAction(), clearHistoryAction()]
@@ -739,23 +819,42 @@ final class HistoryViewModel {
     // MARK: - Loading and selection
 
     func reloadItems() {
+        syncFromStore(prefetchLinks: true)
+    }
+
+    private func syncFromStore(prefetchLinks: Bool) {
         let allItems = store.items
+        allItemsSnapshot = allItems
         let validIDs = Set(allItems.map(\.id))
-        mediaCache.prune(keeping: allItems, activeTargetBundleID: targetApplication?.bundleIdentifier)
+        mediaCache.prune(
+            keeping: allItems,
+            validIDs: validIDs,
+            activeTargetBundleID: targetApplication?.bundleIdentifier
+        )
         if !imageExtractionCache.isEmpty {
             let validImageHashes = Set(allItems.lazy.filter { $0.type == .image }.map(\.contentHash))
             imageExtractionCache = imageExtractionCache.filter { validImageHashes.contains($0.key.contentHash) }
             imageExtractionCacheOrder.removeAll { !validImageHashes.contains($0.contentHash) }
         }
-        attemptedLinkMetadataIDs.formIntersection(validIDs)
+        attemptedLinkMetadataAt = attemptedLinkMetadataAt.filter { validIDs.contains($0.key) }
         for (id, entry) in inFlightLinkMetadataTasks where !validIDs.contains(id) {
             entry.task.cancel()
             inFlightLinkMetadataTasks.removeValue(forKey: id)
         }
 
         totalItemCount = allItems.count
+        recomputeFilteredSections()
+        if activeOverlay == .deleteRecent {
+            snapshotDeleteRecentCounts(from: allItems)
+        }
+        if prefetchLinks {
+            prefetchLinkMetadata(for: flatItems)
+        }
+    }
+
+    private func recomputeFilteredSections() {
         sections = HistoryQuery.sections(
-            from: allItems,
+            from: allItemsSnapshot,
             filter: selectedFilter,
             searchText: searchQuery,
             now: now(),
@@ -763,9 +862,11 @@ final class HistoryViewModel {
         )
 
         var flattened: [ClipboardItem] = []
-        flattened.reserveCapacity(allItems.count)
+        flattened.reserveCapacity(allItemsSnapshot.count)
         var indexByID: [UUID: Int] = [:]
+        indexByID.reserveCapacity(allItemsSnapshot.count)
         var offsets: [HistorySection.ID: Int] = [:]
+        offsets.reserveCapacity(sections.count)
         for section in sections {
             offsets[section.id] = flattened.count
             for item in section.items {
@@ -778,10 +879,12 @@ final class HistoryViewModel {
         sectionStartOffsets = offsets
 
         if selectedItemID.flatMap({ flatItemIndexByID[$0] }) == nil {
+            suppressesSelectionLinkFetch = true
             selectedItemID = flattened.first?.id
+            suppressesSelectionLinkFetch = false
         }
+        invalidateCachedActions()
         clampActionSelection()
-        prefetchLinkMetadata(for: flattened)
     }
 
     func moveSelection(delta: Int) {
@@ -850,6 +953,7 @@ final class HistoryViewModel {
             entry.task.cancel()
         }
         inFlightLinkMetadataTasks.removeAll()
+        remainingLinkPrefetchBudget = 0
         cancelPendingImageExtraction()
         clearStatusBanner()
     }
@@ -907,9 +1011,10 @@ final class HistoryViewModel {
 
     func handleFetchLinkPreviewsSettingChanged(_ enabled: Bool) {
         if enabled {
-            attemptedLinkMetadataIDs.removeAll()
+            attemptedLinkMetadataAt.removeAll()
             prefetchLinkMetadata(for: flatItems)
         } else {
+            remainingLinkPrefetchBudget = 0
             for entry in inFlightLinkMetadataTasks.values {
                 entry.task.cancel()
             }
@@ -936,18 +1041,27 @@ final class HistoryViewModel {
         return metadata.needsRefresh
     }
 
-    func ensureLinkMetadata(for item: ClipboardItem) {
+    @discardableResult
+    func ensureLinkMetadata(for item: ClipboardItem) -> Bool {
         guard configProvider().fetchLinkPreviews,
               let fetcher = linkMetadataFetcher,
               needsLinkMetadataFetch(for: item),
               let urlString = item.urlString,
               !urlString.isEmpty,
-              !attemptedLinkMetadataIDs.contains(item.id),
-              inFlightLinkMetadataTasks[item.id] == nil else {
-            return
+              inFlightLinkMetadataTasks[item.id] == nil,
+              inFlightLinkMetadataTasks.count < Self.maxConcurrentLinkMetadataFetches else {
+            return false
         }
 
-        attemptedLinkMetadataIDs.insert(item.id)
+        let attemptDate = now()
+        if let lastAttempt = attemptedLinkMetadataAt[item.id] {
+            let elapsed = attemptDate.timeIntervalSince(lastAttempt)
+            if elapsed >= 0 && elapsed < Self.linkMetadataRetryCooldown {
+                return false
+            }
+        }
+
+        attemptedLinkMetadataAt[item.id] = attemptDate
         let itemID = item.id
         let taskToken = UUID()
         let store = self.store
@@ -986,25 +1100,44 @@ final class HistoryViewModel {
                 }
                 self.mediaCache.invalidateLinkMetadata(for: itemID)
                 if updatedItem != nil {
-                    self.reloadItems()
+                    self.syncFromStore(prefetchLinks: false)
                 }
+                self.drainPendingLinkMetadataPrefetch()
             }
         }
         inFlightLinkMetadataTasks[itemID] = (token: taskToken, task: task)
+        return true
     }
 
     private func prefetchLinkMetadata(for items: [ClipboardItem]) {
         guard configProvider().fetchLinkPreviews, linkMetadataFetcher != nil else {
+            remainingLinkPrefetchBudget = 0
             return
         }
-        var scheduled = 0
-        for item in items where needsLinkMetadataFetch(for: item) {
-            ensureLinkMetadata(for: item)
-            scheduled += 1
-            if scheduled >= 8 {
-                break
+        remainingLinkPrefetchBudget = Self.maxLinkMetadataPrefetchBatch
+        drainPendingLinkMetadataPrefetch(from: items)
+    }
+
+    private func drainPendingLinkMetadataPrefetch(from items: [ClipboardItem]? = nil) {
+        guard remainingLinkPrefetchBudget > 0,
+              configProvider().fetchLinkPreviews,
+              linkMetadataFetcher != nil else {
+            remainingLinkPrefetchBudget = 0
+            return
+        }
+        let candidates = items ?? flatItems
+        for item in candidates where needsLinkMetadataFetch(for: item) {
+            if inFlightLinkMetadataTasks.count >= Self.maxConcurrentLinkMetadataFetches {
+                return
+            }
+            if ensureLinkMetadata(for: item) {
+                remainingLinkPrefetchBudget -= 1
+                if remainingLinkPrefetchBudget <= 0 {
+                    return
+                }
             }
         }
+        remainingLinkPrefetchBudget = 0
     }
 
     func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
@@ -1061,6 +1194,10 @@ final class HistoryViewModel {
 
     var cachedImageCount: Int {
         mediaCache.cachedImageCount
+    }
+
+    var mediaCachePruneCount: Int {
+        mediaCache.pruneCount
     }
 
     // MARK: - Actions menu
@@ -1606,7 +1743,7 @@ final class HistoryViewModel {
             return false
         }
         inFlightLinkMetadataTasks.removeValue(forKey: item.id)?.task.cancel()
-        attemptedLinkMetadataIDs.remove(item.id)
+        attemptedLinkMetadataAt.removeValue(forKey: item.id)
         mediaCache.invalidateLinkMetadata(for: item.id)
         reloadItems()
         requestSearchFocus()
@@ -1724,6 +1861,7 @@ final class HistoryViewModel {
         guard totalItemCount > 0 else {
             return
         }
+        snapshotDeleteRecentCounts(from: store.items)
         selectedDeleteRecentIndex = 0
         activeOverlay = .deleteRecent
     }
@@ -1741,6 +1879,46 @@ final class HistoryViewModel {
         return store.countRecentUnpinned(since: cutoff)
     }
 
+    func deleteRecentCount(for window: RecentDeleteWindow) -> Int {
+        deleteRecentCounts[window] ?? 0
+    }
+
+    private func snapshotDeleteRecentCounts(from items: [ClipboardItem]) {
+        let currentNow = now()
+        let cutoff5m = currentNow.addingTimeInterval(-RecentDeleteWindow.fiveMinutes.duration)
+        let cutoff15m = currentNow.addingTimeInterval(-RecentDeleteWindow.fifteenMinutes.duration)
+        let cutoff1h = currentNow.addingTimeInterval(-RecentDeleteWindow.oneHour.duration)
+        let cutoff24h = currentNow.addingTimeInterval(-RecentDeleteWindow.twentyFourHours.duration)
+
+        var fiveMinutes = 0
+        var fifteenMinutes = 0
+        var oneHour = 0
+        var twentyFourHours = 0
+
+        for item in items where !item.isPinned {
+            let copiedAt = item.lastCopiedAt
+            if copiedAt >= cutoff24h {
+                twentyFourHours += 1
+                if copiedAt >= cutoff1h {
+                    oneHour += 1
+                    if copiedAt >= cutoff15m {
+                        fifteenMinutes += 1
+                        if copiedAt >= cutoff5m {
+                            fiveMinutes += 1
+                        }
+                    }
+                }
+            }
+        }
+
+        deleteRecentCounts = [
+            .fiveMinutes: fiveMinutes,
+            .fifteenMinutes: fifteenMinutes,
+            .oneHour: oneHour,
+            .twentyFourHours: twentyFourHours
+        ]
+    }
+
     @discardableResult
     func confirmDeleteRecent(_ window: RecentDeleteWindow) -> Int {
         activeOverlay = nil
@@ -1754,6 +1932,7 @@ final class HistoryViewModel {
             return 0
         }
         if removed > 0 {
+            remainingLinkPrefetchBudget = 0
             clearCaches()
             selectedItemID = nil
             reloadItems()
@@ -1796,6 +1975,7 @@ final class HistoryViewModel {
             return 0
         }
         _ = imageAnnotator.purgeAllPreviews()
+        remainingLinkPrefetchBudget = 0
         clearCaches()
         selectedItemID = nil
         reloadItems()

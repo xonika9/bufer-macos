@@ -249,7 +249,11 @@ struct EntryInformationView: View {
         result.append(
             InformationRow(
                 label: appLocalized("entry.lastCopied", fallback: "Last copied"),
-                value: HistoryFormatting.lastCopiedText(for: item.lastCopiedAt),
+                value: HistoryFormatting.lastCopiedText(
+                    for: item.lastCopiedAt,
+                    now: model.currentDate,
+                    calendar: model.calendar
+                ),
                 lineLimit: 1
             )
         )

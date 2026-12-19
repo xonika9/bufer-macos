@@ -14,12 +14,13 @@ struct EntryRowView: View {
     @State private var isHovering = false
 
     var body: some View {
+        let title = rowTitle
         Button(action: onSelect) {
             HStack(spacing: 10) {
                 leadingVisual
                     .frame(width: 20, height: 20)
 
-                Text(rowTitle)
+                Text(title)
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(1)
@@ -47,7 +48,7 @@ struct EntryRowView: View {
             isHovering = hovering
         }
         .accessibilityIdentifier("history.row.\(index)")
-        .accessibilityLabel(Text(rowTitle))
+        .accessibilityLabel(Text(title))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
     }
 

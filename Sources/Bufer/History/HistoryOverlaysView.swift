@@ -444,7 +444,7 @@ struct DeleteRecentOverlayView: View {
 
             VStack(spacing: 3) {
                 ForEach(Array(windows.enumerated()), id: \.element.id) { index, window in
-                    let count = model.countRecentEntries(in: window)
+                    let count = model.deleteRecentCount(for: window)
                     Button {
                         _ = model.confirmDeleteRecent(window)
                     } label: {
@@ -472,7 +472,7 @@ struct DeleteRecentOverlayView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("history.deleteRecent.\(window.rawValue)")
                     .onHover { hovering in
-                        if hovering {
+                        if hovering && model.selectedDeleteRecentIndex != index {
                             model.selectedDeleteRecentIndex = index
                         }
                     }
