@@ -109,6 +109,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         panel.isVisible
     }
 
+    var panelAppearance: NSAppearance? {
+        panel.appearance
+    }
+
     func show(previousApplication: NSRunningApplication?) {
         self.previousApplication = previousApplication
         let target = previousApplication.map { TargetApplication(runningApplication: $0) }

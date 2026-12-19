@@ -196,6 +196,20 @@
 "menuBar.menu.clearHistory" = "Очистить историю…";
 "menuBar.menu.quit" = "Завершить Bufer";
 
+/* Подтверждение очистки истории */
+"menuBar.clearHistory.title" = "Очистить все незакреплённые записи?";
+"menuBar.clearHistory.message" = "Закреплённые записи останутся нетронутыми.";
+"menuBar.clearHistory.confirm" = "Очистить";
+"menuBar.clearHistory.cancel" = "Отмена";
+
+/* Главное меню «Правка» */
+"menu.edit.title" = "Правка";
+"menu.edit.undo" = "Отменить";
+"menu.edit.cut" = "Вырезать";
+"menu.edit.copy" = "Копировать";
+"menu.edit.paste" = "Вставить";
+"menu.edit.selectAll" = "Выделить всё";
+
 /* Ошибки автозапуска и обновлений */
 
 "loginItem.error.applicationMustBeInstalled" = "Переместите Bufer в папку «Программы» и откройте его оттуда.";

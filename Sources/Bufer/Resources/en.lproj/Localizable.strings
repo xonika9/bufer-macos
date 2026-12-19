@@ -196,6 +196,20 @@
 "menuBar.menu.clearHistory" = "Clear History…";
 "menuBar.menu.quit" = "Quit Bufer";
 
+/* Clear History alert */
+"menuBar.clearHistory.title" = "Clear all unpinned entries?";
+"menuBar.clearHistory.message" = "Pinned entries stay safe.";
+"menuBar.clearHistory.confirm" = "Clear";
+"menuBar.clearHistory.cancel" = "Cancel";
+
+/* Main Edit menu */
+"menu.edit.title" = "Edit";
+"menu.edit.undo" = "Undo";
+"menu.edit.cut" = "Cut";
+"menu.edit.copy" = "Copy";
+"menu.edit.paste" = "Paste";
+"menu.edit.selectAll" = "Select All";
+
 /* Login item and update errors */
 
 "loginItem.error.applicationMustBeInstalled" = "Move Bufer to the Applications folder and open it from there.";
