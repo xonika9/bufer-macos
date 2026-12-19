@@ -2,10 +2,11 @@ import AppKit
 import BuferCore
 import Darwin
 import Foundation
-import ImageIO
 
 @MainActor
 final class HistoryMediaCache {
+    private static let maxFilePreviewDimension = 1600
+
     private static let previewableTextExtensions: Set<String> = [
         "txt", "md", "markdown", "json", "yaml", "yml", "toml", "xml", "html", "htm",
         "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "swift", "py", "rb",
@@ -295,11 +296,10 @@ final class HistoryMediaCache {
             }
         }
 
-        guard !data.isEmpty,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              cgImage.width > 0,
-              cgImage.height > 0 else {
+        guard let cgImage = BuferImageCodec.decodeBoundedImage(
+            from: data,
+            maxPixelSize: Self.maxFilePreviewDimension
+        ) else {
             return nil
         }
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))

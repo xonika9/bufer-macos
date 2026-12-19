@@ -2,7 +2,6 @@ import BuferCore
 import CoreGraphics
 import Darwin
 import Foundation
-import ImageIO
 
 struct LinkMetadataResult: Sendable, Equatable {
     let pageTitle: String?
@@ -27,8 +26,6 @@ protocol LinkMetadataFetching: Sendable {
 final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     private static let maxPreviewDimension = 960
     private static let maxFaviconDimension = 64
-    private static let maxSourceImageDimension = 16_384
-    private static let maxSourceImagePixels = 64_000_000
     private static let dnsLookupTimeoutSeconds: TimeInterval = 8
     private static let dnsResolutionQueue = DispatchQueue(
         label: "dev.gotacat.Bufer.link-metadata.dns",
@@ -1005,46 +1002,15 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         guard !data.isEmpty, data.count <= maxBytes, maxDimension > 0 else {
             return nil
         }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return nil
-        }
-        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
-           let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int {
-            guard rawWidth > 0,
-                  rawHeight > 0,
-                  rawWidth <= maxSourceImageDimension,
-                  rawHeight <= maxSourceImageDimension,
-                  Int64(rawWidth) * Int64(rawHeight) <= Int64(maxSourceImagePixels) else {
-                return nil
-            }
-        }
-
-        let thumbnailOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: false,
-            kCGImageSourceThumbnailMaxPixelSize: maxDimension
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
-                ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            return nil
-        }
-        let width = cgImage.width
-        let height = cgImage.height
-        guard width > 0,
-              height > 0,
-              width <= maxSourceImageDimension,
-              height <= maxSourceImageDimension,
-              Int64(width) * Int64(height) <= Int64(maxSourceImagePixels) else {
-            return nil
-        }
-
-        guard let targetImage = BuferImageCodec.scaleToSRGB(
-            cgImage,
-            maxDimension: maxDimension,
-            redrawIfWithinBounds: false
+        guard let cgImage = BuferImageCodec.decodeBoundedImage(
+            from: data,
+            maxPixelSize: maxDimension
         ),
+              let targetImage = BuferImageCodec.scaleToSRGB(
+                cgImage,
+                maxDimension: maxDimension,
+                redrawIfWithinBounds: false
+              ),
               let pngData = BuferImageCodec.encodePNG(targetImage) else {
             return nil
         }

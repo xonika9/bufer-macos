@@ -220,11 +220,41 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertTrue(LinkMetadataFetcher.isPublicIPAddress("::ffff:93.184.216.34"))
     }
 
-    func testNormalizeRasterImageRejectsPixelBombDimensions() {
+    func testNormalizeRasterImageRejectsPixelBombDimensionsAndMissingHeaderDimensions() {
         let bombPNG = makeTinyFakeHeaderPNG(width: 20_000, height: 20_000)
+        XCTAssertLessThan(bombPNG.count, 1024)
         XCTAssertNil(
             LinkMetadataFetcher.normalizeRasterImage(
                 bombPNG,
+                maxDimension: 960,
+                maxBytes: BuferConstants.maxLinkPreviewImageBytes
+            )
+        )
+
+        let pixelCountBomb = makeTinyFakeHeaderPNG(width: 10_000, height: 10_000)
+        XCTAssertLessThan(pixelCountBomb.count, 1024)
+        XCTAssertNil(
+            LinkMetadataFetcher.normalizeRasterImage(
+                pixelCountBomb,
+                maxDimension: 960,
+                maxBytes: BuferConstants.maxLinkPreviewImageBytes
+            )
+        )
+
+        let wideBomb = makeTinyFakeHeaderPNG(width: 20_000, height: 4)
+        XCTAssertLessThan(wideBomb.count, 1024)
+        XCTAssertNil(
+            LinkMetadataFetcher.normalizeRasterImage(
+                wideBomb,
+                maxDimension: 960,
+                maxBytes: BuferConstants.maxLinkPreviewImageBytes
+            )
+        )
+
+        let pdfPayload = Data("%PDF-1.4\n%%EOF\n".utf8)
+        XCTAssertNil(
+            LinkMetadataFetcher.normalizeRasterImage(
+                pdfPayload,
                 maxDimension: 960,
                 maxBytes: BuferConstants.maxLinkPreviewImageBytes
             )
@@ -345,15 +375,63 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         ihdr.append(Data(bytes: &w, count: 4))
         ihdr.append(Data(bytes: &h, count: 4))
         ihdr.append(contentsOf: [8, 2, 0, 0, 0])
-        var len = UInt32(ihdr.count).bigEndian
-        data.append(Data(bytes: &len, count: 4))
-        data.append(Data("IHDR".utf8))
-        data.append(ihdr)
-        data.append(Data(repeating: 0, count: 4))
+        data.append(pngChunk(type: "IHDR", payload: ihdr))
+        data.append(pngChunk(type: "IDAT", payload: Data([0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01])))
+        data.append(pngChunk(type: "IEND", payload: Data()))
         return data
     }
 
+    private func pngChunk(type: String, payload: Data) -> Data {
+        let typeBytes = Data(type.utf8)
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in typeBytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+            }
+        }
+        for byte in payload {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+            }
+        }
+        crc ^= 0xFFFF_FFFF
+
+        var chunk = Data()
+        var lengthBE = UInt32(payload.count).bigEndian
+        var crcBE = crc.bigEndian
+        chunk.append(Data(bytes: &lengthBE, count: 4))
+        chunk.append(typeBytes)
+        chunk.append(payload)
+        chunk.append(Data(bytes: &crcBE, count: 4))
+        return chunk
+    }
+
     // MARK: - Vision offline OCR & QR
+
+    func testVisionRejectsPixelBombPNGWithoutDecodingAndDownsamplesWideImages() throws {
+        let dimensionBomb = makeTinyFakeHeaderPNG(width: 20_000, height: 20_000)
+        XCTAssertLessThan(dimensionBomb.count, 1024)
+        XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: dimensionBomb))
+        XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: dimensionBomb))
+
+        let pixelCountBomb = makeTinyFakeHeaderPNG(width: 10_000, height: 10_000)
+        XCTAssertLessThan(pixelCountBomb.count, 1024)
+        XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: pixelCountBomb))
+        XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: pixelCountBomb))
+
+        let wideBomb = makeTinyFakeHeaderPNG(width: 20_000, height: 4)
+        XCTAssertLessThan(wideBomb.count, 1024)
+        XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: wideBomb))
+        XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: wideBomb))
+
+        // Valid wide image (> 4096 px) within pixel cap is downsampled to <= 4096 px.
+        let widePNG = makeTestPNG(width: 4400, height: 160)
+        let bounded = try XCTUnwrap(BuferImageCodec.decodeBoundedImage(from: widePNG, maxPixelSize: 4096))
+        XCTAssertLessThanOrEqual(bounded.width, 4096)
+        XCTAssertLessThanOrEqual(bounded.height, 4096)
+    }
 
     func testVisionDetectsQRCodeOffline() throws {
         let payload = "https://bufer.gotacat.dev/qr-check"
