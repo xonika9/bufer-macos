@@ -409,4 +409,96 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
         return (image.width, image.height)
     }
+
+    // MARK: - BuferImageCodec & BuferLocalization regression tests
+
+    func testBuferImageCodecScalesPreservesAspectRatioRedrawsSRGBAndEncodesPNG() throws {
+        let landscapePNG = makeTestPNG(width: 400, height: 200)
+        let landscapeSource = try XCTUnwrap(CGImageSourceCreateWithData(landscapePNG as CFData, nil))
+        let landscapeImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(landscapeSource, 0, nil))
+
+        XCTAssertNil(BuferImageCodec.scaleToSRGB(landscapeImage, maxDimension: 0))
+        XCTAssertNil(BuferImageCodec.scaleToSRGB(landscapeImage, maxDimension: -16))
+
+        let unchanged = try XCTUnwrap(
+            BuferImageCodec.scaleToSRGB(landscapeImage, maxDimension: 400, redrawIfWithinBounds: false)
+        )
+        XCTAssertTrue(unchanged === landscapeImage)
+
+        let redrawn = try XCTUnwrap(
+            BuferImageCodec.scaleToSRGB(landscapeImage, maxDimension: 400, redrawIfWithinBounds: true)
+        )
+        XCTAssertEqual(redrawn.width, 400)
+        XCTAssertEqual(redrawn.height, 200)
+        XCTAssertEqual(redrawn.colorSpace?.name, CGColorSpace.sRGB)
+
+        let downscaledLandscape = try XCTUnwrap(
+            BuferImageCodec.scaleToSRGB(landscapeImage, maxDimension: 100, redrawIfWithinBounds: false)
+        )
+        XCTAssertEqual(downscaledLandscape.width, 100)
+        XCTAssertEqual(downscaledLandscape.height, 50)
+        XCTAssertEqual(downscaledLandscape.colorSpace?.name, CGColorSpace.sRGB)
+
+        let portraitPNG = makeTestPNG(width: 100, height: 400)
+        let portraitSource = try XCTUnwrap(CGImageSourceCreateWithData(portraitPNG as CFData, nil))
+        let portraitImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(portraitSource, 0, nil))
+        let downscaledPortrait = try XCTUnwrap(
+            BuferImageCodec.scaleToSRGB(portraitImage, maxDimension: 80)
+        )
+        XCTAssertEqual(downscaledPortrait.width, 20)
+        XCTAssertEqual(downscaledPortrait.height, 80)
+
+        let thinPNG = makeTestPNG(width: 400, height: 1)
+        let thinSource = try XCTUnwrap(CGImageSourceCreateWithData(thinPNG as CFData, nil))
+        let thinImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(thinSource, 0, nil))
+        let downscaledThin = try XCTUnwrap(
+            BuferImageCodec.scaleToSRGB(thinImage, maxDimension: 10)
+        )
+        XCTAssertEqual(downscaledThin.width, 10)
+        XCTAssertEqual(downscaledThin.height, 1)
+
+        let encoded = try XCTUnwrap(BuferImageCodec.encodePNG(downscaledLandscape))
+        XCTAssertEqual(Array(encoded.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let roundTripped = preparePNGThumbnail(data: encoded)
+        XCTAssertEqual(roundTripped.width, 100)
+        XCTAssertEqual(roundTripped.height, 50)
+    }
+
+    func testBuferLocalizationResolvesExplicitBundleAndFallbacks() throws {
+        let root = try makeTestDirectory(prefix: "BuferLocalizationBundle")
+        defer { removeTestDirectory(root) }
+        let bundleURL = root.appendingPathComponent("Synthetic.bundle", isDirectory: true)
+        let resourcesDir = bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+        let lproj = resourcesDir.appendingPathComponent("Base.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: lproj, withIntermediateDirectories: true)
+        try """
+        "greeting.title" = "Hello from Synthetic Bundle";
+        """.write(
+            to: lproj.appendingPathComponent("Localizable.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "dev.gotacat.Bufer.SyntheticLocalizationTest",
+            "CFBundleName": "Synthetic",
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundlePackageType": "BNDL"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: bundleURL.appendingPathComponent("Contents/Info.plist"))
+
+        let bundle = try XCTUnwrap(Bundle(url: bundleURL))
+        XCTAssertEqual(
+            BuferLocalization.localized("greeting.title", bundle: bundle, value: "Fallback", comment: "test"),
+            "Hello from Synthetic Bundle"
+        )
+        XCTAssertEqual(
+            BuferLocalization.localized("missing.key", bundle: bundle, value: "Explicit Fallback"),
+            "Explicit Fallback"
+        )
+        XCTAssertEqual(
+            BuferLocalization.localized("missing.key.no.value", bundle: bundle),
+            "missing.key.no.value"
+        )
+    }
 }

@@ -396,6 +396,173 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertTrue(menuLines.contains("Delete Entry"), "Expected clean line without leading icon, got: \(menuLines)")
     }
 
+    // MARK: - Additional LinkMetadataFetcher & VisionImageExtractor edge cases
+
+    func testHTMLMetadataParserHandlesMalformedCommentsUnterminatedBlocksQuotesAndEntities() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://example.org/post"))
+
+        // Unterminated HTML comment hides trailing tags while preserving preceding metadata
+        let unterminatedCommentHTML = """
+        <html><head>
+          <meta property="og:title" content="Before &amp; Unterminated &#x2605;">
+          <!-- <meta property="og:image" content="/should-not-parse.png">
+          <title>Inside Unterminated Comment</title>
+        </head></html>
+        """
+        let parsedUnterminated = LinkMetadataFetcher.parseHTMLMetadata(unterminatedCommentHTML, baseURL: baseURL)
+        XCTAssertEqual(parsedUnterminated.title, "Before & Unterminated ★")
+        XCTAssertNil(parsedUnterminated.previewImageURL)
+
+        // Adjacent comments and '>' inside quoted attributes
+        let quotedAngleHTML = """
+        <html><head>
+          <!-- one --><!-- two -->
+          <meta property="og:title" content="A > B &#169; &notanentity; &#xZZ;">
+          <meta property="og:image" content="https://cdn.example.org/pic.png?a=1&amp;b=2">
+          <script>const unclosed = '<title>Bad</title>';
+        </head></html>
+        """
+        let parsedQuoted = LinkMetadataFetcher.parseHTMLMetadata(quotedAngleHTML, baseURL: baseURL)
+        XCTAssertEqual(parsedQuoted.title, "A > B © &notanentity; &#xZZ;")
+        XCTAssertEqual(parsedQuoted.previewImageURL?.absoluteString, "https://cdn.example.org/pic.png?a=1&b=2")
+    }
+
+    func testFetchMetadataAbortsOnOversizedExpectedContentLengthAndRejectsDNSRebindingMetrics() async throws {
+        let tinyPNG = makeTestPNG(width: 20, height: 16)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 10
+        config.protocolClasses = [MockLinkURLProtocol.self]
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+        let fetcherSession = try XCTUnwrap(
+            Mirror(reflecting: fetcher).children.first(where: { $0.label == "session" })?.value as? URLSession
+        )
+
+        MockLinkURLProtocol.setHandler { request in
+            guard let url = request.url else {
+                return .error(URLError(.badURL))
+            }
+            switch url.absoluteString {
+            case "https://declared-oversized.example.com/":
+                // HTML response with Content-Length > maxLinkHTMLBytes should still stream until </head>
+                let html = Data(#"<html><head><title>Large Page</title><meta property="og:image" content="https://declared-oversized.example.com/og.png"><link rel="icon" href="/favicon.png"></head><body>rest</body></html>"#.utf8)
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [html],
+                    declaredContentLength: Int64(BuferConstants.maxLinkHTMLBytes + 4_000_000)
+                )
+            case "https://declared-oversized.example.com/og.png":
+                // Even with a tiny PNG body, declared Content-Length > maxLinkPreviewImageBytes must abort in didReceive(response)
+                return .response(
+                    statusCode: 200,
+                    mimeType: "image/png",
+                    chunks: [tinyPNG],
+                    declaredContentLength: Int64(BuferConstants.maxLinkPreviewImageBytes + 1)
+                )
+            case "https://declared-oversized.example.com/favicon.png":
+                // Declared Content-Length > maxFaviconBytes must abort in didReceive(response)
+                return .response(
+                    statusCode: 200,
+                    mimeType: "image/png",
+                    chunks: [tinyPNG],
+                    declaredContentLength: Int64(BuferConstants.maxFaviconBytes + 1)
+                )
+            case "https://rebind-v4.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Rebound V4</title></head></html>".utf8)],
+                    remoteAddressMetrics: (session: fetcherSession, address: "127.0.0.1")
+                )
+            case "https://rebind-v6.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Rebound V6</title></head></html>".utf8)],
+                    remoteAddressMetrics: (session: fetcherSession, address: "::1")
+                )
+            case "https://rebind-nat64.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Rebound NAT64</title></head></html>".utf8)],
+                    remoteAddressMetrics: (session: fetcherSession, address: "64:ff9b::127.0.0.1")
+                )
+            case "https://public-metrics.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Public Metrics OK</title></head></html>".utf8)],
+                    remoteAddressMetrics: (session: fetcherSession, address: "93.184.216.34")
+                )
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let declaredRaw = await fetcher.fetchMetadata(for: "https://declared-oversized.example.com/")
+        let declaredResult = try XCTUnwrap(declaredRaw)
+        XCTAssertEqual(declaredResult.pageTitle, "Large Page")
+        XCTAssertNil(declaredResult.previewImageData)
+        XCTAssertNil(declaredResult.faviconData)
+
+        let rebindV4 = await fetcher.fetchMetadata(for: "https://rebind-v4.example.com/")
+        XCTAssertNil(rebindV4)
+
+        let rebindV6 = await fetcher.fetchMetadata(for: "https://rebind-v6.example.com/")
+        XCTAssertNil(rebindV6)
+
+        let rebindNAT64 = await fetcher.fetchMetadata(for: "https://rebind-nat64.example.com/")
+        XCTAssertNil(rebindNAT64)
+
+        let publicMetricsRaw = await fetcher.fetchMetadata(for: "https://public-metrics.example.com/")
+        let publicMetrics = try XCTUnwrap(publicMetricsRaw)
+        XCTAssertEqual(publicMetrics.pageTitle, "Public Metrics OK")
+    }
+
+    func testVisionHandlesEmptyCorruptAndBlankInputsCleanly() async throws {
+        let extractor = VisionImageExtractor()
+
+        XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: Data()))
+        XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: Data()))
+        let emptyOCR = await extractor.extractText(from: Data())
+        let emptyQR = await extractor.extractQRCode(from: Data())
+        XCTAssertNil(emptyOCR)
+        XCTAssertNil(emptyQR)
+
+        let corrupt = Data([0xFF, 0x00, 0xDE, 0xAD, 0xBE, 0xEF])
+        XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: corrupt))
+        XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: corrupt))
+        let corruptOCR = await extractor.extractText(from: corrupt)
+        let corruptQR = await extractor.extractQRCode(from: corrupt)
+        XCTAssertNil(corruptOCR)
+        XCTAssertNil(corruptQR)
+
+        let blankWhitePNG = makeTestImageData(
+            width: 120,
+            height: 80,
+            type: "public.png" as CFString,
+            red: 1,
+            green: 1,
+            blue: 1
+        )
+        XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: blankWhitePNG))
+        XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: blankWhitePNG))
+        let blankOCR = await extractor.extractText(from: blankWhitePNG)
+        let blankQR = await extractor.extractQRCode(from: blankWhitePNG)
+        XCTAssertNil(blankOCR)
+        XCTAssertNil(blankQR)
+
+        let textOnlyPNG = try makeTextImagePNG("NO QR HERE")
+        XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: textOnlyPNG))
+    }
+
     // MARK: - Helpers
 
     private func makeMultilineProseImagePNG(_ lines: [String]) throws -> Data {
@@ -502,7 +669,13 @@ final class LinkMetadataAndVisionTests: XCTestCase {
 
 private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
     enum Action {
-        case response(statusCode: Int, mimeType: String, chunks: [Data])
+        case response(
+            statusCode: Int,
+            mimeType: String,
+            chunks: [Data],
+            declaredContentLength: Int64? = nil,
+            remoteAddressMetrics: (session: URLSession, address: String)? = nil
+        )
         case redirect(to: String)
         case error(Error)
     }
@@ -539,8 +712,8 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
             }
             client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: nextURL), redirectResponse: response)
             client?.urlProtocolDidFinishLoading(self)
-        case let .response(statusCode, mimeType, chunks):
-            let total = chunks.reduce(0) { $0 + $1.count }
+        case let .response(statusCode, mimeType, chunks, declaredContentLength, remoteAddressMetrics):
+            let total = declaredContentLength ?? Int64(chunks.reduce(0) { $0 + $1.count })
             let headers = [
                 "Content-Type": mimeType,
                 "Content-Length": "\(total)"
@@ -554,6 +727,12 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
             }
+            if let metricsInfo = remoteAddressMetrics,
+               let task = self.task,
+               let taskDelegate = metricsInfo.session.delegate as? URLSessionTaskDelegate {
+                let fakeMetrics = MockTaskMetrics(remoteAddress: metricsInfo.address)
+                taskDelegate.urlSession?(metricsInfo.session, task: task, didFinishCollecting: fakeMetrics)
+            }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             for chunk in chunks {
                 client?.urlProtocol(self, didLoad: chunk)
@@ -563,4 +742,30 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+private final class MockTransactionMetrics: URLSessionTaskTransactionMetrics, @unchecked Sendable {
+    private let stubRemoteAddress: String?
+
+    init(remoteAddress: String?) {
+        self.stubRemoteAddress = remoteAddress
+        super.init()
+    }
+
+    override var remoteAddress: String? {
+        stubRemoteAddress
+    }
+}
+
+private final class MockTaskMetrics: URLSessionTaskMetrics, @unchecked Sendable {
+    private let stubTransactions: [URLSessionTaskTransactionMetrics]
+
+    init(remoteAddress: String?) {
+        self.stubTransactions = [MockTransactionMetrics(remoteAddress: remoteAddress)]
+        super.init()
+    }
+
+    override var transactionMetrics: [URLSessionTaskTransactionMetrics] {
+        stubTransactions
+    }
 }
