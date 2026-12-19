@@ -26,12 +26,9 @@ protocol LinkMetadataFetching: Sendable {
 final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     private static let maxPreviewDimension = 960
     private static let maxFaviconDimension = 64
-    private static let dnsLookupTimeoutSeconds: TimeInterval = 8
-    private static let dnsResolutionQueue = DispatchQueue(
-        label: "dev.gotacat.Bufer.link-metadata.dns",
-        qos: .utility,
-        attributes: .concurrent
-    )
+    static let maxConcurrentDNSLookups = 4
+    private static let defaultDNSLookupTimeoutSeconds: TimeInterval = 8
+    private static let defaultDNSCacheTTLSeconds: TimeInterval = 8
     fileprivate static let maxRedirects = 5
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -47,15 +44,24 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     ]
 
     private let session: URLSession
-    private let redirectDelegate: SafeRedirectDelegate
-    private let resolveHostAddresses: @Sendable (String) -> [String]
+    let redirectDelegate: SafeRedirectDelegate
+    let dnsResolver: DNSSafetyResolver
 
     init(
         configuration: URLSessionConfiguration? = nil,
-        resolveHostAddresses: @escaping @Sendable (String) -> [String] = LinkMetadataFetcher.systemResolveHostAddresses
+        resolveHostAddresses: @escaping @Sendable (String) -> [String] = LinkMetadataFetcher.systemResolveHostAddresses,
+        dnsLookupTimeoutSeconds: TimeInterval = LinkMetadataFetcher.defaultDNSLookupTimeoutSeconds,
+        dnsCacheTTLSeconds: TimeInterval = LinkMetadataFetcher.defaultDNSCacheTTLSeconds,
+        maxConcurrentDNSLookups: Int = LinkMetadataFetcher.maxConcurrentDNSLookups
     ) {
-        self.resolveHostAddresses = resolveHostAddresses
-        let delegate = SafeRedirectDelegate(resolveHostAddresses: resolveHostAddresses)
+        let resolver = DNSSafetyResolver(
+            resolveHostAddresses: resolveHostAddresses,
+            timeoutSeconds: dnsLookupTimeoutSeconds,
+            cacheTTLSeconds: dnsCacheTTLSeconds,
+            maxConcurrentLookups: maxConcurrentDNSLookups
+        )
+        self.dnsResolver = resolver
+        let delegate = SafeRedirectDelegate(dnsResolver: resolver)
         self.redirectDelegate = delegate
         let resolvedConfig = configuration ?? Self.makeEphemeralConfiguration()
         let delegateQueue = OperationQueue()
@@ -87,7 +93,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     func fetchMetadata(for urlString: String) async -> LinkMetadataResult? {
         guard !Task.isCancelled,
               let url = URL(string: urlString),
-              await Self.isSafePublicURLAsync(url, resolveHostAddresses: resolveHostAddresses) else {
+              await dnsResolver.isSafePublicURLAsync(url) else {
             return nil
         }
 
@@ -101,7 +107,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         if resolvedPreviewImageURL == nil {
             for fallbackURL in Self.fallbackPageURLs(for: effectiveBaseURL) {
                 guard !Task.isCancelled else { break }
-                guard await Self.isSafePublicURLAsync(fallbackURL, resolveHostAddresses: resolveHostAddresses) else {
+                guard await dnsResolver.isSafePublicURLAsync(fallbackURL) else {
                     continue
                 }
                 guard let fallback = await fetchParsedHTML(from: fallbackURL) else {
@@ -129,7 +135,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         async let previewImageTask: Data? = {
             guard !Task.isCancelled,
                   let imageURL = targetPreviewImageURL,
-                  await Self.isSafePublicURLAsync(imageURL, resolveHostAddresses: self.resolveHostAddresses) else {
+                  await self.dnsResolver.isSafePublicURLAsync(imageURL) else {
                 return nil
             }
             guard let downloaded = await self.fetchBoundedData(
@@ -149,7 +155,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         async let faviconTask: Data? = {
             for candidate in targetFaviconURLs.prefix(5) {
                 guard !Task.isCancelled else { break }
-                guard await Self.isSafePublicURLAsync(candidate, resolveHostAddresses: self.resolveHostAddresses) else {
+                guard await self.dnsResolver.isSafePublicURLAsync(candidate) else {
                     continue
                 }
                 guard let downloaded = await self.fetchBoundedData(
@@ -302,85 +308,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return resolved.allSatisfy { isPublicIPAddress($0) }
     }
 
-    /// Resolves DNS on a dedicated queue off Swift's cooperative pool with a bounded timeout.
-    fileprivate static func isSafePublicURLAsync(
-        _ url: URL,
-        resolveHostAddresses: @escaping @Sendable (String) -> [String]
-    ) async -> Bool {
-        guard isSyntacticallySafePublicURL(url),
-              let host = normalizedHost(from: url) else {
-            return false
-        }
-        if isIPAddressLiteral(host) {
-            return isPublicIPAddress(host)
-        }
-        let resolved = await resolveHostAddressesBounded(host, using: resolveHostAddresses)
-        guard !resolved.isEmpty else {
-            return false
-        }
-        return resolved.allSatisfy { isPublicIPAddress($0) }
-    }
-
-    fileprivate static func resolveSafePublicURLWithCallback(
-        _ url: URL,
-        resolveHostAddresses: @escaping @Sendable (String) -> [String],
-        completion: @escaping @Sendable (Bool) -> Void
-    ) {
-        guard isSyntacticallySafePublicURL(url),
-              let host = normalizedHost(from: url) else {
-            completion(false)
-            return
-        }
-        if isIPAddressLiteral(host) {
-            completion(isPublicIPAddress(host))
-            return
-        }
-        resolveHostAddressesWithTimeout(host, using: resolveHostAddresses) { resolved in
-            completion(!resolved.isEmpty && resolved.allSatisfy { isPublicIPAddress($0) })
-        }
-    }
-
-    private static func resolveHostAddressesBounded(
-        _ host: String,
-        using resolver: @escaping @Sendable (String) -> [String]
-    ) async -> [String] {
-        await withCheckedContinuation { continuation in
-            resolveHostAddressesWithTimeout(host, using: resolver) { addresses in
-                continuation.resume(returning: addresses)
-            }
-        }
-    }
-
-    private static func resolveHostAddressesWithTimeout(
-        _ host: String,
-        using resolver: @escaping @Sendable (String) -> [String],
-        completion: @escaping @Sendable ([String]) -> Void
-    ) {
-        final class OnceBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var completed = false
-            func finish(_ block: () -> Void) {
-                let shouldRun = lock.withLock { () -> Bool in
-                    guard !completed else { return false }
-                    completed = true
-                    return true
-                }
-                if shouldRun {
-                    block()
-                }
-            }
-        }
-        let gate = OnceBox()
-        dnsResolutionQueue.asyncAfter(deadline: .now() + dnsLookupTimeoutSeconds) {
-            gate.finish { completion([]) }
-        }
-        dnsResolutionQueue.async {
-            let addresses = resolver(host)
-            gate.finish { completion(addresses) }
-        }
-    }
-
-    private static func normalizedHost(from url: URL) -> String? {
+    fileprivate static func normalizedHost(from url: URL) -> String? {
         guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else {
             return nil
         }
@@ -445,7 +373,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return blockedSuffixes.contains { host.hasSuffix($0) }
     }
 
-    private static func isIPAddressLiteral(_ host: String) -> Bool {
+    fileprivate static func isIPAddressLiteral(_ host: String) -> Bool {
         var ipv4 = in_addr()
         if inet_pton(AF_INET, host, &ipv4) == 1 {
             return true
@@ -563,7 +491,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
 
     // MARK: - Bounded HTTP download
 
-    fileprivate struct DownloadedPayload: Sendable {
+    struct DownloadedPayload: Sendable {
         let data: Data
         let finalURL: URL
         let mimeType: String?
@@ -608,18 +536,115 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
 
     // MARK: - HTML parsing
 
-    private static func decodeHTMLString(from data: Data, encodingName: String?) -> String? {
-        if let encodingName {
-            let cfEncoding = CFStringConvertIANACharSetNameToEncoding(encodingName as CFString)
-            if cfEncoding != kCFStringEncodingInvalidId {
-                let nsEncoding = CFStringConvertEncodingToNSStringEncoding(cfEncoding)
-                if let decoded = String(data: data, encoding: String.Encoding(rawValue: nsEncoding)) {
-                    return decoded
-                }
+    private static let charsetPrescanBytes = 8_192
+
+    static func decodeHTMLString(from data: Data, encodingName: String?) -> String? {
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        }
+        if data.starts(with: [0xFE, 0xFF]), let decoded = String(data: data, encoding: .utf16BigEndian) {
+            return decoded
+        }
+        if data.starts(with: [0xFF, 0xFE]), let decoded = String(data: data, encoding: .utf16LittleEndian) {
+            return decoded
+        }
+
+        if let encodingName,
+           let decoded = decodeString(data, charsetName: encodingName) {
+            return decoded
+        }
+
+        if let asciiPrefix = String(data: data.prefix(charsetPrescanBytes), encoding: .isoLatin1) {
+            let cleanedPrefix = stripNonMetadataBlocks(from: asciiPrefix)
+            if let sniffedCharset = sniffHTMLCharset(in: cleanedPrefix),
+               let decoded = decodeString(data, charsetName: sniffedCharset) {
+                return decoded
             }
         }
+
         return String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func decodeString(_ data: Data, charsetName: String) -> String? {
+        guard let encoding = stringEncoding(forCharsetName: charsetName) else {
+            return nil
+        }
+        if let decoded = String(data: data, encoding: encoding) {
+            return decoded
+        }
+        if encoding == .utf8 {
+            return String(decoding: data, as: UTF8.self)
+        }
+        return nil
+    }
+
+    private static func stringEncoding(forCharsetName rawName: String) -> String.Encoding? {
+        let normalized = rawName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !normalized.isEmpty else {
+            return nil
+        }
+        switch normalized {
+        case "utf-8", "utf8":
+            return .utf8
+        case "windows-1251", "cp1251", "x-cp1251", "win-1251", "win1251":
+            return .windowsCP1251
+        case "windows-1252", "cp1252", "x-cp1252", "win-1252", "win1252":
+            return .windowsCP1252
+        case "iso-8859-1", "latin1", "latin-1", "l1":
+            return .isoLatin1
+        default:
+            let cfEncoding = CFStringConvertIANACharSetNameToEncoding(normalized as CFString)
+            guard cfEncoding != kCFStringEncodingInvalidId else {
+                return nil
+            }
+            let nsEncoding = CFStringConvertEncodingToNSStringEncoding(cfEncoding)
+            return String.Encoding(rawValue: nsEncoding)
+        }
+    }
+
+    private static func sniffHTMLCharset(in htmlPrefix: String) -> String? {
+        for tag in extractTags(named: "meta", in: htmlPrefix) {
+            let attributes = parseAttributes(in: tag)
+            if let charset = attributes["charset"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !charset.isEmpty {
+                return charset
+            }
+            if attributes["http-equiv"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "content-type",
+               let content = attributes["content"],
+               let charset = extractCharsetFromContentType(content) {
+                return charset
+            }
+        }
+        return nil
+    }
+
+    private static func extractCharsetFromContentType(_ content: String) -> String? {
+        for part in content.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let equalsIndex = trimmed.firstIndex(of: "=") else {
+                continue
+            }
+            let key = trimmed[..<equalsIndex]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard key == "charset" else {
+                continue
+            }
+            var value = trimmed[trimmed.index(after: equalsIndex)...]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.count >= 2,
+               (value.hasPrefix("\"") && value.hasSuffix("\"")) ||
+               (value.hasPrefix("'") && value.hasSuffix("'")) {
+                value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !value.isEmpty {
+                return value
+            }
+        }
+        return nil
     }
 
     static func parseHTMLMetadata(_ html: String, baseURL: URL) -> ParsedLinkHTML {
@@ -692,10 +717,9 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         let documentTitle = extractTitleElement(in: headSlice).map(decodeHTMLEntities)
         let resolvedTitle = [ogTitle, twitterTitle, documentTitle]
             .compactMap { candidate -> String? in
-                guard let trimmed = candidate?
-                    .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                      !trimmed.isEmpty else {
+                guard let candidate else { return nil }
+                let trimmed = Self.collapseWhitespace(candidate)
+                guard !trimmed.isEmpty else {
                     return nil
                 }
                 return String(trimmed.prefix(240))
@@ -742,102 +766,209 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return URL(string: decoded, relativeTo: baseURL)?.absoluteURL
     }
 
+    private static func collapseWhitespace(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        var pendingSpace = false
+        for char in text {
+            if char.isWhitespace {
+                if !result.isEmpty {
+                    pendingSpace = true
+                }
+            } else {
+                if pendingSpace {
+                    result.append(" ")
+                    pendingSpace = false
+                }
+                result.append(char)
+            }
+        }
+        return result
+    }
+
+    static func prefixUTF8Bytes(_ string: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        guard string.utf8.count > maxBytes else { return string }
+        let utf8 = string.utf8
+        var endIndex = utf8.index(utf8.startIndex, offsetBy: maxBytes)
+        while endIndex > utf8.startIndex, (utf8[endIndex] & 0xC0) == 0x80 {
+            endIndex = utf8.index(before: endIndex)
+        }
+        while endIndex > utf8.startIndex, endIndex.samePosition(in: string) == nil {
+            endIndex = utf8.index(before: endIndex)
+        }
+        guard let charIndex = endIndex.samePosition(in: string) else {
+            return ""
+        }
+        return String(string[..<charIndex])
+    }
+
     private static func extractHeadSection(from html: String) -> String {
-        let bounded: String
-        if html.utf8.count > BuferConstants.maxLinkHTMLBytes {
-            bounded = String(html.prefix(BuferConstants.maxLinkHTMLBytes))
-        } else {
-            bounded = html
+        let bounded = prefixUTF8Bytes(html, maxBytes: BuferConstants.maxLinkHTMLBytes)
+        let cleaned = stripNonMetadataBlocks(from: bounded)
+        if let endHead = findClosingTagRange(named: "head", in: cleaned) {
+            return String(cleaned[..<endHead.upperBound])
         }
-        let rawHead: String
-        if let endHead = bounded.range(of: "</head>", options: .caseInsensitive) {
-            rawHead = String(bounded[..<endHead.upperBound])
-        } else {
-            rawHead = bounded
-        }
-        return stripNonMetadataBlocks(from: rawHead)
+        return cleaned
     }
 
     private static func stripNonMetadataBlocks(from html: String) -> String {
-        let withoutScripts = stripRawElement("script", from: html)
-        let withoutStyles = stripRawElement("style", from: withoutScripts)
-        return stripHTMLComments(from: withoutStyles)
-    }
-
-    private static func stripRawElement(_ tagName: String, from html: String) -> String {
-        let openToken = "<\(tagName)"
-        let closeToken = "</\(tagName)"
         var result = ""
-        result.reserveCapacity(html.count)
-        var cursor = html.startIndex
+        var copyStart = html.startIndex
+        var scanCursor = html.startIndex
+        let end = html.endIndex
 
-        while cursor < html.endIndex {
-            guard let openRange = html.range(
-                of: openToken,
-                options: .caseInsensitive,
-                range: cursor..<html.endIndex
-            ) else {
-                result.append(contentsOf: html[cursor...])
+        while scanCursor < end {
+            guard let lt = html[scanCursor...].firstIndex(of: "<") else {
                 break
             }
 
+            if matchesASCIIPrefix("<!--", in: html, at: lt) {
+                if result.isEmpty {
+                    result.reserveCapacity(html.count)
+                }
+                result.append(contentsOf: html[copyStart..<lt])
+                let afterOpen = html.utf8.index(lt, offsetBy: 4)
+                guard afterOpen < html.utf8.endIndex,
+                      let searchFrom = afterOpen.samePosition(in: html),
+                      let commentEnd = html.range(of: "-->", range: searchFrom..<end) else {
+                    copyStart = end
+                    break
+                }
+                copyStart = commentEnd.upperBound
+                scanCursor = commentEnd.upperBound
+                continue
+            }
+
+            if let matched = matchRawElementOpen(in: html, at: lt) {
+                if result.isEmpty {
+                    result.reserveCapacity(html.count)
+                }
+                result.append(contentsOf: html[copyStart..<lt])
+                guard let openEnd = findTagEnd(in: html, from: matched.afterName) else {
+                    copyStart = end
+                    break
+                }
+                let bodyStart = html.index(after: openEnd)
+                guard let closeRange = findClosingTagRange(named: matched.tagName, in: html, from: bodyStart) else {
+                    copyStart = end
+                    break
+                }
+                copyStart = closeRange.upperBound
+                scanCursor = closeRange.upperBound
+                continue
+            }
+
+            scanCursor = html.index(after: lt)
+        }
+
+        if copyStart == html.startIndex {
+            return html
+        }
+        if copyStart < end {
+            result.append(contentsOf: html[copyStart...])
+        }
+        return result
+    }
+
+    private static func matchRawElementOpen(
+        in html: String,
+        at lt: String.Index
+    ) -> (tagName: String, afterName: String.Index)? {
+        let afterLT = html.utf8.index(after: lt)
+        guard afterLT < html.utf8.endIndex else {
+            return nil
+        }
+        for (tagName, literal): (String, StaticString) in [("script", "script"), ("style", "style")] {
+            guard let afterName = matchASCIIPrefixEnd(literal, in: html, at: afterLT) else {
+                continue
+            }
+            if afterName == html.utf8.endIndex {
+                return (tagName, html.endIndex)
+            }
+            guard let charIndex = afterName.samePosition(in: html) else {
+                continue
+            }
+            let nextChar = html[charIndex]
+            if nextChar.isWhitespace || nextChar == ">" || nextChar == "/" {
+                return (tagName, charIndex)
+            }
+        }
+        return nil
+    }
+
+    private static func matchesASCIIPrefix(_ target: StaticString, in html: String, at start: String.Index) -> Bool {
+        matchASCIIPrefixEnd(target, in: html, at: start) != nil
+    }
+
+    private static func matchASCIIPrefixEnd(
+        _ target: StaticString,
+        in html: String,
+        at start: String.Index
+    ) -> String.Index? {
+        let utf8 = html.utf8
+        var idx = start
+        return target.withUTF8Buffer { bytes in
+            for expected in bytes {
+                guard idx < utf8.endIndex else { return nil }
+                let byte = utf8[idx]
+                let lowered = (byte >= 65 && byte <= 90) ? (byte + 32) : byte
+                if lowered != expected {
+                    return nil
+                }
+                idx = utf8.index(after: idx)
+            }
+            return idx
+        }
+    }
+
+    private static func findClosingTagRange(
+        named tagName: String,
+        in html: String,
+        from start: String.Index? = nil
+    ) -> Range<String.Index>? {
+        let closeToken = "</\(tagName)"
+        var searchStart = start ?? html.startIndex
+        while searchStart < html.endIndex,
+              let match = html.range(of: closeToken, options: .caseInsensitive, range: searchStart..<html.endIndex) {
+            var cursor = match.upperBound
+            while cursor < html.endIndex, html[cursor].isWhitespace {
+                cursor = html.index(after: cursor)
+            }
+            if cursor < html.endIndex, html[cursor] == ">" {
+                return match.lowerBound..<html.index(after: cursor)
+            }
+            searchStart = match.upperBound
+        }
+        return nil
+    }
+
+    private static func extractTitleElement(in html: String) -> String? {
+        var searchStart = html.startIndex
+        while searchStart < html.endIndex,
+              let openRange = html.range(of: "<title", options: .caseInsensitive, range: searchStart..<html.endIndex) {
             let afterName = openRange.upperBound
             if afterName < html.endIndex {
                 let nextChar = html[afterName]
                 if !(nextChar.isWhitespace || nextChar == ">" || nextChar == "/") {
-                    result.append(contentsOf: html[cursor..<afterName])
-                    cursor = afterName
+                    searchStart = afterName
                     continue
                 }
             }
-
-            result.append(contentsOf: html[cursor..<openRange.lowerBound])
-
-            guard let openEnd = findTagEnd(in: html, from: afterName) else {
-                break
+            guard let openClose = findTagEnd(in: html, from: afterName) else {
+                return nil
             }
-            let bodyStart = html.index(after: openEnd)
-            guard let closeStart = html.range(
-                of: closeToken,
-                options: .caseInsensitive,
-                range: bodyStart..<html.endIndex
-            ), let closeEnd = html[closeStart.upperBound...].firstIndex(of: ">") else {
-                break
+            if html[afterName..<openClose].trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("/") {
+                searchStart = html.index(after: openClose)
+                continue
             }
-            cursor = html.index(after: closeEnd)
-        }
-        return result
-    }
-
-    private static func stripHTMLComments(from html: String) -> String {
-        var result = ""
-        result.reserveCapacity(html.count)
-        var cursor = html.startIndex
-
-        while cursor < html.endIndex {
-            guard let start = html.range(of: "<!--", range: cursor..<html.endIndex) else {
-                result.append(contentsOf: html[cursor...])
-                break
+            let contentStart = html.index(after: openClose)
+            guard let closeRange = findClosingTagRange(named: "title", in: html, from: contentStart) else {
+                return nil
             }
-            result.append(contentsOf: html[cursor..<start.lowerBound])
-            guard let end = html.range(of: "-->", range: start.upperBound..<html.endIndex) else {
-                break
-            }
-            cursor = end.upperBound
+            return String(html[contentStart..<closeRange.lowerBound])
         }
-        return result
-    }
-
-    private static func extractTitleElement(in html: String) -> String? {
-        guard let openRange = html.range(of: "<title", options: .caseInsensitive),
-              let openClose = html[openRange.upperBound...].firstIndex(of: ">") else {
-            return nil
-        }
-        let contentStart = html.index(after: openClose)
-        guard let closeRange = html[contentStart...].range(of: "</title>", options: .caseInsensitive) else {
-            return nil
-        }
-        return String(html[contentStart..<closeRange.lowerBound])
+        return nil
     }
 
     private static func extractTags(named tagName: String, in html: String) -> [String] {
@@ -933,7 +1064,13 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
                 while index < end, !tagBody[index].isWhitespace {
                     index = tagBody.index(after: index)
                 }
-                value = String(tagBody[valueStart..<index])
+                var rawValue = String(tagBody[valueStart..<index])
+                if rawValue.count > 1,
+                   rawValue.hasSuffix("/"),
+                   tagBody[index...].allSatisfy(\.isWhitespace) {
+                    rawValue.removeLast()
+                }
+                value = rawValue
             }
             attributes[name] = value
         }
@@ -966,7 +1103,8 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     }
 
     private static func decodeSingleEntity(_ entity: String) -> String? {
-        switch entity {
+        let lowered = entity.lowercased()
+        switch lowered {
         case "amp": return "&"
         case "lt": return "<"
         case "gt": return ">"
@@ -976,14 +1114,26 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         case "mdash": return "—"
         case "ndash": return "–"
         case "hellip": return "…"
+        case "laquo": return "«"
+        case "raquo": return "»"
+        case "copy": return "©"
+        case "reg": return "®"
+        case "trade": return "™"
+        case "lsquo": return "‘"
+        case "rsquo": return "’"
+        case "ldquo": return "“"
+        case "rdquo": return "”"
+        case "bull": return "•"
+        case "middot": return "·"
+        case "times": return "×"
         default:
-            if entity.hasPrefix("#x") || entity.hasPrefix("#X") {
-                let hex = String(entity.dropFirst(2))
+            if lowered.hasPrefix("#x") {
+                let hex = String(lowered.dropFirst(2))
                 if let code = UInt32(hex, radix: 16), let scalar = UnicodeScalar(code) {
                     return String(scalar)
                 }
-            } else if entity.hasPrefix("#") {
-                let dec = String(entity.dropFirst())
+            } else if lowered.hasPrefix("#") {
+                let dec = String(lowered.dropFirst())
                 if let code = UInt32(dec, radix: 10), let scalar = UnicodeScalar(code) {
                     return String(scalar)
                 }
@@ -1022,7 +1172,301 @@ private struct UncheckedSendableBox<Value>: @unchecked Sendable {
     let value: Value
 }
 
-private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class DNSLookupHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private var timer: DispatchSourceTimer?
+    private weak var operation: Operation?
+    private var onComplete: (@Sendable ([String]) -> Void)?
+
+    var isCompleted: Bool {
+        lock.withLock { completed }
+    }
+
+    init(onComplete: @escaping @Sendable ([String]) -> Void) {
+        self.onComplete = onComplete
+    }
+
+    func attach(
+        operation: Operation,
+        makeTimer: () -> DispatchSourceTimer
+    ) -> Bool {
+        let shouldStart: Bool = lock.withLock {
+            guard !completed else { return false }
+            let timer = makeTimer()
+            self.operation = operation
+            self.timer = timer
+            timer.resume()
+            return true
+        }
+        if !shouldStart {
+            operation.cancel()
+        }
+        return shouldStart
+    }
+
+    func finish(with addresses: [String], cancelOperation: Bool = false) {
+        let cleanup: (DispatchSourceTimer?, Operation?, (@Sendable ([String]) -> Void)?) = lock.withLock {
+            guard !completed else {
+                return (nil, nil, nil)
+            }
+            completed = true
+            let timer = self.timer
+            let operation = self.operation
+            let callback = self.onComplete
+            self.timer = nil
+            self.operation = nil
+            self.onComplete = nil
+            return (timer, operation, callback)
+        }
+        cleanup.0?.cancel()
+        if cancelOperation {
+            cleanup.1?.cancel()
+        }
+        cleanup.2?(addresses)
+    }
+
+    func cancel() {
+        finish(with: [], cancelOperation: true)
+    }
+}
+
+final class DNSSafetyResolver: @unchecked Sendable {
+    private struct CachedEntry {
+        let addresses: [String]
+        let expiresAt: TimeInterval
+    }
+
+    private let resolveHostAddresses: @Sendable (String) -> [String]
+    private let timeoutSeconds: TimeInterval
+    private let cacheTTLSeconds: TimeInterval
+    private let maxCacheEntries: Int
+    private let now: @Sendable () -> TimeInterval
+    private let operationQueue: OperationQueue
+    private let timerQueue: DispatchQueue
+    private let cacheLock = NSLock()
+    private var positiveCache: [String: CachedEntry] = [:]
+
+    init(
+        resolveHostAddresses: @escaping @Sendable (String) -> [String],
+        timeoutSeconds: TimeInterval = 8,
+        cacheTTLSeconds: TimeInterval = 8,
+        maxConcurrentLookups: Int = LinkMetadataFetcher.maxConcurrentDNSLookups,
+        maxCacheEntries: Int = 128,
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.resolveHostAddresses = resolveHostAddresses
+        self.timeoutSeconds = max(0.01, timeoutSeconds)
+        self.cacheTTLSeconds = max(0, cacheTTLSeconds)
+        self.maxCacheEntries = max(1, maxCacheEntries)
+        self.now = now
+
+        let queue = OperationQueue()
+        queue.name = "dev.gotacat.Bufer.link-metadata.dns"
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = max(1, maxConcurrentLookups)
+        self.operationQueue = queue
+        self.timerQueue = DispatchQueue(
+            label: "dev.gotacat.Bufer.link-metadata.dns.timer",
+            qos: .utility
+        )
+    }
+
+    func isSafePublicURLAsync(_ url: URL) async -> Bool {
+        guard !Task.isCancelled,
+              LinkMetadataFetcher.isSyntacticallySafePublicURL(url),
+              let host = LinkMetadataFetcher.normalizedHost(from: url) else {
+            return false
+        }
+        if LinkMetadataFetcher.isIPAddressLiteral(host) {
+            return LinkMetadataFetcher.isPublicIPAddress(host)
+        }
+        let resolved = await resolveHostAddressesBounded(host)
+        guard !resolved.isEmpty else {
+            return false
+        }
+        return resolved.allSatisfy { LinkMetadataFetcher.isPublicIPAddress($0) }
+    }
+
+    @discardableResult
+    func resolveSafePublicURLWithCallback(
+        _ url: URL,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) -> DNSLookupHandle? {
+        guard LinkMetadataFetcher.isSyntacticallySafePublicURL(url),
+              let host = LinkMetadataFetcher.normalizedHost(from: url) else {
+            completion(false)
+            return nil
+        }
+        if LinkMetadataFetcher.isIPAddressLiteral(host) {
+            completion(LinkMetadataFetcher.isPublicIPAddress(host))
+            return nil
+        }
+        if let cached = cachedPublicAddresses(for: host) {
+            completion(!cached.isEmpty && cached.allSatisfy { LinkMetadataFetcher.isPublicIPAddress($0) })
+            return nil
+        }
+        return resolveHostAddressesWithTimeout(host) { resolved in
+            completion(!resolved.isEmpty && resolved.allSatisfy { LinkMetadataFetcher.isPublicIPAddress($0) })
+        }
+    }
+
+    func resolveHostAddressesBounded(_ host: String) async -> [String] {
+        if Task.isCancelled {
+            return []
+        }
+        if let cached = cachedPublicAddresses(for: host) {
+            return cached
+        }
+
+        final class AsyncLookupBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var cancelled = false
+            private var continuation: CheckedContinuation<[String], Never>?
+            private var handle: DNSLookupHandle?
+
+            func start(
+                continuation: CheckedContinuation<[String], Never>,
+                launch: (@escaping @Sendable ([String]) -> Void) -> DNSLookupHandle
+            ) {
+                let shouldResumeImmediately: Bool = lock.withLock {
+                    if cancelled {
+                        return true
+                    }
+                    self.continuation = continuation
+                    return false
+                }
+                if shouldResumeImmediately {
+                    continuation.resume(returning: [])
+                    return
+                }
+
+                let createdHandle = launch { [weak self] addresses in
+                    self?.complete(with: addresses)
+                }
+
+                let shouldCancelNow: Bool = lock.withLock {
+                    if cancelled || self.continuation == nil {
+                        return true
+                    }
+                    self.handle = createdHandle
+                    return false
+                }
+                if shouldCancelNow {
+                    createdHandle.cancel()
+                }
+            }
+
+            func cancel() {
+                let toClean: (CheckedContinuation<[String], Never>?, DNSLookupHandle?) = lock.withLock {
+                    cancelled = true
+                    let continuation = self.continuation
+                    let handle = self.handle
+                    self.continuation = nil
+                    self.handle = nil
+                    return (continuation, handle)
+                }
+                toClean.1?.cancel()
+                toClean.0?.resume(returning: [])
+            }
+
+            private func complete(with addresses: [String]) {
+                let continuation: CheckedContinuation<[String], Never>? = lock.withLock {
+                    let current = self.continuation
+                    self.continuation = nil
+                    self.handle = nil
+                    return current
+                }
+                continuation?.resume(returning: addresses)
+            }
+        }
+
+        let box = AsyncLookupBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                box.start(continuation: continuation) { completion in
+                    self.resolveHostAddressesWithTimeout(host, completion: completion)
+                }
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
+    @discardableResult
+    func resolveHostAddressesWithTimeout(
+        _ host: String,
+        completion: @escaping @Sendable ([String]) -> Void
+    ) -> DNSLookupHandle {
+        let handle = DNSLookupHandle(onComplete: completion)
+        let resolver = resolveHostAddresses
+        let operation = BlockOperation()
+        operation.addExecutionBlock { [weak self, weak operation] in
+            guard operation?.isCancelled != true, !handle.isCompleted else {
+                return
+            }
+            let addresses = resolver(host)
+            if !handle.isCompleted {
+                self?.recordResolution(addresses, for: host)
+            }
+            handle.finish(with: addresses)
+        }
+
+        let timeout = timeoutSeconds
+        let timerQueue = self.timerQueue
+        if handle.attach(operation: operation, makeTimer: {
+            let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+            timer.schedule(deadline: .now() + timeout)
+            timer.setEventHandler { [weak handle] in
+                handle?.cancel()
+            }
+            return timer
+        }) {
+            operationQueue.addOperation(operation)
+        }
+        return handle
+    }
+
+    private func cachedPublicAddresses(for host: String) -> [String]? {
+        guard cacheTTLSeconds > 0 else { return nil }
+        let currentTime = now()
+        return cacheLock.withLock {
+            guard let entry = positiveCache[host] else {
+                return nil
+            }
+            if entry.expiresAt > currentTime {
+                return entry.addresses
+            }
+            positiveCache.removeValue(forKey: host)
+            return nil
+        }
+    }
+
+    private func recordResolution(_ addresses: [String], for host: String) {
+        guard cacheTTLSeconds > 0 else { return }
+        let isPublic = !addresses.isEmpty && addresses.allSatisfy { LinkMetadataFetcher.isPublicIPAddress($0) }
+        let currentTime = now()
+        cacheLock.withLock {
+            guard isPublic else {
+                positiveCache.removeValue(forKey: host)
+                return
+            }
+            if positiveCache[host] == nil && positiveCache.count >= maxCacheEntries {
+                positiveCache = positiveCache.filter { $0.value.expiresAt > currentTime }
+                if positiveCache.count >= maxCacheEntries,
+                   let oldestKey = positiveCache.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+                    positiveCache.removeValue(forKey: oldestKey)
+                }
+            }
+            positiveCache[host] = CachedEntry(
+                addresses: addresses,
+                expiresAt: currentTime + cacheTTLSeconds
+            )
+        }
+    }
+}
+
+final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private struct ActiveTransfer {
         let originalURL: URL
         let maxBytes: Int
@@ -1034,16 +1478,25 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         var finishedEarly: Bool
         var rejected: Bool
         var continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?
+        var activeDNSHandle: DNSLookupHandle?
     }
 
-    private let resolveHostAddresses: @Sendable (String) -> [String]
+    private static let maxRecentlyCompletedTaskIDs = 256
+
+    private let dnsResolver: DNSSafetyResolver
     private let lock = NSLock()
     private var redirectCounts: [Int: Int] = [:]
     private var transfers: [Int: ActiveTransfer] = [:]
     private var preCancelledTaskIDs: Set<Int> = []
+    private var recentlyCompletedTaskIDs: Set<Int> = []
+    private var recentlyCompletedOrder: [Int] = []
 
-    init(resolveHostAddresses: @escaping @Sendable (String) -> [String]) {
-        self.resolveHostAddresses = resolveHostAddresses
+    var preCancelledTaskCount: Int {
+        lock.withLock { preCancelledTaskIDs.count }
+    }
+
+    init(dnsResolver: DNSSafetyResolver) {
+        self.dnsResolver = dnsResolver
     }
 
     func register(
@@ -1053,11 +1506,13 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         stopAtEndHead: Bool,
         continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>
     ) -> Bool {
+        let taskID = task.taskIdentifier
         let alreadyCancelled: Bool = lock.withLock {
-            if preCancelledTaskIDs.remove(task.taskIdentifier) != nil {
+            if preCancelledTaskIDs.remove(taskID) != nil {
+                recordCompletedTaskIDLocked(taskID)
                 return true
             }
-            transfers[task.taskIdentifier] = ActiveTransfer(
+            transfers[taskID] = ActiveTransfer(
                 originalURL: originalURL,
                 maxBytes: maxBytes,
                 stopAtEndHead: stopAtEndHead,
@@ -1067,7 +1522,8 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
                 data: Data(),
                 finishedEarly: false,
                 rejected: false,
-                continuation: continuation
+                continuation: continuation,
+                activeDNSHandle: nil
             )
             return false
         }
@@ -1079,18 +1535,32 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 
     func cancel(task: URLSessionDataTask) {
-        let shouldCancelTask: Bool = lock.withLock {
-            if var transfer = transfers[task.taskIdentifier] {
+        let taskID = task.taskIdentifier
+        let taskState = task.state
+        let action: (
+            shouldCancelTask: Bool,
+            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?,
+            dnsHandle: DNSLookupHandle?
+        ) = lock.withLock {
+            if var transfer = transfers[taskID] {
                 transfer.rejected = true
-                transfers[task.taskIdentifier] = transfer
-                return true
+                let continuation = transfer.continuation
+                transfer.continuation = nil
+                let dnsHandle = transfer.activeDNSHandle
+                transfer.activeDNSHandle = nil
+                transfers[taskID] = transfer
+                return (true, continuation, dnsHandle)
             }
-            preCancelledTaskIDs.insert(task.taskIdentifier)
-            return false
+            if taskState == .suspended && !recentlyCompletedTaskIDs.contains(taskID) {
+                preCancelledTaskIDs.insert(taskID)
+            }
+            return (false, nil, nil)
         }
-        if shouldCancelTask {
+        action.dnsHandle?.cancel()
+        if action.shouldCancelTask {
             task.cancel()
         }
+        action.continuation?.resume(returning: nil)
     }
 
     func urlSession(
@@ -1100,12 +1570,14 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        let count = lock.withLock { () -> Int in
-            let next = (redirectCounts[task.taskIdentifier] ?? 0) + 1
-            redirectCounts[task.taskIdentifier] = next
-            return next
+        let taskID = task.taskIdentifier
+        let state: (count: Int, isActive: Bool) = lock.withLock {
+            let next = (redirectCounts[taskID] ?? 0) + 1
+            redirectCounts[taskID] = next
+            let active = transfers[taskID]?.rejected == false
+            return (next, active)
         }
-        guard count <= LinkMetadataFetcher.maxRedirects, let destination = request.url else {
+        guard state.isActive, state.count <= LinkMetadataFetcher.maxRedirects, let destination = request.url else {
             completionHandler(nil)
             return
         }
@@ -1115,11 +1587,9 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             return
         }
         let completionBox = UncheckedSendableBox(value: completionHandler)
-        LinkMetadataFetcher.resolveSafePublicURLWithCallback(
-            destination,
-            resolveHostAddresses: resolveHostAddresses
-        ) { isSafe in
-            guard isSafe else {
+        let handle = dnsResolver.resolveSafePublicURLWithCallback(destination) { [weak self] isSafe in
+            self?.clearCompletedDNSHandle(for: taskID)
+            guard let self, isSafe, self.isTransferActive(taskID) else {
                 completionBox.value(nil)
                 return
             }
@@ -1127,6 +1597,7 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             sanitized.httpShouldHandleCookies = false
             completionBox.value(sanitized)
         }
+        storeActiveDNSHandle(handle, for: taskID)
     }
 
     func urlSession(
@@ -1142,23 +1613,21 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             return
         }
 
-        let finalURL = httpResponse.url ?? lock.withLock { transfers[dataTask.taskIdentifier]?.originalURL }
+        let taskID = dataTask.taskIdentifier
+        let finalURL = httpResponse.url ?? lock.withLock { transfers[taskID]?.originalURL }
         guard let finalURL else {
-            markRejected(taskIdentifier: dataTask.taskIdentifier)
+            markRejected(taskIdentifier: taskID)
             completionHandler(.cancel)
             return
         }
 
-        let taskID = dataTask.taskIdentifier
         let mimeType = httpResponse.mimeType
         let textEncodingName = httpResponse.textEncodingName
         let expectedContentLength = httpResponse.expectedContentLength
         let completionBox = UncheckedSendableBox(value: completionHandler)
 
-        LinkMetadataFetcher.resolveSafePublicURLWithCallback(
-            finalURL,
-            resolveHostAddresses: resolveHostAddresses
-        ) { [weak self] isSafe in
+        let handle = dnsResolver.resolveSafePublicURLWithCallback(finalURL) { [weak self] isSafe in
+            self?.clearCompletedDNSHandle(for: taskID)
             guard let self, isSafe else {
                 self?.markRejected(taskIdentifier: taskID)
                 completionBox.value(.cancel)
@@ -1190,6 +1659,7 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
 
             completionBox.value(shouldCancel ? .cancel : .allow)
         }
+        storeActiveDNSHandle(handle, for: taskID)
     }
 
     func urlSession(
@@ -1226,7 +1696,8 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
                 } else {
                     transfer.data.append(chunk.prefix(remaining))
                 }
-                let hitEndHead = Self.containsEndHeadMarker(in: transfer.data, from: scanStart)
+                let hasCandidateEndHead = Self.containsEndHeadMarker(in: transfer.data, from: scanStart)
+                let hitEndHead = hasCandidateEndHead && Self.containsClosingHeadOutsideRawBlocks(in: transfer.data)
                 if hitEndHead || transfer.data.count >= transfer.maxBytes {
                     transfer.finishedEarly = true
                     transfers[dataTask.taskIdentifier] = transfer
@@ -1253,19 +1724,27 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let finished: (CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?, LinkMetadataFetcher.DownloadedPayload?) = lock.withLock {
-            redirectCounts.removeValue(forKey: task.taskIdentifier)
-            guard var transfer = transfers.removeValue(forKey: task.taskIdentifier) else {
-                return (nil, nil)
+        let taskID = task.taskIdentifier
+        let finished: (
+            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?,
+            payload: LinkMetadataFetcher.DownloadedPayload?,
+            dnsHandle: DNSLookupHandle?
+        ) = lock.withLock {
+            redirectCounts.removeValue(forKey: taskID)
+            recordCompletedTaskIDLocked(taskID)
+            guard var transfer = transfers.removeValue(forKey: taskID) else {
+                return (nil, nil, nil)
             }
             let continuation = transfer.continuation
             transfer.continuation = nil
+            let dnsHandle = transfer.activeDNSHandle
+            transfer.activeDNSHandle = nil
 
             let succeeded = !transfer.rejected
                 && !transfer.data.isEmpty
                 && (error == nil || transfer.finishedEarly)
             guard succeeded else {
-                return (continuation, nil)
+                return (continuation, nil, dnsHandle)
             }
             let payload = LinkMetadataFetcher.DownloadedPayload(
                 data: transfer.data,
@@ -1273,9 +1752,55 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
                 mimeType: transfer.mimeType,
                 textEncodingName: transfer.textEncodingName
             )
-            return (continuation, payload)
+            return (continuation, payload, dnsHandle)
         }
-        finished.0?.resume(returning: finished.1)
+        finished.dnsHandle?.cancel()
+        finished.continuation?.resume(returning: finished.payload)
+    }
+
+    private func isTransferActive(_ taskID: Int) -> Bool {
+        lock.withLock {
+            guard let transfer = transfers[taskID] else { return false }
+            return !transfer.rejected
+        }
+    }
+
+    private func storeActiveDNSHandle(_ handle: DNSLookupHandle?, for taskID: Int) {
+        guard let handle, !handle.isCompleted else { return }
+        let handlesToCancel: (previous: DNSLookupHandle?, cancelNew: Bool) = lock.withLock {
+            guard !handle.isCompleted else { return (nil, false) }
+            guard var transfer = transfers[taskID], !transfer.rejected else {
+                return (nil, true)
+            }
+            let previous = transfer.activeDNSHandle
+            transfer.activeDNSHandle = handle
+            transfers[taskID] = transfer
+            return (previous, false)
+        }
+        handlesToCancel.previous?.cancel()
+        if handlesToCancel.cancelNew {
+            handle.cancel()
+        }
+    }
+
+    private func clearCompletedDNSHandle(for taskID: Int) {
+        lock.withLock {
+            if var transfer = transfers[taskID], transfer.activeDNSHandle?.isCompleted == true {
+                transfer.activeDNSHandle = nil
+                transfers[taskID] = transfer
+            }
+        }
+    }
+
+    private func recordCompletedTaskIDLocked(_ taskID: Int) {
+        preCancelledTaskIDs.remove(taskID)
+        if recentlyCompletedTaskIDs.insert(taskID).inserted {
+            recentlyCompletedOrder.append(taskID)
+            if recentlyCompletedOrder.count > Self.maxRecentlyCompletedTaskIDs {
+                let oldest = recentlyCompletedOrder.removeFirst()
+                recentlyCompletedTaskIDs.remove(oldest)
+            }
+        }
     }
 
     private func markRejected(taskIdentifier: Int) {
@@ -1287,10 +1812,12 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         }
     }
 
-    private static let endHeadASCIIBytes = Array("</head>".utf8)
+    private static let endHeadPrefixASCIIBytes = Array("</head".utf8)
+    private static let scriptTagASCIIBytes = Array("script".utf8)
+    private static let styleTagASCIIBytes = Array("style".utf8)
 
     private static func containsEndHeadMarker(in data: Data, from startOffset: Int) -> Bool {
-        let target = Self.endHeadASCIIBytes
+        let target = Self.endHeadPrefixASCIIBytes
         let count = data.count
         guard count >= target.count else { return false }
         let start = max(0, min(startOffset, count - target.count))
@@ -1300,16 +1827,7 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             var i = start
             while i <= limit {
                 if bytes[i] == UInt8(ascii: "<") && bytes[i + 1] == UInt8(ascii: "/") {
-                    var matched = true
-                    for j in 2..<target.count {
-                        let byte = bytes[i + j]
-                        let lowered = (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z")) ? (byte + 32) : byte
-                        if lowered != target[j] {
-                            matched = false
-                            break
-                        }
-                    }
-                    if matched {
+                    if matchesASCIILowercase(target, in: bytes, at: i, count: count) {
                         return true
                     }
                 }
@@ -1317,5 +1835,158 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             }
             return false
         }
+    }
+
+    private static func containsClosingHeadOutsideRawBlocks(in data: Data) -> Bool {
+        let count = data.count
+        guard count >= 7 else { return false }
+        return data.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
+            var i = 0
+            while i < count {
+                guard bytes[i] == UInt8(ascii: "<") else {
+                    i += 1
+                    continue
+                }
+                // HTML comment <!-- ... -->
+                if i + 3 < count,
+                   bytes[i + 1] == UInt8(ascii: "!"),
+                   bytes[i + 2] == UInt8(ascii: "-"),
+                   bytes[i + 3] == UInt8(ascii: "-") {
+                    i += 4
+                    var closed = false
+                    while i + 2 < count {
+                        if bytes[i] == UInt8(ascii: "-"),
+                           bytes[i + 1] == UInt8(ascii: "-"),
+                           bytes[i + 2] == UInt8(ascii: ">") {
+                            i += 3
+                            closed = true
+                            break
+                        }
+                        i += 1
+                    }
+                    if !closed { return false }
+                    continue
+                }
+
+                // Closing </head ... >
+                if i + 6 < count,
+                   matchesASCIILowercase(endHeadPrefixASCIIBytes, in: bytes, at: i, count: count) {
+                    var cursor = i + endHeadPrefixASCIIBytes.count
+                    while cursor < count && isASCIIWhitespace(bytes[cursor]) {
+                        cursor += 1
+                    }
+                    if cursor < count && bytes[cursor] == UInt8(ascii: ">") {
+                        return true
+                    }
+                }
+
+                // Raw text blocks: <script>...</script>, <style>...</style>
+                if let rawTag = matchedRawTagASCII(in: bytes, at: i, count: count) {
+                    guard let openEnd = findTagEndASCII(in: bytes, from: i + 1 + rawTag.count, count: count) else {
+                        return false
+                    }
+                    guard let closeEnd = findClosingTagEndASCII(rawTag, in: bytes, from: openEnd + 1, count: count) else {
+                        return false
+                    }
+                    i = closeEnd + 1
+                    continue
+                }
+
+                i += 1
+            }
+            return false
+        }
+    }
+
+    private static func matchedRawTagASCII(
+        in bytes: UnsafePointer<UInt8>,
+        at ltIndex: Int,
+        count: Int
+    ) -> [UInt8]? {
+        let nameStart = ltIndex + 1
+        for tag in [scriptTagASCIIBytes, styleTagASCIIBytes] {
+            guard matchesASCIILowercase(tag, in: bytes, at: nameStart, count: count) else {
+                continue
+            }
+            let afterName = nameStart + tag.count
+            if afterName >= count {
+                return tag
+            }
+            let next = bytes[afterName]
+            if isASCIIWhitespace(next) || next == UInt8(ascii: ">") || next == UInt8(ascii: "/") {
+                return tag
+            }
+        }
+        return nil
+    }
+
+    private static func findTagEndASCII(
+        in bytes: UnsafePointer<UInt8>,
+        from start: Int,
+        count: Int
+    ) -> Int? {
+        var i = start
+        var quote: UInt8 = 0
+        while i < count {
+            let b = bytes[i]
+            if quote != 0 {
+                if b == quote { quote = 0 }
+            } else if b == UInt8(ascii: "\"") || b == UInt8(ascii: "'") {
+                quote = b
+            } else if b == UInt8(ascii: ">") {
+                return i
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func findClosingTagEndASCII(
+        _ tag: [UInt8],
+        in bytes: UnsafePointer<UInt8>,
+        from start: Int,
+        count: Int
+    ) -> Int? {
+        let minLen = 2 + tag.count + 1
+        guard start + minLen <= count else { return nil }
+        var i = start
+        let limit = count - minLen
+        while i <= limit {
+            if bytes[i] == UInt8(ascii: "<"),
+               bytes[i + 1] == UInt8(ascii: "/"),
+               matchesASCIILowercase(tag, in: bytes, at: i + 2, count: count) {
+                var cursor = i + 2 + tag.count
+                while cursor < count && isASCIIWhitespace(bytes[cursor]) {
+                    cursor += 1
+                }
+                if cursor < count && bytes[cursor] == UInt8(ascii: ">") {
+                    return cursor
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func matchesASCIILowercase(
+        _ target: [UInt8],
+        in bytes: UnsafePointer<UInt8>,
+        at offset: Int,
+        count: Int
+    ) -> Bool {
+        guard offset + target.count <= count else { return false }
+        for j in 0..<target.count {
+            let byte = bytes[offset + j]
+            let lowered = (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z")) ? (byte + 32) : byte
+            if lowered != target[j] {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C
     }
 }
