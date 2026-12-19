@@ -10,6 +10,7 @@ final class SettingsViewModel {
     private(set) var pasteboardAccessState: PasteboardAccessState
     private(set) var hotkey: HotkeyDescriptor
     private(set) var hotkeyState: HotkeyManager.RegistrationState
+    private(set) var isRecordingShortcut = false
     private(set) var isAccessibilityGranted: Bool
     private(set) var loginItemStatus: LoginItemController.Status
     private(set) var loginItemErrorMessage: String?
@@ -184,16 +185,31 @@ final class SettingsViewModel {
 
     // MARK: - Global shortcut
 
+    func setRecordingShortcut(_ recording: Bool) {
+        isRecordingShortcut = recording
+    }
+
     func updateHotkey(_ descriptor: HotkeyDescriptor) {
+        let previousHotkey = hotkey
+        let previousActiveDescriptor = hotkeyManager.activeDescriptor
         let state = hotkeyManager.register(descriptor)
         hotkeyState = state
         guard case let .registered(active) = state, active == descriptor else {
             return
         }
-        hotkey = descriptor
         var updated = config
         updated.hotkey = descriptor
-        _ = persist(updated)
+        guard persist(updated) else {
+            hotkey = previousHotkey
+            if let previousActiveDescriptor {
+                hotkeyState = hotkeyManager.register(previousActiveDescriptor)
+            } else {
+                hotkeyManager.unregister()
+                hotkeyState = hotkeyManager.state
+            }
+            return
+        }
+        hotkey = descriptor
     }
 
     func resetHotkeyToDefault() {

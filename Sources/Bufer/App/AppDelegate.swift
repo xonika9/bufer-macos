@@ -423,7 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func handleHotkeyTriggered() {
-        guard !isTerminating else { return }
+        guard !isTerminating, !settings.isRecordingShortcut else { return }
         if popover.isShown {
             popover.performClose(nil)
         }

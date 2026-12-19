@@ -212,6 +212,7 @@ final class LocalizationParityTests: XCTestCase {
             "settings.shortcut.recording",
             "settings.shortcut.conflict",
             "settings.shortcut.disallowed",
+            "settings.shortcut.reserved",
             "settings.shortcut.reset",
             "settings.accessibility.title",
             "settings.accessibility.granted",

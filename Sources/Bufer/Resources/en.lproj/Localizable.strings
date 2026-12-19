@@ -154,6 +154,7 @@
 "settings.shortcut.disallowed" = "macOS did not allow this shortcut. Choose another.";
 "settings.shortcut.failed" = "Could not register the shortcut.";
 "settings.shortcut.requiresModifier" = "Use at least one of ⌘, ⌃, or ⌥.";
+"settings.shortcut.reserved" = "⌘Q is reserved for quitting apps. Choose another shortcut.";
 "settings.shortcut.registered" = "Active: %@";
 "settings.shortcut.notRegistered" = "Not registered";
 "settings.shortcut.recorderAccessibility" = "Shortcut recorder";

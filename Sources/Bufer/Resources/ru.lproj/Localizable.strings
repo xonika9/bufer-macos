@@ -154,6 +154,7 @@
 "settings.shortcut.disallowed" = "Система не разрешила эту комбинацию. Выберите другую.";
 "settings.shortcut.failed" = "Не удалось зарегистрировать комбинацию.";
 "settings.shortcut.requiresModifier" = "Нужен хотя бы один из модификаторов ⌘, ⌃ или ⌥.";
+"settings.shortcut.reserved" = "⌘Q используется для выхода из приложений. Выберите другую комбинацию.";
 "settings.shortcut.registered" = "Активна: %@";
 "settings.shortcut.notRegistered" = "Не зарегистрирована";
 "settings.shortcut.recorderAccessibility" = "Поле записи комбинации";
