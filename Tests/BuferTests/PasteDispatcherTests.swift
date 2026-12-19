@@ -1,0 +1,553 @@
+import AppKit
+import BuferCore
+import Foundation
+import XCTest
+@testable import Bufer
+
+@MainActor
+final class PasteDispatcherTests: XCTestCase {
+    private func makeTextItem(
+        plainText: String = "hello",
+        urlString: String? = nil,
+        files: [FileEntryMetadata] = []
+    ) -> ClipboardItem {
+        makeItem(
+            type: .text,
+            title: "hello",
+            plainText: plainText,
+            urlString: urlString,
+            files: files
+        )
+    }
+
+    func testTrustedPasteWritesPayloadSuppressesEchoAndPostsCommandV() async {
+        let system = DispatcherSystem()
+        system.loader.payload = PasteboardPayload(
+            plainText: "hello",
+            rtfData: Data("{\\rtf1 hello}".utf8),
+            htmlData: Data("<b>hello</b>".utf8)
+        )
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(system.writer.writtenPayloads.count, 1)
+        XCTAssertEqual(system.writer.writtenPayloads[0].plainText, "hello")
+        XCTAssertEqual(system.writer.writtenPayloads[0].rtfData, Data("{\\rtf1 hello}".utf8))
+        XCTAssertEqual(system.writer.writtenPayloads[0].htmlData, Data("<b>hello</b>".utf8))
+        XCTAssertEqual(system.recorder.suppressedCounts, [11])
+        XCTAssertEqual(system.recorder.closedCount, 1)
+        XCTAssertEqual(system.poster.postCount, 1)
+        XCTAssertEqual(system.activator.yieldedTargets.count, 1)
+        XCTAssertEqual(system.activator.activationRequests.count, 1)
+        XCTAssertEqual(system.activator.yieldedTargets.first === system.target, true)
+        XCTAssertEqual(system.activator.activationRequests.first === system.target, true)
+        XCTAssertEqual(
+            system.recorder.events,
+            ["write", "close", "yield", "activate", "post"]
+        )
+        XCTAssertTrue(system.sleeps.durations.isEmpty)
+    }
+
+    func testUntrustedPasteFallsBackToCopyOnlyWithoutSyntheticEvent() async {
+        let system = DispatcherSystem()
+        system.trust.trusted = false
+        system.activator.defaultFrontmost = false
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .copiedOnly)
+        XCTAssertEqual(system.writer.writtenPayloads.count, 1)
+        XCTAssertEqual(system.recorder.suppressedCounts, [11])
+        XCTAssertEqual(system.recorder.closedCount, 1)
+        XCTAssertEqual(system.activator.activationRequests.count, 1)
+        XCTAssertEqual(system.activator.frontmostCallCount, 0)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(system.sleeps.durations, [])
+    }
+
+    func testCopyOnlyModeRestoresFocusWithoutPostingEvenWhenTrusted() async {
+        let system = DispatcherSystem()
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .copyOnly,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .copiedOnly)
+        XCTAssertEqual(system.writer.writtenPayloads.count, 1)
+        XCTAssertEqual(system.recorder.suppressedCounts, [11])
+        XCTAssertEqual(system.recorder.closedCount, 1)
+        XCTAssertEqual(system.activator.yieldedTargets.count, 1)
+        XCTAssertEqual(system.activator.activationRequests.count, 1)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(system.recorder.events, ["write", "close", "yield", "activate"])
+    }
+
+    func testPasteWithoutFormattingStripsRichTextURLImageAndFiles() async {
+        let system = DispatcherSystem()
+        let png = makeTestPNG()
+        let fileURL = URL(fileURLWithPath: "/tmp/example.txt")
+        system.loader.payload = PasteboardPayload(
+            plainText: "hello",
+            rtfData: Data("{\\rtf1 hello}".utf8),
+            htmlData: Data("<b>hello</b>".utf8),
+            urlString: "https://example.com",
+            imagePNGData: png,
+            fileURLs: [fileURL]
+        )
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: true,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(system.writer.writtenPayloads.count, 1)
+        XCTAssertEqual(system.writer.writtenPayloads[0], PasteboardPayload(plainText: "hello"))
+        XCTAssertNil(system.writer.writtenPayloads[0].rtfData)
+        XCTAssertNil(system.writer.writtenPayloads[0].htmlData)
+        XCTAssertNil(system.writer.writtenPayloads[0].urlString)
+        XCTAssertNil(system.writer.writtenPayloads[0].imagePNGData)
+        XCTAssertEqual(system.writer.writtenPayloads[0].fileURLs, [])
+        XCTAssertEqual(system.poster.postCount, 1)
+    }
+
+    func testPlainTextOnlyFallsBackToURLStringWhenPlainTextIsMissing() {
+        let payload = PasteboardPayload(urlString: "https://example.com")
+        XCTAssertEqual(payload.plainTextOnlyVariant(), PasteboardPayload(plainText: "https://example.com"))
+
+        let filePayload = PasteboardPayload(fileURLs: [URL(fileURLWithPath: "/tmp/a.txt")])
+        XCTAssertEqual(filePayload.plainTextOnlyVariant(), PasteboardPayload(plainText: "/tmp/a.txt"))
+    }
+
+    func testTrustedPasteCancelsWhenTargetTerminatesBeforeActivation() async {
+        let system = DispatcherSystem()
+        system.activator.terminated = true
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(system.recorder.closedCount, 1)
+        XCTAssertEqual(system.activator.yieldedTargets.count, 0)
+        XCTAssertEqual(system.activator.activationRequests.count, 0)
+        XCTAssertEqual(system.poster.postCount, 0)
+    }
+
+    func testTrustedPasteCancelsWhenFrontmostTimeoutExpires() async {
+        let system = DispatcherSystem(activationPollAttempts: 3)
+        system.activator.defaultFrontmost = false
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(system.activator.frontmostCallCount, 3)
+        XCTAssertEqual(
+            system.sleeps.durations,
+            Array(repeating: PasteDispatcher.activationPollInterval, count: 2)
+        )
+    }
+
+    func testTrustedPasteCancelsWhenTargetTerminatesDuringActivationPolling() async {
+        let system = DispatcherSystem(activationPollAttempts: 4)
+        system.activator.defaultFrontmost = false
+        system.activator.terminationResponses = [false, false, true]
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertLessThanOrEqual(system.activator.frontmostCallCount, 1)
+    }
+
+    func testTrustedPasteCancelsWhenFocusShiftsBeforePosting() async {
+        let system = DispatcherSystem()
+        system.activator.frontmostResponses = [true, false]
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(system.activator.frontmostCallCount, 2)
+    }
+
+    func testTrustedPasteCancelsWhenPasteboardChangesExternallyBeforePosting() async {
+        let system = DispatcherSystem()
+        system.activator.onRequestActivation = { [writer = system.writer] in
+            writer.changeCount += 1
+        }
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(system.writer.changeCount, 12)
+    }
+
+    func testModifierReleaseWaitCompletesBeforePosting() async {
+        let system = DispatcherSystem(modifierWaitAttempts: 4)
+        system.modifiers.heldChecksRemaining = 2
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(system.poster.postCount, 1)
+        XCTAssertEqual(
+            system.sleeps.durations,
+            Array(repeating: PasteDispatcher.modifierPollInterval, count: 2)
+        )
+    }
+
+    func testModifierWaitTimeoutCancelsSyntheticPaste() async {
+        let system = DispatcherSystem(modifierWaitAttempts: 3)
+        system.modifiers.alwaysHeld = true
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: system.target
+        )
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(
+            system.sleeps.durations,
+            Array(repeating: PasteDispatcher.modifierPollInterval, count: 2)
+        )
+    }
+
+    func testTrustedPasteWithoutTargetFallsBackToCopyOnly() async {
+        let system = DispatcherSystem()
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: nil
+        )
+
+        XCTAssertEqual(outcome, .copiedOnly)
+        XCTAssertEqual(system.recorder.closedCount, 1)
+        XCTAssertEqual(system.recorder.suppressedCounts, [11])
+        XCTAssertEqual(system.activator.activationRequests.count, 0)
+        XCTAssertEqual(system.poster.postCount, 0)
+    }
+
+    func testSystemPasteboardWriterWritesAllTypesAndPlainTextOnly() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let writer = SystemPasteboardWriter(pasteboard: pasteboard)
+        let png = makeTestPNG()
+        let fileURL = URL(fileURLWithPath: "/tmp/example.txt")
+        let payload = PasteboardPayload(
+            plainText: "Hello",
+            rtfData: Data("{\\rtf1 Hello}".utf8),
+            htmlData: Data("<b>Hello</b>".utf8),
+            urlString: "https://example.com",
+            imagePNGData: png,
+            fileURLs: [fileURL]
+        )
+
+        let changeCount = writer.write(payload)
+        XCTAssertEqual(changeCount, pasteboard.changeCount)
+        XCTAssertEqual(pasteboard.string(forType: .string), "Hello")
+        XCTAssertEqual(pasteboard.data(forType: .rtf), payload.rtfData)
+        XCTAssertEqual(pasteboard.data(forType: .html), payload.htmlData)
+        XCTAssertEqual(pasteboard.string(forType: .URL), "https://example.com")
+        XCTAssertEqual(pasteboard.data(forType: .png), png)
+        let fileItem = try XCTUnwrap(
+            pasteboard.pasteboardItems?.first { $0.types.contains(.fileURL) }
+        )
+        XCTAssertEqual(fileItem.string(forType: .fileURL), fileURL.absoluteString)
+
+        let plainOnly = PasteboardPayload(plainText: "plain only")
+        let plainChangeCount = writer.write(plainOnly)
+        XCTAssertEqual(plainChangeCount, pasteboard.changeCount)
+        let plainTypes = Set((pasteboard.types ?? []).map(\.rawValue))
+        XCTAssertEqual(plainTypes.subtracting(["NSStringPboardType"]), ["public.utf8-plain-text"])
+        XCTAssertFalse(plainTypes.contains("public.rtf"))
+        XCTAssertFalse(plainTypes.contains("public.html"))
+        XCTAssertFalse(plainTypes.contains("public.png"))
+        XCTAssertFalse(plainTypes.contains("public.url"))
+        XCTAssertFalse(plainTypes.contains("public.file-url"))
+        XCTAssertEqual(pasteboard.string(forType: .string), "plain only")
+        XCTAssertNil(pasteboard.data(forType: .rtf))
+        XCTAssertNil(pasteboard.data(forType: .png))
+    }
+
+    func testHistoryStorePayloadLoaderReadsRichTextBlobs() throws {
+        let directory = try makeTestDirectory(prefix: "BuferPayloadLoader")
+        defer { removeTestDirectory(directory) }
+        let store = HistoryStore(directoryURL: directory)
+        let rtf = Data("{\\rtf1 hello}".utf8)
+        let html = Data("<b>hello</b>".utf8)
+        let recorded = try XCTUnwrap(
+            store.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: "hello",
+                    rtfData: rtf,
+                    htmlData: html
+                )
+            )
+        )
+        let loader = HistoryStorePastePayloadLoader(store: store)
+        let payload = loader.loadPayload(for: recorded)
+        XCTAssertEqual(payload.plainText, "hello")
+        XCTAssertEqual(payload.rtfData, rtf)
+        XCTAssertEqual(payload.htmlData, html)
+    }
+
+    func testAccessibilitySettingsLinkUsesPrivacyAccessibilityPane() {
+        XCTAssertEqual(
+            AccessibilitySettingsLink.urlString,
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        )
+        XCTAssertEqual(AccessibilitySettingsLink.url.absoluteString, AccessibilitySettingsLink.urlString)
+    }
+}
+
+@MainActor
+private final class DispatcherSystem {
+    let recorder = DispatchRecorder()
+    let trust = TrustStub()
+    let writer = PasteboardWriterStub()
+    let loader = PayloadLoaderStub()
+    let activator = ActivatorStub()
+    let modifiers = ModifierStateStub()
+    let poster = EventPosterStub()
+    let sleeps = AsyncSleepRecorder()
+    let target = TargetApplication(
+        processIdentifier: 4_242,
+        bundleIdentifier: "com.example.App",
+        localizedName: "Example"
+    )
+    let dispatcher: PasteDispatcher
+
+    init(activationPollAttempts: Int = 3, modifierWaitAttempts: Int = 3) {
+        let recorder = self.recorder
+        let trust = self.trust
+        let writer = self.writer
+        let loader = self.loader
+        let activator = self.activator
+        let modifiers = self.modifiers
+        let poster = self.poster
+        let sleeps = self.sleeps
+        writer.onEvent = { recorder.events.append($0) }
+        activator.onEvent = { recorder.events.append($0) }
+        poster.onEvent = { recorder.events.append($0) }
+
+        dispatcher = PasteDispatcher(
+            trustChecker: trust,
+            pasteboard: writer,
+            payloadLoader: loader,
+            activator: activator,
+            modifierChecker: modifiers,
+            eventPoster: poster,
+            closePanel: {
+                recorder.closedCount += 1
+                recorder.events.append("close")
+            },
+            suppressChangeCount: { count in
+                recorder.suppressedCounts.append(count)
+            },
+            sleep: { duration in
+                sleeps.record(duration)
+                await Task.yield()
+            },
+            activationPollAttempts: activationPollAttempts,
+            modifierWaitAttempts: modifierWaitAttempts
+        )
+    }
+}
+
+@MainActor
+private final class DispatchRecorder {
+    var events: [String] = []
+    var closedCount = 0
+    var suppressedCounts: [Int] = []
+}
+
+@MainActor
+private final class TrustStub: AccessibilityTrustChecking {
+    var trusted = true
+    private(set) var checkCount = 0
+
+    var isTrusted: Bool {
+        checkCount += 1
+        return trusted
+    }
+}
+
+@MainActor
+private final class PasteboardWriterStub: PasteboardWriting {
+    var changeCount = 10
+    private(set) var writtenPayloads: [PasteboardPayload] = []
+    var onEvent: ((String) -> Void)?
+
+    func write(_ payload: PasteboardPayload) -> Int {
+        writtenPayloads.append(payload)
+        changeCount += 1
+        onEvent?("write")
+        return changeCount
+    }
+}
+
+@MainActor
+private final class PayloadLoaderStub: PastePayloadLoading {
+    var payload = PasteboardPayload(plainText: "hello")
+    private(set) var loadedItems: [ClipboardItem] = []
+
+    func loadPayload(for item: ClipboardItem) -> PasteboardPayload {
+        loadedItems.append(item)
+        return payload
+    }
+}
+
+@MainActor
+private final class ActivatorStub: TargetAppActivating {
+    var capturedTarget: TargetApplication?
+    var terminated = false
+    var terminationResponses: [Bool] = []
+    var frontmostResponses: [Bool] = []
+    var defaultFrontmost = true
+    var onEvent: ((String) -> Void)?
+    var onRequestActivation: (() -> Void)?
+    private(set) var yieldedTargets: [TargetApplication] = []
+    private(set) var activationRequests: [TargetApplication] = []
+    private(set) var frontmostCallCount = 0
+
+    func captureActiveTarget() -> TargetApplication? {
+        capturedTarget
+    }
+
+    func yieldActivation(to target: TargetApplication) {
+        yieldedTargets.append(target)
+        onEvent?("yield")
+    }
+
+    func requestActivation(of target: TargetApplication) {
+        activationRequests.append(target)
+        onEvent?("activate")
+        onRequestActivation?()
+    }
+
+    func isTargetFrontmost(_ target: TargetApplication) -> Bool {
+        frontmostCallCount += 1
+        if !frontmostResponses.isEmpty {
+            return frontmostResponses.removeFirst()
+        }
+        return defaultFrontmost
+    }
+
+    func isTargetTerminated(_ target: TargetApplication) -> Bool {
+        if !terminationResponses.isEmpty {
+            return terminationResponses.removeFirst()
+        }
+        return terminated
+    }
+}
+
+@MainActor
+private final class ModifierStateStub: ModifierStateChecking {
+    var heldChecksRemaining = 0
+    var alwaysHeld = false
+    private(set) var checkCount = 0
+
+    var hasHeldModifiers: Bool {
+        checkCount += 1
+        if alwaysHeld {
+            return true
+        }
+        if heldChecksRemaining > 0 {
+            heldChecksRemaining -= 1
+            return true
+        }
+        return false
+    }
+}
+
+@MainActor
+private final class EventPosterStub: SyntheticPastePosting {
+    private(set) var postCount = 0
+    var onEvent: ((String) -> Void)?
+
+    func postCommandV() {
+        postCount += 1
+        onEvent?("post")
+    }
+}
+
+private final class AsyncSleepRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Duration] = []
+
+    func record(_ duration: Duration) {
+        lock.lock()
+        recorded.append(duration)
+        lock.unlock()
+    }
+
+    var durations: [Duration] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}

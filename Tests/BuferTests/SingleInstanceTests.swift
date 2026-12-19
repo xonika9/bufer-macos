@@ -1,0 +1,450 @@
+import BuferCore
+import Darwin
+import Foundation
+import XCTest
+@testable import Bufer
+
+final class InstanceLockTests: XCTestCase {
+    func testSecondClaimIsRefusedWhileFirstIsHeldAndLockPermissionsArePrivate() throws {
+        let root = try makeTestDirectory(prefix: "BuferLock")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("Bufer", isDirectory: true)
+            .appendingPathComponent("instance.lock", isDirectory: false)
+
+        let first = InstanceLock(url: lockURL)
+        let second = InstanceLock(url: lockURL)
+
+        XCTAssertTrue(try first.acquire())
+        let lockStat = try lstatItem(at: lockURL)
+        XCTAssertEqual(lockStat.st_mode & S_IFMT, S_IFREG)
+        XCTAssertEqual(lockStat.st_mode & 0o7777, 0o600)
+        XCTAssertEqual(posixPermissions(at: lockURL.deletingLastPathComponent()), 0o700)
+
+        XCTAssertFalse(try second.acquire())
+        XCTAssertTrue(first.isHeld)
+        XCTAssertFalse(second.isHeld)
+
+        first.release()
+        XCTAssertTrue(try second.acquire())
+        second.release()
+    }
+
+    func testFlockFailureIsReportedAsAnErrorRatherThanContention() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockError")
+        defer { removeTestDirectory(root) }
+        let lock = InstanceLock(url: root.appendingPathComponent("instance.lock")) { _, _ in
+            errno = EIO
+            return -1
+        }
+
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(error as? InstanceLock.Failure, .unavailableLockFile)
+        }
+        XCTAssertFalse(lock.isHeld)
+    }
+
+    func testFlockRetriesOnEINTR() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockEINTR")
+        defer { removeTestDirectory(root) }
+        let attempts = LockAttemptCounter()
+        let lock = InstanceLock(url: root.appendingPathComponent("instance.lock")) { descriptor, operation in
+            if attempts.increment() <= 2 {
+                errno = EINTR
+                return -1
+            }
+            return flock(descriptor, operation)
+        }
+
+        XCTAssertTrue(try lock.acquire())
+        defer { lock.release() }
+        XCTAssertEqual(attempts.count, 3)
+    }
+
+    func testSymlinkLockPathIsRejectedWithoutTouchingTarget() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockSymlink")
+        defer { removeTestDirectory(root) }
+        let target = root.appendingPathComponent("target")
+        let lockURL = root.appendingPathComponent("instance.lock")
+        try FileManager.default.createSymbolicLink(at: lockURL, withDestinationURL: target)
+
+        let lock = InstanceLock(url: lockURL)
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(error as? InstanceLock.Failure, .unavailableLockFile)
+        }
+        XCTAssertFalse(lock.isHeld)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+
+    func testFIFOLockPathIsRejectedWithoutChangingPermissions() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockFIFO")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("instance.lock")
+        XCTAssertEqual(mkfifo(lockURL.path, 0o644), 0)
+        XCTAssertEqual(chmod(lockURL.path, 0o644), 0)
+
+        let lock = InstanceLock(url: lockURL) { _, _ in
+            XCTFail("flock must not be called on a FIFO")
+            return 0
+        }
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(error as? InstanceLock.Failure, .unavailableLockFile)
+        }
+        let stat = try lstatItem(at: lockURL)
+        XCTAssertEqual(stat.st_mode & S_IFMT, S_IFIFO)
+        XCTAssertEqual(stat.st_mode & 0o7777, 0o644)
+    }
+
+    func testForeignOwnedLockFileIsRejectedWithoutChangingPermissions() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockForeign")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("instance.lock")
+        try Data().write(to: lockURL)
+        XCTAssertEqual(chmod(lockURL.path, 0o644), 0)
+
+        let lock = InstanceLock(url: lockURL, expectedOwnerUID: getuid() &+ 1) { _, _ in
+            XCTFail("flock must not be called on a foreign-owned file")
+            return 0
+        }
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(error as? InstanceLock.Failure, .unavailableLockFile)
+        }
+        let stat = try lstatItem(at: lockURL)
+        XCTAssertEqual(stat.st_mode & 0o7777, 0o644)
+    }
+
+    func testOwnedLockFileTightensPermissionsTo0600WithoutChangingInode() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockTighten")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("instance.lock")
+        try Data().write(to: lockURL)
+        XCTAssertEqual(chmod(lockURL.path, 0o644), 0)
+        let before = try lstatItem(at: lockURL)
+
+        let lock = InstanceLock(url: lockURL)
+        XCTAssertTrue(try lock.acquire())
+        defer { lock.release() }
+        let after = try lstatItem(at: lockURL)
+        XCTAssertEqual(after.st_ino, before.st_ino)
+        XCTAssertEqual(after.st_mode & 0o7777, 0o600)
+    }
+
+    func testSymlinkSupportDirectoryIsRejectedWithoutTouchingTarget() throws {
+        let root = try makeTestDirectory(prefix: "BuferLockDirLink")
+        defer { removeTestDirectory(root) }
+        let victim = root.appendingPathComponent("victim", isDirectory: true)
+        try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: victim.path)
+        let supportLink = root.appendingPathComponent("Bufer", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: supportLink, withDestinationURL: victim)
+
+        let lock = InstanceLock(url: supportLink.appendingPathComponent("instance.lock"))
+        XCTAssertThrowsError(try lock.acquire()) { error in
+            XCTAssertEqual(error as? InstanceLock.Failure, .unavailableLockFile)
+        }
+        XCTAssertEqual(posixPermissions(at: victim), 0o755)
+        XCTAssertTrue((try? FileManager.default.contentsOfDirectory(atPath: victim.path).isEmpty) ?? false)
+    }
+
+    private func lstatItem(at url: URL) throws -> stat {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        return info
+    }
+}
+
+final class InstanceIdentityTests: XCTestCase {
+    func testLockLocationIsScopedToBundleAndSupportDirectoryOverride() throws {
+        let root = try makeTestDirectory(prefix: "BuferIdentity")
+        defer { removeTestDirectory(root) }
+        let environment = [BuferConstants.dataDirectoryEnvironmentKey: root.path]
+
+        let first = InstanceIdentity.lockURL(
+            bundleIdentifier: "dev.gotacat.Bufer",
+            environment: environment
+        )
+        let other = InstanceIdentity.lockURL(
+            bundleIdentifier: "dev.gotacat.Other",
+            environment: environment
+        )
+        XCTAssertEqual(first, root.appendingPathComponent("dev.gotacat.Bufer.instance.lock"))
+        XCTAssertNotEqual(first, other)
+        XCTAssertEqual(InstanceIdentity.fallbackBundleIdentifier, "dev.gotacat.Bufer")
+        XCTAssertEqual(
+            InstanceIdentity.activationNotificationName(bundleIdentifier: "dev.gotacat.Bufer"),
+            Notification.Name("dev.gotacat.Bufer.activateRunningInstance")
+        )
+    }
+}
+
+final class DistributedActivationChannelTests: XCTestCase {
+    func testChannelPostsPayloadFreeNotificationAndDeliversToObserver() {
+        let center = NotificationCenterSpy()
+        let name = Notification.Name("dev.gotacat.Bufer.activateRunningInstance")
+        let channel = DistributedActivationChannel(name: name, center: center)
+        let received = LockedCounter()
+        channel.observeActivationRequests { received.increment() }
+
+        channel.postActivationRequest()
+        XCTAssertEqual(center.posted.count, 1)
+        let posted = center.posted[0]
+        XCTAssertEqual(posted.name, name)
+        XCTAssertNil(posted.object)
+        XCTAssertNil(posted.userInfo)
+        XCTAssertTrue(posted.deliverImmediately)
+        XCTAssertEqual(received.value, 0)
+
+        center.deliver(name)
+        XCTAssertEqual(received.value, 1)
+    }
+}
+
+@MainActor
+final class SingleInstanceGateTests: XCTestCase {
+    func testFirstCopyBecomesPrimaryAndReceivesBufferedActivationOnce() throws {
+        let root = try makeTestDirectory(prefix: "BuferGatePrimary")
+        defer { removeTestDirectory(root) }
+        let channel = ActivationChannelSpy()
+        let gate = makeGate(channel: channel, lockURL: root.appendingPathComponent("instance.lock"))
+
+        XCTAssertEqual(gate.claimSession(), .primary)
+        XCTAssertEqual(gate.claimSession(), .primary)
+        XCTAssertEqual(channel.observerCount, 1)
+        XCTAssertEqual(channel.postedRequests, 0)
+
+        channel.deliverActivation()
+        channel.deliverActivation()
+        channel.deliverActivation()
+
+        var activations = 0
+        gate.onActivationRequest = { activations += 1 }
+        XCTAssertEqual(activations, 1)
+
+        gate.onActivationRequest = { activations += 1 }
+        XCTAssertEqual(activations, 1, "Re-attaching must not replay a buffered request")
+
+        channel.deliverActivation()
+        XCTAssertEqual(activations, 2)
+    }
+
+    func testSecondCopyRequestsActivationRepeatedlyAndDoesNotObserve() throws {
+        let root = try makeTestDirectory(prefix: "BuferGateSecondary")
+        defer { removeTestDirectory(root) }
+        let lockURL = root.appendingPathComponent("instance.lock")
+        let primaryChannel = ActivationChannelSpy()
+        let primary = makeGate(channel: primaryChannel, lockURL: lockURL)
+        XCTAssertEqual(primary.claimSession(), .primary)
+
+        let secondaryChannel = ActivationChannelSpy()
+        let sleeps = SleepDurationRecorder()
+        let secondary = makeGate(
+            channel: secondaryChannel,
+            lockURL: lockURL,
+            sleep: { sleeps.record($0) }
+        )
+        XCTAssertEqual(secondary.claimSession(), .secondary)
+        XCTAssertEqual(secondaryChannel.postedRequests, SingleInstanceGate.activationAttempts)
+        XCTAssertEqual(
+            sleeps.durations,
+            Array(
+                repeating: SingleInstanceGate.activationRetryDelay,
+                count: SingleInstanceGate.activationAttempts - 1
+            )
+        )
+        XCTAssertEqual(secondaryChannel.observerCount, 0)
+    }
+
+    func testLockFailureReturnsFailedWithoutPostingOrObserving() throws {
+        let root = try makeTestDirectory(prefix: "BuferGateFailed")
+        defer { removeTestDirectory(root) }
+        let blocker = root.appendingPathComponent("blocker")
+        try Data("not a directory".utf8).write(to: blocker)
+        let channel = ActivationChannelSpy()
+        let gate = SingleInstanceGate(
+            lock: InstanceLock(url: blocker.appendingPathComponent("instance.lock")),
+            channel: channel,
+            sleep: { _ in }
+        )
+
+        XCTAssertEqual(gate.claimSession(), .failed)
+        XCTAssertEqual(gate.claimSession(), .failed)
+        XCTAssertEqual(channel.postedRequests, 0)
+        XCTAssertEqual(channel.observerCount, 0)
+    }
+}
+
+@MainActor
+private func makeGate(
+    channel: ActivationChannelSpy,
+    lockURL: URL,
+    sleep: @escaping @Sendable (Duration) -> Void = { _ in }
+) -> SingleInstanceGate {
+    SingleInstanceGate(
+        lock: InstanceLock(url: lockURL),
+        channel: channel,
+        sleep: sleep
+    )
+}
+
+private final class LockAttemptCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue = 0
+
+    func increment() {
+        lock.lock()
+        storedValue += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValue
+    }
+}
+
+private final class SleepDurationRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Duration] = []
+
+    func record(_ duration: Duration) {
+        lock.lock()
+        recorded.append(duration)
+        lock.unlock()
+    }
+
+    var durations: [Duration] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
+private final class ActivationChannelSpy: InstanceActivationChannel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handlers: [@Sendable () -> Void] = []
+    private var posted = 0
+
+    var observerCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return handlers.count
+    }
+
+    var postedRequests: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return posted
+    }
+
+    func observeActivationRequests(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        handlers.append(handler)
+        lock.unlock()
+    }
+
+    func postActivationRequest() {
+        lock.lock()
+        posted += 1
+        lock.unlock()
+    }
+
+    func deliverActivation() {
+        lock.lock()
+        let current = handlers
+        lock.unlock()
+        for handler in current {
+            handler()
+        }
+    }
+}
+
+private final class NotificationCenterSpy: InstanceNotificationCenter, @unchecked Sendable {
+    struct PostedNotification {
+        let name: Notification.Name
+        let object: String?
+        let userInfo: [AnyHashable: Any]?
+        let deliverImmediately: Bool
+    }
+
+    private final class Token: NSObject {}
+
+    private let lock = NSLock()
+    private var observers: [ObjectIdentifier: (Notification.Name?, @Sendable (Notification) -> Void)] = [:]
+    private var postedNotifications: [PostedNotification] = []
+
+    var posted: [PostedNotification] {
+        lock.lock()
+        defer { lock.unlock() }
+        return postedNotifications
+    }
+
+    func addObserver(
+        forName name: Notification.Name?,
+        object: Any?,
+        queue: OperationQueue?,
+        using block: @escaping @Sendable (Notification) -> Void
+    ) -> any NSObjectProtocol {
+        let token = Token()
+        lock.lock()
+        observers[ObjectIdentifier(token)] = (name, block)
+        lock.unlock()
+        return token
+    }
+
+    func removeObserver(_ observer: Any) {
+        guard let token = observer as? Token else { return }
+        lock.lock()
+        observers.removeValue(forKey: ObjectIdentifier(token))
+        lock.unlock()
+    }
+
+    func postNotificationName(
+        _ name: Notification.Name,
+        object: String?,
+        userInfo: [AnyHashable: Any]?,
+        deliverImmediately: Bool
+    ) {
+        lock.lock()
+        postedNotifications.append(
+            PostedNotification(
+                name: name,
+                object: object,
+                userInfo: userInfo,
+                deliverImmediately: deliverImmediately
+            )
+        )
+        lock.unlock()
+    }
+
+    func deliver(_ name: Notification.Name) {
+        lock.lock()
+        let handlers = observers.values
+            .filter { $0.0 == nil || $0.0 == name }
+            .map { $0.1 }
+        lock.unlock()
+        let notification = Notification(name: name, object: nil, userInfo: nil)
+        for handler in handlers {
+            handler(notification)
+        }
+    }
+}

@@ -185,3 +185,22 @@
 "menuBar.menu.settings" = "Настройки…";
 "menuBar.menu.clearHistory" = "Очистить историю…";
 "menuBar.menu.quit" = "Завершить Bufer";
+
+/* Ошибки автозапуска и обновлений */
+
+"loginItem.error.applicationMustBeInstalled" = "Переместите Bufer в папку «Программы» и откройте его оттуда.";
+"loginItem.error.foreignLaunchAgent" = "Файл автозапуска уже принадлежит другому приложению.";
+"loginItem.error.enableFailed" = "Не удалось включить автозапуск.";
+"loginItem.error.disableFailed" = "Не удалось выключить автозапуск.";
+"update.error.generic" = "Не удалось проверить обновления. Попробуйте позже.";
+"update.error.diskImage" = "Скопируйте приложение в папку «Программы» — обновления нельзя установить с образа диска.";
+"update.error.translocated" = "Скопируйте приложение в папку «Программы» и запустите его оттуда, иначе обновления не установятся.";
+"update.error.insecureFeed" = "Адрес обновлений должен использовать HTTPS.";
+"update.error.readData" = "Не удалось прочитать сведения об обновлении.";
+"update.error.download" = "Не удалось загрузить обновление. Проверьте подключение к интернету.";
+"update.error.authenticity" = "Не удалось проверить подлинность обновления.";
+"update.error.install" = "Не удалось установить обновление.";
+"update.error.preparation" = "Не удалось подготовить обновления. Перезапустите приложение.";
+"update.error.unavailable" = "Обновления недоступны в этой сборке.";
+"update.installed.version" = "Установлена версия %@";
+"update.installed.versionWithBuild" = "Установлена версия %@ (%@)";

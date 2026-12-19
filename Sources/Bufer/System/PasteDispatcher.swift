@@ -1,0 +1,465 @@
+import AppKit
+import ApplicationServices
+import BuferCore
+import CoreGraphics
+import Foundation
+
+struct PasteboardPayload: Sendable, Equatable {
+    var plainText: String?
+    var rtfData: Data?
+    var htmlData: Data?
+    var urlString: String?
+    var imagePNGData: Data?
+    var fileURLs: [URL]
+
+    init(
+        plainText: String? = nil,
+        rtfData: Data? = nil,
+        htmlData: Data? = nil,
+        urlString: String? = nil,
+        imagePNGData: Data? = nil,
+        fileURLs: [URL] = []
+    ) {
+        self.plainText = plainText
+        self.rtfData = rtfData
+        self.htmlData = htmlData
+        self.urlString = urlString
+        self.imagePNGData = imagePNGData
+        self.fileURLs = fileURLs
+    }
+
+    /// Strips rich text and attachments so only plain text remains on the pasteboard.
+    func plainTextOnlyVariant() -> PasteboardPayload {
+        let text: String?
+        if let plainText, !plainText.isEmpty {
+            text = plainText
+        } else if let urlString, !urlString.isEmpty {
+            text = urlString
+        } else if !fileURLs.isEmpty {
+            text = fileURLs.map(\.path).joined(separator: "\n")
+        } else {
+            text = nil
+        }
+        return PasteboardPayload(plainText: text)
+    }
+}
+
+@MainActor
+protocol PastePayloadLoading: AnyObject {
+    func loadPayload(for item: ClipboardItem) -> PasteboardPayload
+}
+
+@MainActor
+final class ItemPastePayloadLoader: PastePayloadLoading {
+    func loadPayload(for item: ClipboardItem) -> PasteboardPayload {
+        PasteboardPayload(
+            plainText: item.plainText ?? item.color?.rawValue,
+            rtfData: nil,
+            htmlData: nil,
+            urlString: item.urlString,
+            imagePNGData: nil,
+            fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
+        )
+    }
+}
+
+@MainActor
+final class HistoryStorePastePayloadLoader: PastePayloadLoading {
+    private let store: HistoryStore
+
+    init(store: HistoryStore) {
+        self.store = store
+    }
+
+    func loadPayload(for item: ClipboardItem) -> PasteboardPayload {
+        PasteboardPayload(
+            plainText: item.plainText ?? item.color?.rawValue,
+            rtfData: store.readRTFData(for: item),
+            htmlData: store.readHTMLData(for: item),
+            urlString: item.urlString,
+            imagePNGData: store.readImageData(for: item),
+            fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
+        )
+    }
+}
+
+@MainActor
+protocol PasteboardWriting: AnyObject {
+    var changeCount: Int { get }
+    /// Writes the payload to the pasteboard and returns the resulting change count.
+    @discardableResult
+    func write(_ payload: PasteboardPayload) -> Int
+}
+
+@MainActor
+final class SystemPasteboardWriter: PasteboardWriting {
+    private let pasteboard: NSPasteboard
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
+    var changeCount: Int {
+        pasteboard.changeCount
+    }
+
+    @discardableResult
+    func write(_ payload: PasteboardPayload) -> Int {
+        pasteboard.clearContents()
+
+        var items: [NSPasteboardItem] = []
+        let mainItem = NSPasteboardItem()
+        var hasMainItem = false
+
+        if let plainText = payload.plainText, !plainText.isEmpty {
+            mainItem.setString(plainText, forType: .string)
+            hasMainItem = true
+        }
+        if let rtfData = payload.rtfData, !rtfData.isEmpty {
+            mainItem.setData(rtfData, forType: .rtf)
+            hasMainItem = true
+        }
+        if let htmlData = payload.htmlData, !htmlData.isEmpty {
+            mainItem.setData(htmlData, forType: .html)
+            hasMainItem = true
+        }
+        if let urlString = payload.urlString, !urlString.isEmpty {
+            mainItem.setString(urlString, forType: .URL)
+            hasMainItem = true
+        }
+        if let imagePNGData = payload.imagePNGData, !imagePNGData.isEmpty {
+            mainItem.setData(imagePNGData, forType: .png)
+            hasMainItem = true
+        }
+        if hasMainItem {
+            items.append(mainItem)
+        }
+
+        for fileURL in payload.fileURLs where fileURL.isFileURL {
+            let item = NSPasteboardItem()
+            item.setString(fileURL.absoluteString, forType: .fileURL)
+            items.append(item)
+        }
+
+        if !items.isEmpty {
+            pasteboard.writeObjects(items)
+        }
+        return pasteboard.changeCount
+    }
+}
+
+@MainActor
+protocol AccessibilityTrustChecking: AnyObject {
+    var isTrusted: Bool { get }
+}
+
+@MainActor
+final class SystemAccessibilityTrustChecker: AccessibilityTrustChecking {
+    var isTrusted: Bool {
+        // Passing the prompt option as false never triggers a system dialog;
+        // the documented key value is stable across macOS releases.
+        let options = ["AXTrustedCheckOptionPrompt": false] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options) && CGPreflightPostEventAccess()
+    }
+}
+
+enum AccessibilitySettingsLink {
+    static let urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    static let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+}
+
+@MainActor
+func openAccessibilitySettings(using workspace: NSWorkspace = .shared) {
+    workspace.open(AccessibilitySettingsLink.url)
+}
+
+@MainActor
+final class TargetApplication {
+    let processIdentifier: pid_t
+    let bundleIdentifier: String?
+    let localizedName: String?
+    let runningApplication: NSRunningApplication?
+
+    init(runningApplication: NSRunningApplication) {
+        self.runningApplication = runningApplication
+        self.processIdentifier = runningApplication.processIdentifier
+        self.bundleIdentifier = runningApplication.bundleIdentifier
+        self.localizedName = runningApplication.localizedName
+    }
+
+    init(
+        processIdentifier: pid_t,
+        bundleIdentifier: String? = nil,
+        localizedName: String? = nil
+    ) {
+        self.runningApplication = nil
+        self.processIdentifier = processIdentifier
+        self.bundleIdentifier = bundleIdentifier
+        self.localizedName = localizedName
+    }
+}
+
+@MainActor
+protocol TargetAppActivating: AnyObject {
+    func captureActiveTarget() -> TargetApplication?
+    func yieldActivation(to target: TargetApplication)
+    func requestActivation(of target: TargetApplication)
+    func isTargetFrontmost(_ target: TargetApplication) -> Bool
+    func isTargetTerminated(_ target: TargetApplication) -> Bool
+}
+
+@MainActor
+final class SystemTargetAppActivator: TargetAppActivating {
+    private let workspace: NSWorkspace
+
+    init(workspace: NSWorkspace = .shared) {
+        self.workspace = workspace
+    }
+
+    func captureActiveTarget() -> TargetApplication? {
+        guard let application = workspace.frontmostApplication,
+              application.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return nil
+        }
+        return TargetApplication(runningApplication: application)
+    }
+
+    func yieldActivation(to target: TargetApplication) {
+        guard let application = target.runningApplication else {
+            return
+        }
+        NSApp.yieldActivation(to: application)
+    }
+
+    func requestActivation(of target: TargetApplication) {
+        guard let application = target.runningApplication,
+              !application.isTerminated else {
+            return
+        }
+        _ = application.activate(from: .current, options: [])
+    }
+
+    func isTargetFrontmost(_ target: TargetApplication) -> Bool {
+        workspace.frontmostApplication?.processIdentifier == target.processIdentifier
+    }
+
+    func isTargetTerminated(_ target: TargetApplication) -> Bool {
+        target.runningApplication?.isTerminated ?? false
+    }
+}
+
+@MainActor
+protocol ModifierStateChecking: AnyObject {
+    var hasHeldModifiers: Bool { get }
+}
+
+@MainActor
+final class SystemModifierStateChecker: ModifierStateChecking {
+    var hasHeldModifiers: Bool {
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        let blocked: CGEventFlags = [.maskShift, .maskAlternate, .maskControl]
+        return !flags.intersection(blocked).isEmpty
+    }
+}
+
+@MainActor
+protocol SyntheticPastePosting: AnyObject {
+    func postCommandV()
+}
+
+@MainActor
+final class CGEventPastePoster: SyntheticPastePosting {
+    func postCommandV() {
+        let source = CGEventSource(stateID: .privateState)
+        let keyCode = CGKeyCode(HotkeyDescriptor.kVK_ANSI_V)
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return
+        }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+    }
+}
+
+enum PasteMode: Equatable, Sendable {
+    case paste
+    case copyOnly
+}
+
+enum PasteOutcome: Equatable, Sendable {
+    case pasted
+    case copiedOnly
+    case cancelled
+}
+
+@MainActor
+final class PasteDispatcher {
+    static let activationPollAttempts = 20
+    static let activationPollInterval: Duration = .milliseconds(25)
+    static let modifierWaitAttempts = 20
+    static let modifierPollInterval: Duration = .milliseconds(25)
+
+    private let trustChecker: any AccessibilityTrustChecking
+    private let pasteboard: any PasteboardWriting
+    private let payloadLoader: any PastePayloadLoading
+    private let activator: any TargetAppActivating
+    private let modifierChecker: any ModifierStateChecking
+    private let eventPoster: any SyntheticPastePosting
+    private let closePanel: @MainActor () -> Void
+    private let suppressChangeCount: @MainActor (Int) -> Void
+    private let sleep: @Sendable (Duration) async -> Void
+    private let activationPollAttempts: Int
+    private let activationPollInterval: Duration
+    private let modifierWaitAttempts: Int
+    private let modifierPollInterval: Duration
+
+    init(
+        trustChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
+        pasteboard: any PasteboardWriting = SystemPasteboardWriter(),
+        payloadLoader: any PastePayloadLoading = ItemPastePayloadLoader(),
+        activator: any TargetAppActivating = SystemTargetAppActivator(),
+        modifierChecker: any ModifierStateChecking = SystemModifierStateChecker(),
+        eventPoster: any SyntheticPastePosting = CGEventPastePoster(),
+        closePanel: @escaping @MainActor () -> Void = {},
+        suppressChangeCount: @escaping @MainActor (Int) -> Void = { _ in },
+        sleep: @escaping @Sendable (Duration) async -> Void = { duration in
+            try? await Task.sleep(for: duration)
+        },
+        activationPollAttempts: Int = PasteDispatcher.activationPollAttempts,
+        activationPollInterval: Duration = PasteDispatcher.activationPollInterval,
+        modifierWaitAttempts: Int = PasteDispatcher.modifierWaitAttempts,
+        modifierPollInterval: Duration = PasteDispatcher.modifierPollInterval
+    ) {
+        self.trustChecker = trustChecker
+        self.pasteboard = pasteboard
+        self.payloadLoader = payloadLoader
+        self.activator = activator
+        self.modifierChecker = modifierChecker
+        self.eventPoster = eventPoster
+        self.closePanel = closePanel
+        self.suppressChangeCount = suppressChangeCount
+        self.sleep = sleep
+        self.activationPollAttempts = activationPollAttempts
+        self.activationPollInterval = activationPollInterval
+        self.modifierWaitAttempts = modifierWaitAttempts
+        self.modifierPollInterval = modifierPollInterval
+    }
+
+    @discardableResult
+    func dispatch(
+        item: ClipboardItem,
+        plainTextOnly: Bool = false,
+        mode: PasteMode = .paste,
+        target: TargetApplication?
+    ) async -> PasteOutcome {
+        let fullPayload = payloadLoader.loadPayload(for: item)
+        let payload = plainTextOnly ? fullPayload.plainTextOnlyVariant() : fullPayload
+        let writtenChangeCount = pasteboard.write(payload)
+        suppressChangeCount(writtenChangeCount)
+
+        guard mode == .paste else {
+            closePanel()
+            restoreFocus(to: target)
+            return .copiedOnly
+        }
+
+        guard trustChecker.isTrusted else {
+            closePanel()
+            restoreFocus(to: target)
+            return .copiedOnly
+        }
+
+        guard let target else {
+            closePanel()
+            return .copiedOnly
+        }
+
+        closePanel()
+
+        guard !activator.isTargetTerminated(target) else {
+            return .cancelled
+        }
+
+        activator.yieldActivation(to: target)
+        activator.requestActivation(of: target)
+
+        guard await waitForTargetFrontmost(target) else {
+            return .cancelled
+        }
+
+        guard await waitForModifiersToRelease(target: target) else {
+            return .cancelled
+        }
+
+        guard !activator.isTargetTerminated(target),
+              activator.isTargetFrontmost(target),
+              trustChecker.isTrusted,
+              pasteboard.changeCount == writtenChangeCount else {
+            return .cancelled
+        }
+
+        eventPoster.postCommandV()
+        return .pasted
+    }
+
+    @discardableResult
+    func paste(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
+        await dispatch(item: item, plainTextOnly: false, mode: .paste, target: target)
+    }
+
+    @discardableResult
+    func pastePlainText(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
+        await dispatch(item: item, plainTextOnly: true, mode: .paste, target: target)
+    }
+
+    @discardableResult
+    func copy(item: ClipboardItem, target: TargetApplication? = nil) async -> PasteOutcome {
+        await dispatch(item: item, plainTextOnly: false, mode: .copyOnly, target: target)
+    }
+
+    static func openAccessibilitySettings() {
+        NSWorkspace.shared.open(AccessibilitySettingsLink.url)
+    }
+
+    private func restoreFocus(to target: TargetApplication?) {
+        guard let target, !activator.isTargetTerminated(target) else {
+            return
+        }
+        activator.yieldActivation(to: target)
+        activator.requestActivation(of: target)
+    }
+
+    private func waitForTargetFrontmost(_ target: TargetApplication) async -> Bool {
+        let attempts = max(1, activationPollAttempts)
+        for attempt in 0..<attempts {
+            if activator.isTargetTerminated(target) {
+                return false
+            }
+            if activator.isTargetFrontmost(target) {
+                return true
+            }
+            if attempt + 1 < attempts {
+                await sleep(activationPollInterval)
+            }
+        }
+        return false
+    }
+
+    private func waitForModifiersToRelease(target: TargetApplication) async -> Bool {
+        let attempts = max(1, modifierWaitAttempts)
+        for attempt in 0..<attempts {
+            if activator.isTargetTerminated(target) {
+                return false
+            }
+            if !modifierChecker.hasHeldModifiers {
+                return true
+            }
+            if attempt + 1 < attempts {
+                await sleep(modifierPollInterval)
+            }
+        }
+        return false
+    }
+}

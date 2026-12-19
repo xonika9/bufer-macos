@@ -185,3 +185,22 @@
 "menuBar.menu.settings" = "Settings…";
 "menuBar.menu.clearHistory" = "Clear History…";
 "menuBar.menu.quit" = "Quit Bufer";
+
+/* Login item and update errors */
+
+"loginItem.error.applicationMustBeInstalled" = "Move Bufer to the Applications folder and open it from there.";
+"loginItem.error.foreignLaunchAgent" = "The login item file is already owned by another application.";
+"loginItem.error.enableFailed" = "Couldn't enable launch at login.";
+"loginItem.error.disableFailed" = "Couldn't disable launch at login.";
+"update.error.generic" = "Couldn't check for updates. Try again later.";
+"update.error.diskImage" = "Copy the app to Applications — updates can't be installed from a disk image.";
+"update.error.translocated" = "Copy the app to Applications and launch it from there, otherwise updates can't be installed.";
+"update.error.insecureFeed" = "The update feed URL must use HTTPS.";
+"update.error.readData" = "Couldn't read the update information.";
+"update.error.download" = "Couldn't download the update. Check your connection.";
+"update.error.authenticity" = "Couldn't verify the update's authenticity.";
+"update.error.install" = "Couldn't install the update.";
+"update.error.preparation" = "Couldn't prepare updates. Restart the app.";
+"update.error.unavailable" = "Updates aren't available in this build.";
+"update.installed.version" = "Version %@ is installed";
+"update.installed.versionWithBuild" = "Version %@ (%@) is installed";
