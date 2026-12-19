@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let scheduleUpdater: (@escaping @MainActor () -> Void) -> Task<Void, Never>
     private let replyToTermination: @MainActor (NSApplication, Bool) -> Void
     private let clearHistoryConfirmation: (@MainActor () -> Bool)?
+    private let previewDirectoryURL: URL
 
     private var workspaceActivationObserver: (any NSObjectProtocol)?
     private var lastExternalApplication: NSRunningApplication?
@@ -99,7 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         replyToTermination: @escaping @MainActor (NSApplication, Bool) -> Void = { sender, allowed in
             sender.reply(toApplicationShouldTerminate: allowed)
         },
-        clearHistoryConfirmation: (@MainActor () -> Bool)? = nil
+        clearHistoryConfirmation: (@MainActor () -> Bool)? = nil,
+        previewDirectoryURL: URL? = nil
     ) {
         self.configStore = configStore
         self.historyStore = historyStore
@@ -116,6 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.scheduleUpdater = scheduleUpdater
         self.replyToTermination = replyToTermination
         self.clearHistoryConfirmation = clearHistoryConfirmation
+        let resolvedPreviewDirectoryURL = previewDirectoryURL
+            ?? SystemImageAnnotator.defaultPreviewDirectoryURL()
+        self.previewDirectoryURL = resolvedPreviewDirectoryURL
 
         if let frontmost = workspace.frontmostApplication,
            frontmost.processIdentifier != ownProcessIdentifier {
@@ -151,6 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             initialPanelOrigin: settings.config.panelOrigin,
             accessibilityChecker: accessibilityChecker,
             urlOpener: urlOpener,
+            imageAnnotator: SystemImageAnnotator(
+                workspace: workspace,
+                previewDirectoryURL: resolvedPreviewDirectoryURL
+            ),
             linkMetadataFetcher: linkMetadataFetcher,
             pasteDispatcher: dispatcher,
             configProvider: { settings.config },
@@ -304,7 +313,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.historyViewModel.reloadItems()
         }
         settings.onHistoryCleared = { [weak self] in
-            self?.historyViewModel.reloadItems()
+            guard let self else { return }
+            _ = SystemImageAnnotator.purgeAllPreviews(in: self.previewDirectoryURL)
+            self.historyViewModel.reloadItems()
         }
         settings.onTrackingPausedChanged = { [weak self] _ in
             self?.updateStatusItemAppearance()
@@ -744,9 +755,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let store = historyStore
         let config = settings.config
+        let previewDirectory = previewDirectoryURL
         let removed = await Task.detached(priority: .utility) { () -> Int in
             let pruned = (try? store.applyRetention(config: config)) ?? 0
             _ = store.cleanupOrphanBlobs()
+            _ = SystemImageAnnotator.cleanupStalePreviews(in: previewDirectory)
             return pruned
         }.value
         if removed > 0 {

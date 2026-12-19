@@ -611,7 +611,8 @@ final class AppDelegateTests: XCTestCase {
                 sleep: { _ in }
             ),
             environment: [AppDelegate.disableUpdaterEnvironmentKey: "1", AppDelegate.disableLinkPreviewsEnvironmentKey: "1"],
-            makeUpdater: { updaterFactory.make(report: $0) }
+            makeUpdater: { updaterFactory.make(report: $0) },
+            previewDirectoryURL: directory.appendingPathComponent("bufer-preview", isDirectory: true)
         )
 
         XCTAssertTrue(delegate.settings.hasUnreadableConfig)
@@ -625,6 +626,132 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertFalse(monitor.isRunning)
         XCTAssertEqual(historyStore.items.map(\.id), [preservedItem.id])
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
+    func testMaintenanceCleansStalePreviewFilesAndKeepsRecentOnes() async throws {
+        let context = try makeContext()
+        defer { cleanUp(context) }
+
+        try FileManager.default.createDirectory(
+            at: context.previewDirectory,
+            withIntermediateDirectories: true
+        )
+        let staleFile = context.previewDirectory.appendingPathComponent("stale-shot.png")
+        let recentFile = context.previewDirectory.appendingPathComponent("recent-shot.png")
+        let externalFile = context.directory.appendingPathComponent("outside.png")
+        try Data("stale".utf8).write(to: staleFile)
+        try Data("recent".utf8).write(to: recentFile)
+        try Data("outside".utf8).write(to: externalFile)
+
+        let symlinkInside = context.previewDirectory.appendingPathComponent("link-to-outside.png")
+        try FileManager.default.createSymbolicLink(at: symlinkInside, withDestinationURL: externalFile)
+
+        let staleDate = Date().addingTimeInterval(-25 * 60 * 60)
+        let recentDate = Date().addingTimeInterval(-60 * 60)
+        try FileManager.default.setAttributes([.modificationDate: staleDate], ofItemAtPath: staleFile.path)
+        try FileManager.default.setAttributes([.modificationDate: recentDate], ofItemAtPath: recentFile.path)
+
+        _ = await context.delegate.runMaintenance()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recentFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: externalFile.path))
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: context.previewDirectory.path)
+        let permissions = (attributes[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(permissions, 0o700)
+    }
+
+    func testMaintenanceAndPurgeRefuseSymlinkedPreviewDirectoryWithoutTouchingTarget() async throws {
+        let context = try makeContext()
+        defer { cleanUp(context) }
+
+        let targetDirectory = context.directory.appendingPathComponent("target-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
+        let targetFile = targetDirectory.appendingPathComponent("important.png")
+        try Data("do-not-delete".utf8).write(to: targetFile)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-48 * 60 * 60)],
+            ofItemAtPath: targetFile.path
+        )
+
+        try FileManager.default.createSymbolicLink(
+            at: context.previewDirectory,
+            withDestinationURL: targetDirectory
+        )
+
+        _ = await context.delegate.runMaintenance()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetFile.path))
+
+        let purged = SystemImageAnnotator.purgeAllPreviews(in: context.previewDirectory)
+        XCTAssertEqual(purged, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetFile.path))
+    }
+
+    func testClearHistoryPurgesAllPreviewFiles() throws {
+        let context = try makeContext()
+        defer { cleanUp(context) }
+
+        try FileManager.default.createDirectory(
+            at: context.previewDirectory,
+            withIntermediateDirectories: true
+        )
+        let staleFile = context.previewDirectory.appendingPathComponent("old.png")
+        let recentFile = context.previewDirectory.appendingPathComponent("new.png")
+        try Data("old".utf8).write(to: staleFile)
+        try Data("new".utf8).write(to: recentFile)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-30 * 60 * 60)],
+            ofItemAtPath: staleFile.path
+        )
+
+        _ = try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "entry"),
+            config: .default
+        )
+        context.confirmationBox.result = true
+        context.delegate.contextClearHistory()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recentFile.path))
+    }
+
+    func testSystemImageAnnotatorLazyCleanupOnOpenInPreview() throws {
+        let directory = try makeTestDirectory(prefix: "BuferAnnotatorTests")
+        defer { removeTestDirectory(directory) }
+
+        let previewDirectory = directory.appendingPathComponent("bufer-preview", isDirectory: true)
+        try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
+        let staleFile = previewDirectory.appendingPathComponent("stale.png")
+        let recentFile = previewDirectory.appendingPathComponent("recent.png")
+        try Data("stale".utf8).write(to: staleFile)
+        try Data("recent".utf8).write(to: recentFile)
+
+        let fixedNow = Date(timeIntervalSince1970: 1_766_000_000)
+        try FileManager.default.setAttributes(
+            [.modificationDate: fixedNow.addingTimeInterval(-25 * 60 * 60)],
+            ofItemAtPath: staleFile.path
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: fixedNow.addingTimeInterval(-60 * 60)],
+            ofItemAtPath: recentFile.path
+        )
+
+        var openedURLs: [URL] = []
+        let annotator = SystemImageAnnotator(
+            previewDirectoryURL: previewDirectory,
+            now: { fixedNow },
+            openHandler: { url in
+                openedURLs.append(url)
+                return true
+            }
+        )
+
+        XCTAssertTrue(annotator.openInPreview(Data([0x89, 0x50, 0x4E, 0x47]), suggestedName: "Shot"))
+        XCTAssertEqual(openedURLs.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recentFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(openedURLs.first).path))
     }
 
     // MARK: - Helpers
@@ -644,6 +771,7 @@ final class AppDelegateTests: XCTestCase {
         let directory = try makeTestDirectory(prefix: "BuferAppDelegateTests")
         let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
         let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
+        let previewDirectory = directory.appendingPathComponent("bufer-preview", isDirectory: true)
         let historyStore = HistoryStore(directoryURL: historyDirectory)
         let configStore = BuferConfigStore(
             fileURL: configDirectory.appendingPathComponent("config.json", isDirectory: false)
@@ -707,12 +835,14 @@ final class AppDelegateTests: XCTestCase {
             },
             clearHistoryConfirmation: { [confirmationBox] in
                 confirmationBox.confirm()
-            }
+            },
+            previewDirectoryURL: previewDirectory
         )
 
         return AppDelegateTestContext(
             delegate: delegate,
             directory: directory,
+            previewDirectory: previewDirectory,
             configStore: configStore,
             historyStore: historyStore,
             clipboardMonitor: monitor,
@@ -766,6 +896,7 @@ final class AppDelegateTests: XCTestCase {
 private struct AppDelegateTestContext {
     let delegate: AppDelegate
     let directory: URL
+    let previewDirectory: URL
     let configStore: BuferConfigStore
     let historyStore: HistoryStore
     let clipboardMonitor: ClipboardMonitor

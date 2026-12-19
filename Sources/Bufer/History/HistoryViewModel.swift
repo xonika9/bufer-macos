@@ -1300,16 +1300,18 @@ final class HistoryViewModel {
         imageExtractionGeneration &+= 1
         let generation = imageExtractionGeneration
         let expectedClearGeneration = store.currentClearGeneration()
+        let itemID = item.id
         let capturedTarget = targetApplication
         let extracted = await extract(imageData)
         guard !Task.isCancelled, imageExtractionGeneration == generation else {
             return nil
         }
-        guard let extracted, !extracted.isEmpty else {
-            showStatusBanner(emptyMessage)
+        guard store.currentClearGeneration() == expectedClearGeneration,
+              store.items.contains(where: { $0.id == itemID }) else {
             return nil
         }
-        guard store.currentClearGeneration() == expectedClearGeneration else {
+        guard let extracted, !extracted.isEmpty else {
+            showStatusBanner(emptyMessage)
             return nil
         }
         recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
@@ -1477,12 +1479,19 @@ final class HistoryViewModel {
         return true
     }
 
+    private static let allowedLinkSchemes: Set<String> = [
+        "http", "https", "ftp", "ftps", "mailto", "tel", "sms"
+    ]
+
     func performOpenLink() {
         guard let item = selectedItem, item.type == .link else {
             return
         }
-        guard let rawURL = item.urlString ?? item.plainText,
-              let url = URL(string: rawURL) else {
+        guard let rawURL = (item.urlString ?? item.plainText)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: rawURL),
+              let scheme = url.scheme?.lowercased(),
+              Self.allowedLinkSchemes.contains(scheme) else {
             return
         }
         isActionsMenuOpen = false
@@ -1493,8 +1502,13 @@ final class HistoryViewModel {
         guard let item = selectedItem, item.type == .email else {
             return
         }
-        let candidate = item.urlString ?? item.plainText.map { $0.lowercased().hasPrefix("mailto:") ? $0 : "mailto:\($0)" }
-        guard let rawURL = candidate, let url = URL(string: rawURL) else {
+        let candidate = item.urlString ?? item.plainText.map { text in
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.lowercased().hasPrefix("mailto:") ? trimmed : "mailto:\(trimmed)"
+        }
+        guard let rawURL = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: rawURL),
+              url.scheme?.lowercased() == "mailto" else {
             return
         }
         isActionsMenuOpen = false
@@ -1626,6 +1640,7 @@ final class HistoryViewModel {
             showStorageErrorBanner()
             return 0
         }
+        _ = imageAnnotator.purgeAllPreviews()
         clearCaches()
         selectedItemID = nil
         reloadItems()
