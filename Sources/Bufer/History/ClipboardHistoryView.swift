@@ -29,16 +29,10 @@ struct ClipboardHistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            Rectangle()
-                .fill(AppTheme.hairline)
-                .frame(height: 1)
             bodyArea
         }
         .frame(width: 760, height: 490)
         .background(AppTheme.glassTint)
-        .overlay(alignment: .bottom) {
-            bottomFade
-        }
         .overlay(alignment: .bottom) {
             bottomPills
                 .padding(.horizontal, 14)
@@ -280,6 +274,18 @@ struct ClipboardHistoryView: View {
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.0),
+                    .init(color: .black, location: 0.85),
+                    .init(color: .black.opacity(0.24), location: 0.95),
+                    .init(color: .clear, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 
     private var entryList: some View {
@@ -363,7 +369,7 @@ struct ClipboardHistoryView: View {
                     EntryInformationView(item: item, model: model)
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: 214)
+                .frame(height: 204)
             } else {
                 Spacer(minLength: 0)
             }
@@ -371,19 +377,6 @@ struct ClipboardHistoryView: View {
     }
 
     // MARK: - Bottom pills
-
-    private var bottomFade: some View {
-        LinearGradient(
-            stops: [
-                .init(color: Color.clear, location: 0),
-                .init(color: AppTheme.window.opacity(0.38), location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .frame(height: 76)
-        .allowsHitTesting(false)
-    }
 
     private var bottomPills: some View {
         HStack(alignment: .center, spacing: 10) {

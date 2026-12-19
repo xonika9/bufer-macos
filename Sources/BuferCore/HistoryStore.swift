@@ -392,7 +392,8 @@ public final class HistoryStore: @unchecked Sendable {
                     pageTitle: cleanedTitle,
                     previewImageFilename: previewFilename,
                     faviconFilename: faviconFilename,
-                    fetchedAt: fetchedAt
+                    fetchedAt: fetchedAt,
+                    metadataVersion: LinkPreviewMetadata.currentVersion
                 )
                 storedItems[index] = updated
                 try persistOrRollbackLocked(previousItems: previousItems)

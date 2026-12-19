@@ -100,21 +100,30 @@ public struct RichTextPayloadReference: Codable, Sendable, Equatable, Hashable {
 }
 
 public struct LinkPreviewMetadata: Codable, Sendable, Equatable, Hashable {
+    public static let currentVersion = 2
+
     public var pageTitle: String?
     public var previewImageFilename: String?
     public var faviconFilename: String?
     public var fetchedAt: Date
+    public var metadataVersion: Int?
+
+    public var needsRefresh: Bool {
+        (metadataVersion ?? 1) < Self.currentVersion
+    }
 
     public init(
         pageTitle: String? = nil,
         previewImageFilename: String? = nil,
         faviconFilename: String? = nil,
-        fetchedAt: Date = Date()
+        fetchedAt: Date = Date(),
+        metadataVersion: Int? = LinkPreviewMetadata.currentVersion
     ) {
         self.pageTitle = pageTitle
         self.previewImageFilename = previewImageFilename
         self.faviconFilename = faviconFilename
         self.fetchedAt = fetchedAt
+        self.metadataVersion = metadataVersion
     }
 }
 

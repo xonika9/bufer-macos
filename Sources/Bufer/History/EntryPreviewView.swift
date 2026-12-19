@@ -149,9 +149,10 @@ struct EntryPreviewView: View {
                     maxHeight: image.size.height > 0 ? image.size.height : .infinity
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
                 .accessibilityLabel(Text(item.linkMetadata?.pageTitle ?? item.displayTitle))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

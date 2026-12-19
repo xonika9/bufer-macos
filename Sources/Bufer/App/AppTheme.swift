@@ -85,8 +85,8 @@ enum AppTheme {
 
     /// Subtle wash layered over native glass material.
     static let glassTint = adaptive(
-        light: srgb(1.0, 1.0, 1.0, 0.16),
-        dark: srgb(1.0, 1.0, 1.0, 0.05)
+        light: srgb(0.985, 0.985, 0.988, 0.56),
+        dark: srgb(1.0, 1.0, 1.0, 0.04)
     )
     /// Neutral rounded selection pill for the history list.
     static let selectionFill = adaptive(

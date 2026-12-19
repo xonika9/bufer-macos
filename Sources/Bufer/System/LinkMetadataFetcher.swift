@@ -70,8 +70,8 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 6
-        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 15
         config.waitsForConnectivity = false
         return config
     }
@@ -84,29 +84,40 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             return nil
         }
 
-        let htmlPayload = await fetchBoundedData(
-            from: url,
-            maxBytes: BuferConstants.maxLinkHTMLBytes,
-            accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"
-        )
+        let primary = await fetchParsedHTML(from: url)
+        let effectiveBaseURL = primary?.finalURL ?? url
+        var resolvedTitle = primary?.parsed.title
+        var resolvedPreviewImageURL = primary?.parsed.previewImageURL
+        var resolvedFaviconURLs = primary?.parsed.faviconURLs ?? Self.fallbackFaviconURLs(for: effectiveBaseURL)
 
-        let effectiveBaseURL = htmlPayload?.finalURL ?? url
-        let parsed: ParsedLinkHTML
-        if let htmlPayload,
-           let mime = htmlPayload.mimeType?.lowercased(),
-           mime.isEmpty || mime.contains("html") || mime.contains("xhtml") || mime.contains("xml"),
-           let htmlString = Self.decodeHTMLString(from: htmlPayload.data, encodingName: htmlPayload.textEncodingName) {
-            parsed = Self.parseHTMLMetadata(htmlString, baseURL: effectiveBaseURL)
-        } else if let htmlPayload,
-                  htmlPayload.mimeType == nil,
-                  let htmlString = Self.decodeHTMLString(from: htmlPayload.data, encodingName: htmlPayload.textEncodingName) {
-            parsed = Self.parseHTMLMetadata(htmlString, baseURL: effectiveBaseURL)
-        } else {
-            parsed = ParsedLinkHTML(title: nil, previewImageURL: nil, faviconURLs: Self.fallbackFaviconURLs(for: effectiveBaseURL))
+        if resolvedPreviewImageURL == nil {
+            for fallbackURL in Self.fallbackPageURLs(for: effectiveBaseURL) {
+                guard Self.isSafePublicURL(fallbackURL, resolveHostAddresses: resolveHostAddresses) else {
+                    continue
+                }
+                guard let fallback = await fetchParsedHTML(from: fallbackURL) else {
+                    continue
+                }
+                if resolvedPreviewImageURL == nil, let imageURL = fallback.parsed.previewImageURL {
+                    resolvedPreviewImageURL = imageURL
+                }
+                if resolvedTitle == nil, let title = fallback.parsed.title {
+                    resolvedTitle = title
+                }
+                for favicon in fallback.parsed.faviconURLs where !resolvedFaviconURLs.contains(favicon) {
+                    resolvedFaviconURLs.append(favicon)
+                }
+                if resolvedPreviewImageURL != nil {
+                    break
+                }
+            }
         }
 
+        let targetPreviewImageURL = resolvedPreviewImageURL
+        let targetFaviconURLs = resolvedFaviconURLs
+
         async let previewImageTask: Data? = {
-            guard let imageURL = parsed.previewImageURL,
+            guard let imageURL = targetPreviewImageURL,
                   Self.isSafePublicURL(imageURL, resolveHostAddresses: self.resolveHostAddresses) else {
                 return nil
             }
@@ -125,7 +136,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         }()
 
         async let faviconTask: Data? = {
-            for candidate in parsed.faviconURLs.prefix(4) {
+            for candidate in targetFaviconURLs.prefix(5) {
                 guard Self.isSafePublicURL(candidate, resolveHostAddresses: self.resolveHostAddresses) else {
                     continue
                 }
@@ -150,11 +161,112 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         let previewImage = await previewImageTask
         let favicon = await faviconTask
         let result = LinkMetadataResult(
-            pageTitle: parsed.title,
+            pageTitle: resolvedTitle,
             previewImageData: previewImage,
             faviconData: favicon
         )
         return result.isEmpty ? nil : result
+    }
+
+    private func fetchParsedHTML(from url: URL) async -> (parsed: ParsedLinkHTML, finalURL: URL)? {
+        guard let htmlPayload = await fetchBoundedData(
+            from: url,
+            maxBytes: BuferConstants.maxLinkHTMLBytes,
+            accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            stopAtEndHead: true
+        ) else {
+            return nil
+        }
+        let mime = htmlPayload.mimeType?.lowercased()
+        let isHTML = mime == nil
+            || mime!.isEmpty
+            || mime!.contains("html")
+            || mime!.contains("xhtml")
+            || mime!.contains("xml")
+        guard isHTML,
+              let htmlString = Self.decodeHTMLString(
+                from: htmlPayload.data,
+                encodingName: htmlPayload.textEncodingName
+              ) else {
+            return nil
+        }
+        let parsed = Self.parseHTMLMetadata(htmlString, baseURL: htmlPayload.finalURL)
+        return (parsed, htmlPayload.finalURL)
+    }
+
+    /// Fallback pages consulted when a deep link or subdomain app page (e.g. `app.t3.codes/threads/...`)
+    /// omits `og:image`, matching Raycast's behavior while skipping multi-tenant hosting & ccTLD suffixes.
+    static func fallbackPageURLs(for url: URL) -> [URL] {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let rawHost = url.host?.lowercased(),
+              !rawHost.isEmpty else {
+            return []
+        }
+
+        let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        var candidates: [URL] = []
+
+        let hasDeepPathOrQuery = (!url.path.isEmpty && url.path != "/") || url.query != nil
+        if hasDeepPathOrQuery {
+            var rootComponents = URLComponents()
+            rootComponents.scheme = scheme
+            rootComponents.host = host
+            rootComponents.port = url.port
+            rootComponents.path = "/"
+            if let rootURL = rootComponents.url {
+                candidates.append(rootURL)
+            }
+        }
+
+        if let parentHost = parentRegistrableHost(for: host) {
+            var parentComponents = URLComponents()
+            parentComponents.scheme = scheme
+            parentComponents.host = parentHost
+            parentComponents.path = "/"
+            if let parentURL = parentComponents.url, !candidates.contains(parentURL) {
+                candidates.append(parentURL)
+            }
+        }
+
+        return Array(candidates.prefix(2))
+    }
+
+    private static let nonParentDomainSuffixes: Set<String> = [
+        // Common two-label public ccTLD suffixes
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk",
+        "com.au", "net.au", "org.au", "edu.au", "gov.au",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+        "co.kr", "or.kr", "co.nz", "net.nz", "org.nz",
+        "co.za", "co.in", "net.in", "org.in", "co.il", "co.id",
+        "com.br", "net.br", "org.br", "com.cn", "com.hk", "com.mx",
+        "com.sg", "com.tr", "com.tw", "com.ua", "com.ar", "com.pl",
+        "org.ru", "net.ru", "spb.ru", "msk.ru",
+        // Multi-tenant hosting platforms where subdomains are unrelated sites
+        "github.io", "gitlab.io", "bitbucket.io",
+        "vercel.app", "netlify.app", "pages.dev", "workers.dev",
+        "web.app", "firebaseapp.com", "herokuapp.com", "appspot.com",
+        "cloudfront.net", "amazonaws.com", "azurewebsites.net",
+        "fly.dev", "onrender.com", "railway.app", "deno.dev",
+        "substack.com", "medium.com", "notion.site", "blogspot.com",
+        "wordpress.com", "tumblr.com", "wixsite.com", "shopify.com",
+        "myshopify.com", "repl.co", "ngrok.io", "ngrok-free.app",
+        "trycloudflare.com"
+    ]
+
+    private static func parentRegistrableHost(for host: String) -> String? {
+        guard !isIPAddressLiteral(host) else {
+            return nil
+        }
+        let labels = host.split(separator: ".").map(String.init)
+        guard labels.count >= 3 else {
+            return nil
+        }
+        let parent = labels.dropFirst().joined(separator: ".")
+        guard !nonParentDomainSuffixes.contains(parent) else {
+            return nil
+        }
+        return parent
     }
 
     // MARK: - Privacy & SSRF guards
@@ -337,7 +449,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
 
     // MARK: - Bounded HTTP download
 
-    private struct DownloadedPayload {
+    fileprivate struct DownloadedPayload: Sendable {
         let data: Data
         let finalURL: URL
         let mimeType: String?
@@ -347,7 +459,8 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     private func fetchBoundedData(
         from url: URL,
         maxBytes: Int,
-        accept: String
+        accept: String,
+        stopAtEndHead: Bool = false
     ) async -> DownloadedPayload? {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -356,40 +469,26 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(accept, forHTTPHeaderField: "Accept")
 
-        do {
-            let (asyncBytes, response) = try await session.bytes(for: request)
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200...299).contains(httpResponse.statusCode) else {
-                return nil
-            }
-            let finalURL = httpResponse.url ?? url
-            guard Self.isSafePublicURL(finalURL, resolveHostAddresses: resolveHostAddresses) else {
-                return nil
-            }
-            if httpResponse.expectedContentLength > 0,
-               httpResponse.expectedContentLength > Int64(maxBytes) {
-                return nil
-            }
+        guard !Task.isCancelled else {
+            return nil
+        }
 
-            var data = Data()
-            data.reserveCapacity(min(maxBytes, 64 * 1024))
-            for try await byte in asyncBytes {
-                data.append(byte)
-                if data.count >= maxBytes {
-                    break
+        let task = session.dataTask(with: request)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let shouldResume = redirectDelegate.register(
+                    task: task,
+                    originalURL: url,
+                    maxBytes: maxBytes,
+                    stopAtEndHead: stopAtEndHead,
+                    continuation: continuation
+                )
+                if shouldResume {
+                    task.resume()
                 }
             }
-            guard !data.isEmpty else {
-                return nil
-            }
-            return DownloadedPayload(
-                data: data,
-                finalURL: finalURL,
-                mimeType: httpResponse.mimeType,
-                textEncodingName: httpResponse.textEncodingName
-            )
-        } catch {
-            return nil
+        } onCancel: {
+            redirectDelegate.cancel(task: task)
         }
     }
 
@@ -430,7 +529,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
                 if ogTitle == nil { ogTitle = decodeHTMLEntities(content) }
             case "twitter:title":
                 if twitterTitle == nil { twitterTitle = decodeHTMLEntities(content) }
-            case "og:image", "og:image:secure_url":
+            case "og:image", "og:image:url", "og:image:secure_url":
                 if ogImage == nil, let resolved = resolveResourceURL(content, relativeTo: baseURL) {
                     ogImage = resolved
                 }
@@ -530,12 +629,91 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     }
 
     private static func extractHeadSection(from html: String) -> String {
-        let limit = min(html.count, 131_072)
-        let bounded = String(html.prefix(limit))
-        if let endHead = bounded.range(of: "</head>", options: .caseInsensitive) {
-            return String(bounded[..<endHead.upperBound])
+        let bounded: String
+        if html.utf8.count > BuferConstants.maxLinkHTMLBytes {
+            bounded = String(html.prefix(BuferConstants.maxLinkHTMLBytes))
+        } else {
+            bounded = html
         }
-        return bounded
+        let rawHead: String
+        if let endHead = bounded.range(of: "</head>", options: .caseInsensitive) {
+            rawHead = String(bounded[..<endHead.upperBound])
+        } else {
+            rawHead = bounded
+        }
+        return stripNonMetadataBlocks(from: rawHead)
+    }
+
+    /// Removes `<script>`, `<style>`, and HTML comment blocks before scanning `<head>` tags so
+    /// inline JS comments or string literals containing `<title>`/`<meta>` never spoof page metadata.
+    private static func stripNonMetadataBlocks(from html: String) -> String {
+        let withoutScripts = stripRawElement("script", from: html)
+        let withoutStyles = stripRawElement("style", from: withoutScripts)
+        return stripHTMLComments(from: withoutStyles)
+    }
+
+    private static func stripRawElement(_ tagName: String, from html: String) -> String {
+        let openToken = "<\(tagName)"
+        let closeToken = "</\(tagName)"
+        var result = ""
+        result.reserveCapacity(html.count)
+        var cursor = html.startIndex
+
+        while cursor < html.endIndex {
+            guard let openRange = html.range(
+                of: openToken,
+                options: .caseInsensitive,
+                range: cursor..<html.endIndex
+            ) else {
+                result.append(contentsOf: html[cursor...])
+                break
+            }
+
+            let afterName = openRange.upperBound
+            if afterName < html.endIndex {
+                let nextChar = html[afterName]
+                if !(nextChar.isWhitespace || nextChar == ">" || nextChar == "/") {
+                    result.append(contentsOf: html[cursor..<afterName])
+                    cursor = afterName
+                    continue
+                }
+            }
+
+            result.append(contentsOf: html[cursor..<openRange.lowerBound])
+
+            guard let openEnd = findTagEnd(in: html, from: afterName) else {
+                break
+            }
+            let bodyStart = html.index(after: openEnd)
+            guard let closeStart = html.range(
+                of: closeToken,
+                options: .caseInsensitive,
+                range: bodyStart..<html.endIndex
+            ), let closeEnd = html[closeStart.upperBound...].firstIndex(of: ">") else {
+                break
+            }
+            cursor = html.index(after: closeEnd)
+        }
+        return result
+    }
+
+    private static func stripHTMLComments(from html: String) -> String {
+        var result = ""
+        result.reserveCapacity(html.count)
+        var cursor = html.startIndex
+
+        while cursor < html.endIndex {
+            guard let start = html.range(of: "<!--", range: cursor..<html.endIndex) else {
+                result.append(contentsOf: html[cursor...])
+                break
+            }
+            result.append(contentsOf: html[cursor..<start.lowerBound])
+            guard let end = html.range(of: "-->", range: start.upperBound..<html.endIndex) else {
+                break
+            }
+            cursor = end.upperBound
+        }
+        return result
     }
 
     private static func extractTitleElement(in html: String) -> String? {
@@ -763,13 +941,75 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     }
 }
 
-private final class SafeRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct ActiveTransfer {
+        let originalURL: URL
+        let maxBytes: Int
+        let stopAtEndHead: Bool
+        var finalURL: URL
+        var mimeType: String?
+        var textEncodingName: String?
+        var data: Data
+        var finishedEarly: Bool
+        var rejected: Bool
+        var continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?
+    }
+
     private let resolveHostAddresses: @Sendable (String) -> [String]
     private let lock = NSLock()
     private var redirectCounts: [Int: Int] = [:]
+    private var transfers: [Int: ActiveTransfer] = [:]
+    private var preCancelledTaskIDs: Set<Int> = []
 
     init(resolveHostAddresses: @escaping @Sendable (String) -> [String]) {
         self.resolveHostAddresses = resolveHostAddresses
+    }
+
+    func register(
+        task: URLSessionDataTask,
+        originalURL: URL,
+        maxBytes: Int,
+        stopAtEndHead: Bool,
+        continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>
+    ) -> Bool {
+        let alreadyCancelled: Bool = lock.withLock {
+            if preCancelledTaskIDs.remove(task.taskIdentifier) != nil {
+                return true
+            }
+            transfers[task.taskIdentifier] = ActiveTransfer(
+                originalURL: originalURL,
+                maxBytes: maxBytes,
+                stopAtEndHead: stopAtEndHead,
+                finalURL: originalURL,
+                mimeType: nil,
+                textEncodingName: nil,
+                data: Data(),
+                finishedEarly: false,
+                rejected: false,
+                continuation: continuation
+            )
+            return false
+        }
+        if alreadyCancelled {
+            continuation.resume(returning: nil)
+            return false
+        }
+        return true
+    }
+
+    func cancel(task: URLSessionDataTask) {
+        let shouldCancelTask: Bool = lock.withLock {
+            if var transfer = transfers[task.taskIdentifier] {
+                transfer.rejected = true
+                transfers[task.taskIdentifier] = transfer
+                return true
+            }
+            preCancelledTaskIDs.insert(task.taskIdentifier)
+            return false
+        }
+        if shouldCancelTask {
+            task.cancel()
+        }
     }
 
     func urlSession(
@@ -802,9 +1042,156 @@ private final class SafeRedirectDelegate: NSObject, URLSessionTaskDelegate, @unc
         completionHandler(sanitized)
     }
 
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200...299).contains(httpResponse.statusCode) else {
+            markRejected(taskIdentifier: dataTask.taskIdentifier)
+            completionHandler(.cancel)
+            return
+        }
+
+        let finalURL = httpResponse.url ?? lock.withLock { transfers[dataTask.taskIdentifier]?.originalURL }
+        guard let finalURL,
+              LinkMetadataFetcher.isSafePublicURL(finalURL, resolveHostAddresses: resolveHostAddresses) else {
+            markRejected(taskIdentifier: dataTask.taskIdentifier)
+            completionHandler(.cancel)
+            return
+        }
+
+        let shouldCancel: Bool = lock.withLock {
+            guard var transfer = transfers[dataTask.taskIdentifier] else {
+                return true
+            }
+            if !transfer.stopAtEndHead,
+               httpResponse.expectedContentLength > 0,
+               httpResponse.expectedContentLength > Int64(transfer.maxBytes) {
+                transfer.rejected = true
+                transfers[dataTask.taskIdentifier] = transfer
+                return true
+            }
+            transfer.finalURL = finalURL
+            transfer.mimeType = httpResponse.mimeType
+            transfer.textEncodingName = httpResponse.textEncodingName
+            transfers[dataTask.taskIdentifier] = transfer
+            return false
+        }
+
+        completionHandler(shouldCancel ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        let shouldCancel: Bool = lock.withLock {
+            guard var transfer = transfers[dataTask.taskIdentifier], !transfer.rejected, !transfer.finishedEarly else {
+                return true
+            }
+
+            if transfer.stopAtEndHead {
+                let remaining = transfer.maxBytes - transfer.data.count
+                guard remaining > 0 else {
+                    transfer.finishedEarly = true
+                    transfers[dataTask.taskIdentifier] = transfer
+                    return true
+                }
+                let scanStart = max(0, transfer.data.count - 8)
+                if chunk.count <= remaining {
+                    transfer.data.append(chunk)
+                } else {
+                    transfer.data.append(chunk.prefix(remaining))
+                }
+                let hitEndHead = Self.containsEndHeadMarker(in: transfer.data, from: scanStart)
+                if hitEndHead || transfer.data.count >= transfer.maxBytes {
+                    transfer.finishedEarly = true
+                    transfers[dataTask.taskIdentifier] = transfer
+                    return true
+                }
+                transfers[dataTask.taskIdentifier] = transfer
+                return false
+            } else {
+                if transfer.data.count + chunk.count > transfer.maxBytes {
+                    transfer.rejected = true
+                    transfer.data.removeAll(keepingCapacity: false)
+                    transfers[dataTask.taskIdentifier] = transfer
+                    return true
+                }
+                transfer.data.append(chunk)
+                transfers[dataTask.taskIdentifier] = transfer
+                return false
+            }
+        }
+
+        if shouldCancel {
+            dataTask.cancel()
+        }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        _ = lock.withLock {
+        let finished: (CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?, LinkMetadataFetcher.DownloadedPayload?) = lock.withLock {
             redirectCounts.removeValue(forKey: task.taskIdentifier)
+            guard var transfer = transfers.removeValue(forKey: task.taskIdentifier) else {
+                return (nil, nil)
+            }
+            let continuation = transfer.continuation
+            transfer.continuation = nil
+
+            let succeeded = !transfer.rejected
+                && !transfer.data.isEmpty
+                && (error == nil || transfer.finishedEarly)
+            guard succeeded else {
+                return (continuation, nil)
+            }
+            let payload = LinkMetadataFetcher.DownloadedPayload(
+                data: transfer.data,
+                finalURL: transfer.finalURL,
+                mimeType: transfer.mimeType,
+                textEncodingName: transfer.textEncodingName
+            )
+            return (continuation, payload)
+        }
+        finished.0?.resume(returning: finished.1)
+    }
+
+    private func markRejected(taskIdentifier: Int) {
+        lock.withLock {
+            if var transfer = transfers[taskIdentifier] {
+                transfer.rejected = true
+                transfers[taskIdentifier] = transfer
+            }
+        }
+    }
+
+    private static func containsEndHeadMarker(in data: Data, from startOffset: Int) -> Bool {
+        // ASCII case-insensitive match for "</head>" (7 bytes).
+        let target: [UInt8] = [0x3C, 0x2F, 0x68, 0x65, 0x61, 0x64, 0x3E]
+        let count = data.count
+        guard count >= target.count else { return false }
+        let start = max(0, min(startOffset, count - target.count))
+        return data.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
+            let limit = count - target.count
+            var i = start
+            while i <= limit {
+                if bytes[i] == 0x3C && bytes[i + 1] == 0x2F {
+                    var matched = true
+                    for j in 2..<target.count {
+                        let byte = bytes[i + j]
+                        let lowered = (byte >= 0x41 && byte <= 0x5A) ? (byte + 32) : byte
+                        if lowered != target[j] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        return true
+                    }
+                }
+                i += 1
+            }
+            return false
         }
     }
 }

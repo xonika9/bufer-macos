@@ -606,11 +606,20 @@ final class HistoryViewModel {
         }
     }
 
+    private func needsLinkMetadataFetch(for item: ClipboardItem) -> Bool {
+        guard item.type == .link else {
+            return false
+        }
+        guard let metadata = item.linkMetadata else {
+            return true
+        }
+        return metadata.needsRefresh
+    }
+
     func ensureLinkMetadata(for item: ClipboardItem) {
         guard configProvider().fetchLinkPreviews,
               let fetcher = linkMetadataFetcher,
-              item.type == .link,
-              item.linkMetadata == nil,
+              needsLinkMetadataFetch(for: item),
               let urlString = item.urlString,
               !urlString.isEmpty,
               !attemptedLinkMetadataIDs.contains(item.id),
@@ -653,7 +662,7 @@ final class HistoryViewModel {
             return
         }
         var scheduled = 0
-        for item in items where item.type == .link && item.linkMetadata == nil {
+        for item in items where needsLinkMetadataFetch(for: item) {
             ensureLinkMetadata(for: item)
             scheduled += 1
             if scheduled >= 8 {

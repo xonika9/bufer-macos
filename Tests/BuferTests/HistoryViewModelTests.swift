@@ -1246,8 +1246,16 @@ final class HistoryViewModelTests: XCTestCase {
         let updated = try XCTUnwrap(viewModel.selectedItem)
         XCTAssertEqual(updated.id, link.id)
         XCTAssertEqual(updated.linkMetadata?.pageTitle, "Example Title")
+        XCTAssertEqual(updated.linkMetadata?.metadataVersion, LinkPreviewMetadata.currentVersion)
+        XCTAssertFalse(updated.linkMetadata?.needsRefresh ?? true)
         XCTAssertNotNil(viewModel.linkPreviewImage(for: updated))
         XCTAssertNotNil(viewModel.linkFavicon(for: updated))
+
+        // Legacy v1 metadata (metadataVersion == nil) reports needsRefresh = true.
+        let legacyJSON = Data(#"{"pageTitle":"Old","fetchedAt":0}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(LinkPreviewMetadata.self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.metadataVersion)
+        XCTAssertTrue(decodedLegacy.needsRefresh)
     }
 
     // MARK: - Helpers

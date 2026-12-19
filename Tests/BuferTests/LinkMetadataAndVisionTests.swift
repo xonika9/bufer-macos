@@ -95,6 +95,82 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertEqual(parsed.faviconURLs.map(\.absoluteString), ["https://example.org/favicon.ico"])
     }
 
+    func testHTMLMetadataParserIgnoresTagsInsideScriptsStylesAndComments() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://app.t3.codes/threads/abc"))
+        let html = """
+        <!doctype html>
+        <html>
+          <head>
+            <style>/* <title>Fake CSS Title</title> <meta property="og:image" content="/bad.png"> */</style>
+            <script>
+              // Desktop's preload injects branding. Titling before the <title> below
+              // parses keeps Electron from reporting the web build's channel first.
+              const fake = '<meta property="og:title" content="Wrong JS Title"><meta property="og:image" content="/js.png">';
+            </script>
+            <!-- <title>Commented Title</title> <meta property="og:image" content="/comment.png"> -->
+            <title>T3 Code</title>
+            <link rel="icon" href="/favicon.ico" />
+          </head>
+        </html>
+        """
+        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        XCTAssertEqual(parsed.title, "T3 Code")
+        XCTAssertNil(parsed.previewImageURL)
+        XCTAssertEqual(parsed.faviconURLs.map(\.absoluteString), ["https://app.t3.codes/favicon.ico"])
+    }
+
+    func testHTMLMetadataParserHandlesLargeYouTubeStyleHeadBeyond512KB() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://www.youtube.com/watch?v=JN9UiIttHX0"))
+        let largeScriptPadding = String(repeating: "x", count: 600_000)
+        let html = """
+        <!doctype html><html><head>
+        <script>\(largeScriptPadding)</script>
+        <title>Ищу лучший город в США для жизни и работы - YouTube</title>
+        <meta property="og:title" content="Ищу лучший город в США для жизни и работы">
+        <meta property="og:image" content="https://i.ytimg.com/vi/JN9UiIttHX0/maxresdefault.jpg">
+        <link rel="icon" href="/favicon.ico">
+        </head><body></body></html>
+        """
+        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        XCTAssertEqual(parsed.title, "Ищу лучший город в США для жизни и работы")
+        XCTAssertEqual(
+            parsed.previewImageURL?.absoluteString,
+            "https://i.ytimg.com/vi/JN9UiIttHX0/maxresdefault.jpg"
+        )
+    }
+
+    func testFallbackPageURLsResolvesRootAndParentDomainWhileSkippingPublicAndMultiTenantSuffixes() throws {
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://app.t3.codes/threads/123"))).map(\.absoluteString),
+            ["https://app.t3.codes/", "https://t3.codes/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://app.t3.codes/"))).map(\.absoluteString),
+            ["https://t3.codes/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://t3.codes/docs"))).map(\.absoluteString),
+            ["https://t3.codes/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://t3.codes/"))).map(\.absoluteString),
+            []
+        )
+        // Multi-tenant hosting platforms and two-label ccTLDs must never step up to the shared suffix.
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://alice.github.io/project"))).map(\.absoluteString),
+            ["https://alice.github.io/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://demo.vercel.app/page"))).map(\.absoluteString),
+            ["https://demo.vercel.app/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://shop.co.uk/item"))).map(\.absoluteString),
+            ["https://shop.co.uk/"]
+        )
+    }
+
     func testNormalizeRasterImageDownscalesAndReencodesPNG() throws {
         let largeJPEG = makeTestJPEG(width: 1200, height: 600)
         let normalized = try XCTUnwrap(

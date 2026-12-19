@@ -18,7 +18,7 @@ public enum BuferConstants {
     public static let maxImagePayloadBytes = 25 * 1024 * 1024
     public static let maxTextPayloadBytes = 2 * 1024 * 1024
     public static let maxThumbnailDimension = 128
-    public static let maxLinkHTMLBytes = 512 * 1024
+    public static let maxLinkHTMLBytes = 2 * 1024 * 1024
     public static let maxLinkPreviewImageBytes = 5 * 1024 * 1024
     public static let maxFaviconBytes = 512 * 1024
     public static let maxConfigBytes = 256 * 1024
