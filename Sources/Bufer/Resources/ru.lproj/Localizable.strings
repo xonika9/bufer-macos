@@ -72,6 +72,8 @@
 "actions.noMatches" = "Подходящих действий нет";
 "actions.paste" = "Вставить";
 "actions.pastePlainText" = "Вставить без форматирования";
+"actions.pastePathAsPlainText" = "Вставить путь как текст";
+"actions.copyPath" = "Копировать путь";
 "actions.pasteAsPNG" = "Вставить как PNG";
 "actions.pasteKeepOpen" = "Вставить и не закрывать окно";
 "actions.copy" = "Копировать";
@@ -254,6 +256,7 @@
 /* Главное меню «Правка» */
 "menu.edit.title" = "Правка";
 "menu.edit.undo" = "Отменить";
+"menu.edit.redo" = "Повторить";
 "menu.edit.cut" = "Вырезать";
 "menu.edit.copy" = "Копировать";
 "menu.edit.paste" = "Вставить";

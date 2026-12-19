@@ -40,17 +40,20 @@ final class AppDelegateTests: XCTestCase {
 
         let editSubmenu = try XCTUnwrap(mainMenu.items.last?.submenu)
         XCTAssertEqual(editSubmenu.title, "Edit")
+        XCTAssertEqual(editSubmenu.items.count, 7)
+        XCTAssertTrue(editSubmenu.items[2].isSeparatorItem)
         let editItems = editSubmenu.items.filter { !$0.isSeparatorItem }
-        XCTAssertEqual(editItems.map(\.title), ["Undo", "Cut", "Copy", "Paste", "Select All"])
-        XCTAssertEqual(editItems.map(\.keyEquivalent), ["z", "x", "c", "v", "a"])
+        XCTAssertEqual(editItems.map(\.title), ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"])
+        XCTAssertEqual(editItems.map(\.keyEquivalent), ["z", "z", "x", "c", "v", "a"])
         XCTAssertEqual(
             editItems.map(\.keyEquivalentModifierMask),
-            [[.command], [.command], [.command], [.command], [.command]]
+            [[.command], [.command, .shift], [.command], [.command], [.command], [.command]]
         )
         XCTAssertEqual(
             editItems.map(\.action),
             [
                 NSSelectorFromString("undo:"),
+                NSSelectorFromString("redo:"),
                 #selector(NSText.cut(_:)),
                 #selector(NSText.copy(_:)),
                 #selector(NSText.paste(_:)),

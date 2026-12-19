@@ -2,6 +2,7 @@ import AppKit
 import BuferCore
 import Carbon.HIToolbox
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Bufer
 
@@ -288,7 +289,25 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(harness.writer.payloads.count, 1)
 
         viewModel.selectItem(file.id)
-        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .pasteWithoutFormatting }))
+        let filePlainAction = try XCTUnwrap(
+            viewModel.availableActions.first(where: { $0.kind == .pasteWithoutFormatting })
+        )
+        XCTAssertEqual(
+            filePlainAction.title,
+            appLocalized("actions.pastePathAsPlainText", fallback: "Paste Path as Plain Text")
+        )
+        XCTAssertFalse(
+            viewModel.supportsPlainTextPaste(
+                ClipboardItem(
+                    type: .file,
+                    contentHash: "empty-file",
+                    title: "Empty",
+                    files: [],
+                    firstCopiedAt: date(12, 0),
+                    lastCopiedAt: date(12, 0)
+                )
+            )
+        )
 
         viewModel.selectItem(color.id)
         XCTAssertTrue(viewModel.availableActions.contains(where: { $0.kind == .pasteWithoutFormatting }))
@@ -1554,6 +1573,482 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
         XCTAssertTrue(vm.isRenameOverlayPresented)
         vm.cancelRename()
+    }
+
+    @MainActor
+    func testSingleLineSearchFieldBailsDuringIMEMarkedTextAndSelectsAllOnFocus() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 80),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        window.contentView = field
+        window.orderFront(nil)
+        defer { window.close() }
+
+        var boundText = ""
+        let coordinator = SingleLineSearchField.Coordinator(
+            text: Binding(get: { boundText }, set: { boundText = $0 })
+        )
+        field.delegate = coordinator
+
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.setMarkedText(
+            "ni\nhao",
+            selectedRange: NSRange(location: 6, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(editor.hasMarkedText())
+
+        coordinator.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: field)
+        )
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(field.stringValue, "ni\nhao")
+        XCTAssertEqual(boundText, "")
+
+        editor.unmarkText()
+        XCTAssertFalse(editor.hasMarkedText())
+        coordinator.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: field)
+        )
+        XCTAssertEqual(field.stringValue, "ni hao")
+        XCTAssertEqual(boundText, "ni hao")
+
+        // Rename focus helper selects existing draft text on open
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        SingleLineSearchField.applyFocus(to: field, in: window, selectAll: true)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
+    }
+
+    @MainActor
+    func testCommandDigitSupportsAZERTYKeypadAndSuppressesRepeat() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+
+        let first = try recordText("Item One", source: nil, at: date(14, 2), in: harness.store)
+        let second = try recordText("Item Two", source: nil, at: date(14, 1), in: harness.store)
+        let third = try recordText("Item Three", source: nil, at: date(14, 0), in: harness.store)
+        controller.viewModel.reloadItems()
+        XCTAssertEqual(controller.viewModel.flatItems.map(\.id), [first.id, second.id, third.id])
+
+        // AZERTY top-row unshifted characters: "&" with kVK_ANSI_1, "é" with kVK_ANSI_2
+        XCTAssertEqual(
+            ClipboardPanelController.commandDigit(keyCode: UInt16(kVK_ANSI_1), charactersIgnoringModifiers: "&"),
+            1
+        )
+        XCTAssertEqual(
+            ClipboardPanelController.commandDigit(keyCode: UInt16(kVK_ANSI_2), charactersIgnoringModifiers: "é"),
+            2
+        )
+        XCTAssertEqual(
+            ClipboardPanelController.commandDigit(keyCode: UInt16(kVK_ANSI_Keypad3), charactersIgnoringModifiers: nil),
+            3
+        )
+        XCTAssertEqual(
+            ClipboardPanelController.commandDigit(keyCode: UInt16(kVK_ANSI_Keypad9), charactersIgnoringModifiers: ""),
+            9
+        )
+        XCTAssertNil(
+            ClipboardPanelController.commandDigit(keyCode: UInt16(kVK_ANSI_0), charactersIgnoringModifiers: "à")
+        )
+
+        // Key repeat is consumed without triggering
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_2),
+                modifiers: .command,
+                charactersIgnoringModifiers: "é",
+                isRepeat: true
+            )
+        )
+        await Task.yield()
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+
+        // AZERTY ⌘2 triggers second entry
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_2),
+                modifiers: .command,
+                charactersIgnoringModifiers: "é"
+            )
+        )
+        for _ in 0..<5 where harness.writer.payloads.count < 1 {
+            await Task.yield()
+        }
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Item Two")
+
+        // Keypad ⌘3 triggers third entry
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_Keypad3),
+                modifiers: .command,
+                charactersIgnoringModifiers: nil
+            )
+        )
+        for _ in 0..<5 where harness.writer.payloads.count < 2 {
+            await Task.yield()
+        }
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Item Three")
+    }
+
+    @MainActor
+    func testCommandCAllowsCopyingSelectedTextInActionsSearchAndCopiesItemWithoutSelection() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+
+        _ = try recordText("History item body", source: nil, at: date(14, 0), in: harness.store)
+        controller.viewModel.reloadItems()
+        controller.viewModel.toggleActionsMenu()
+        XCTAssertTrue(controller.viewModel.isActionsMenuOpen)
+
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        editor.string = "pin"
+        controller.panel.contentView?.addSubview(editor)
+        defer { editor.removeFromSuperview() }
+        XCTAssertTrue(controller.panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: 0, length: 3))
+
+        // With selected text in Actions search editor, ⌘C is not consumed so AppKit copies selection
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_C), modifiers: .command))
+        XCTAssertTrue(controller.viewModel.isActionsMenuOpen)
+        await Task.yield()
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+
+        // With no text selected, ⌘C copies the history item and closes Actions Menu
+        editor.setSelectedRange(NSRange(location: 3, length: 0))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_C), modifiers: .command))
+        XCTAssertFalse(controller.viewModel.isActionsMenuOpen)
+        for _ in 0..<5 where harness.writer.payloads.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "History item body")
+    }
+
+    @MainActor
+    func testFilterMenuConsumesStrayKeysConfirmsOnSpaceAndQuickLookClosesOnSpace() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+
+        _ = try recordText("Plain text", source: nil, at: date(14, 0), in: harness.store)
+        _ = try recordLink("https://example.com", source: nil, at: date(13, 0), in: harness.store)
+        vm.reloadItems()
+
+        // Filter menu consumes stray keys instead of leaking them to background search field
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .command))
+        XCTAssertTrue(vm.isFilterMenuOpen)
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_A),
+                modifiers: [],
+                charactersIgnoringModifiers: "a"
+            )
+        )
+        XCTAssertTrue(vm.isFilterMenuOpen)
+        XCTAssertEqual(vm.searchQuery, "")
+
+        // Move down with ⌃N and confirm highlighted filter with bare Space
+        let linkFilterIndex = try XCTUnwrap(ClipboardFilterType.allCases.firstIndex(of: .link))
+        for _ in 0..<linkFilterIndex {
+            XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_N), modifiers: .control))
+        }
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Space), modifiers: [], isRepeat: true))
+        XCTAssertTrue(vm.isFilterMenuOpen)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Space), modifiers: []))
+        XCTAssertFalse(vm.isFilterMenuOpen)
+        XCTAssertEqual(vm.selectedFilter, .link)
+
+        // Quick Look closes on bare Space (not on repeat or modified Space)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
+        XCTAssertTrue(vm.isQuickLookPresented)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Space), modifiers: .shift))
+        XCTAssertTrue(vm.isQuickLookPresented)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Space), modifiers: [], isRepeat: true))
+        XCTAssertTrue(vm.isQuickLookPresented)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Space), modifiers: []))
+        XCTAssertFalse(vm.isQuickLookPresented)
+    }
+
+    @MainActor
+    func testFourStepEscapeCascadeAndStandardMacOSNavigationShortcuts() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+
+        var items: [ClipboardItem] = []
+        for index in 0..<15 {
+            let item = try recordText(
+                "Entry \(index)",
+                source: nil,
+                at: defaultNow.addingTimeInterval(TimeInterval(-index * 60)),
+                in: harness.store
+            )
+            items.append(item)
+        }
+        vm.reloadItems()
+        XCTAssertEqual(vm.flatItems.map(\.id), items.map(\.id))
+        XCTAssertEqual(vm.selectedItemID, items[0].id)
+
+        // ⌃N / ⌃P move down / up by 1
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_N), modifiers: .control))
+        XCTAssertEqual(vm.selectedItemID, items[1].id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .control))
+        XCTAssertEqual(vm.selectedItemID, items[0].id)
+
+        // PageDown / PageUp jump ±10
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_PageDown), modifiers: []))
+        XCTAssertEqual(vm.selectedItemID, items[10].id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_PageDown), modifiers: []))
+        XCTAssertEqual(vm.selectedItemID, items[14].id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_PageUp), modifiers: []))
+        XCTAssertEqual(vm.selectedItemID, items[4].id)
+
+        // ⌘↓ / ⌘↑ jump to last / first
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: .command))
+        XCTAssertEqual(vm.selectedItemID, items[14].id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_UpArrow), modifiers: .command))
+        XCTAssertEqual(vm.selectedItemID, items[0].id)
+
+        // 4-step Esc cascade: overlay -> search -> filter -> close panel
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        vm.selectedFilter = .text
+        vm.searchQuery = "Entry 1"
+        vm.toggleQuickLook()
+        XCTAssertEqual(vm.activeOverlay, .quickLook)
+
+        // Step 1: closes overlay
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(vm.activeOverlay)
+        XCTAssertEqual(vm.searchQuery, "Entry 1")
+        XCTAssertEqual(vm.selectedFilter, .text)
+        XCTAssertTrue(controller.isVisible)
+
+        // Step 2: clears search
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertEqual(vm.searchQuery, "")
+        XCTAssertEqual(vm.selectedFilter, .text)
+        XCTAssertTrue(controller.isVisible)
+
+        // Step 3: clears active type filter
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertEqual(vm.selectedFilter, .all)
+        XCTAssertTrue(controller.isVisible)
+
+        // Repeated Esc does not hide
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: [], isRepeat: true))
+        XCTAssertTrue(controller.isVisible)
+
+        // Step 4: hides panel
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertFalse(controller.isVisible)
+
+        // ⌘W closes panel and ignores key-repeat
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_W), modifiers: .command, isRepeat: true))
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_W), modifiers: .command))
+        XCTAssertFalse(controller.isVisible)
+    }
+
+    @MainActor
+    func testShiftReturnOnFileEntryWritesPOSIXPathsAndUsesLocalizedActionTitles() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+        vm.setTargetApplication(TargetApplication(processIdentifier: 4242, localizedName: "Terminal"))
+
+        let firstFile = directory.appendingPathComponent("alpha.txt")
+        let secondFile = directory.appendingPathComponent("beta.txt")
+        try Data("a".utf8).write(to: firstFile)
+        try Data("b".utf8).write(to: secondFile)
+        let item = try XCTUnwrap(
+            try harness.store.record(
+                snapshot: PasteboardSnapshot(fileURLs: [firstFile, secondFile], pasteboardTypes: ["public.file-url"]),
+                config: .default,
+                now: date(14, 0)
+            )
+        )
+        vm.reloadItems()
+        vm.selectItem(item.id)
+
+        // Untrusted wording: "Copy Path"
+        let untrustedAction = try XCTUnwrap(
+            vm.availableActions.first(where: { $0.kind == .pasteWithoutFormatting })
+        )
+        XCTAssertEqual(untrustedAction.title, appLocalized("actions.copyPath", fallback: "Copy Path"))
+
+        // Trusted wording: "Paste Path as Plain Text"
+        harness.trust.trusted = true
+        vm.refreshAccessibility()
+        let trustedAction = try XCTUnwrap(
+            vm.availableActions.first(where: { $0.kind == .pasteWithoutFormatting })
+        )
+        XCTAssertEqual(
+            trustedAction.title,
+            appLocalized("actions.pastePathAsPlainText", fallback: "Paste Path as Plain Text")
+        )
+
+        // ⇧↵ writes newline-joined POSIX paths as plain text with no fileURLs
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .shift))
+        for _ in 0..<5 where harness.writer.payloads.isEmpty {
+            await Task.yield()
+        }
+        let payload = try XCTUnwrap(harness.writer.payloads.last)
+        XCTAssertEqual(payload.plainText, "\(firstFile.path)\n\(secondFile.path)")
+        XCTAssertTrue(payload.fileURLs.isEmpty)
+        XCTAssertEqual(harness.poster.postCount, 1)
+    }
+
+    @MainActor
+    func testRenameAcceptsCommandReturnAndSuppressesRepeat() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+
+        let item = try recordText("Original body", source: nil, at: date(14, 0), in: harness.store)
+        vm.reloadItems()
+        vm.selectItem(item.id)
+        vm.beginRename()
+        vm.renameDraft = "Shortcut Title"
+
+        // Repeat ⌘↵ is consumed without confirming
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command, isRepeat: true))
+        XCTAssertTrue(vm.isRenameOverlayPresented)
+
+        // Non-repeat ⌘↵ confirms rename
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command))
+        XCTAssertFalse(vm.isRenameOverlayPresented)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == item.id })?.customTitle, "Shortcut Title")
+    }
+
+    @MainActor
+    func testPanelControllerDeinitRemovesMonitorsObserversAndPendingOriginTask() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let center = NotificationCenter()
+        var addedMonitors: [String] = []
+        var removedMonitors: [String] = []
+        var persistedOrigins: [PanelOrigin?] = []
+        weak var weakController: ClipboardPanelController?
+
+        autoreleasepool {
+            let controller = ClipboardPanelController(
+                store: harness.store,
+                accessibilityChecker: harness.trust,
+                urlOpener: harness.urlOpener,
+                fileRevealer: harness.fileRevealer,
+                pasteDispatcher: harness.dispatcher,
+                now: { self.defaultNow },
+                calendar: fixedCalendar(),
+                onPanelOriginChanged: { origin in
+                    persistedOrigins.append(origin)
+                },
+                notificationCenter: center,
+                addLocalKeyMonitor: { _ in
+                    addedMonitors.append("local-key")
+                    return "local-key"
+                },
+                addGlobalOutsideClickMonitor: { _ in
+                    addedMonitors.append("global-click")
+                    return "global-click"
+                },
+                removeEventMonitor: { token in
+                    if let name = token as? String {
+                        removedMonitors.append(name)
+                    }
+                }
+            )
+            weakController = controller
+            controller.show(previousApplication: nil)
+            controller.recordMovedOrigin(NSPoint(x: 240, y: 300))
+            XCTAssertEqual(Set(addedMonitors), ["local-key", "global-click"])
+            XCTAssertTrue(removedMonitors.isEmpty)
+        }
+
+        XCTAssertNil(weakController)
+        XCTAssertEqual(Set(removedMonitors), ["local-key", "global-click"])
+
+        // Observer was removed; posting didResignActiveNotification is a safe no-op
+        center.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+
+        // Pending debounced origin save task was cancelled in deinit
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(persistedOrigins.isEmpty)
     }
 
     // MARK: - Helpers

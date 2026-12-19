@@ -160,6 +160,8 @@ final class LocalizationParityTests: XCTestCase {
             "type.email",
             "actions.paste",
             "actions.pastePlainText",
+            "actions.pastePathAsPlainText",
+            "actions.copyPath",
             "actions.pasteAsPNG",
             "actions.pasteKeepOpen",
             "actions.copy",
@@ -247,7 +249,9 @@ final class LocalizationParityTests: XCTestCase {
             "menuBar.menu.resumeTracking",
             "menuBar.menu.settings",
             "menuBar.menu.clearHistory",
-            "menuBar.menu.quit"
+            "menuBar.menu.quit",
+            "menu.edit.undo",
+            "menu.edit.redo"
         ]
         for table in tables {
             for key in requiredKeys {

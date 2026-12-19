@@ -454,10 +454,18 @@ final class HistoryViewModel {
         ]
 
         if supportsPlainTextPaste(item) {
+            let plainTextTitle: String
+            if item.type == .file {
+                plainTextTitle = isAccessibilityGranted
+                    ? appLocalized("actions.pastePathAsPlainText", fallback: "Paste Path as Plain Text")
+                    : appLocalized("actions.copyPath", fallback: "Copy Path")
+            } else {
+                plainTextTitle = appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting")
+            }
             actions.append(
                 HistoryActionItem(
                     kind: .pasteWithoutFormatting,
-                    title: appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting"),
+                    title: plainTextTitle,
                     systemImage: "doc.plaintext",
                     shortcutKeys: ["⇧", "↵"],
                     isDestructive: false,
@@ -768,6 +776,14 @@ final class HistoryViewModel {
         }
         let nextIndex = min(max(currentIndex + delta, 0), flatItems.count - 1)
         self.selectedItemID = flatItems[nextIndex].id
+    }
+
+    func selectFirstItem() {
+        selectedItemID = flatItems.first?.id
+    }
+
+    func selectLastItem() {
+        selectedItemID = flatItems.last?.id
     }
 
     func selectItem(_ id: UUID) {
@@ -1678,13 +1694,12 @@ final class HistoryViewModel {
     // MARK: - Helpers
 
     func supportsPlainTextPaste(_ item: ClipboardItem) -> Bool {
-        guard item.plainText?.isEmpty == false else {
-            return false
-        }
         switch item.type {
         case .text, .link, .email, .color:
-            return true
-        case .image, .file:
+            return item.plainText?.isEmpty == false
+        case .file:
+            return !item.files.isEmpty
+        case .image:
             return false
         }
     }
