@@ -121,7 +121,6 @@ final class LoginItemControllerTests: XCTestCase {
         let root = try makeTestDirectory(prefix: "BuferLoginItemPaths")
         defer { removeTestDirectory(root) }
 
-        // Symlink to a valid plist
         let symlinkDir = root.appendingPathComponent("Symlink", isDirectory: true)
         try FileManager.default.createDirectory(at: symlinkDir, withIntermediateDirectories: true)
         let (symlinkService, symlinkURL, executableURL) = makeService(in: symlinkDir)
@@ -144,7 +143,6 @@ final class LoginItemControllerTests: XCTestCase {
         XCTAssertEqual(linkStat.st_mode & S_IFMT, S_IFLNK)
         XCTAssertEqual(try Data(contentsOf: targetURL), targetData)
 
-        // Directory with a nested sentinel
         let directoryCase = root.appendingPathComponent("Directory", isDirectory: true)
         try FileManager.default.createDirectory(at: directoryCase, withIntermediateDirectories: true)
         let (directoryService, directoryURL, _) = makeService(in: directoryCase)
@@ -158,7 +156,6 @@ final class LoginItemControllerTests: XCTestCase {
         try directoryService.unregister()
         XCTAssertEqual(try Data(contentsOf: sentinel), Data("keep".utf8))
 
-        // Named pipe
         let fifoCase = root.appendingPathComponent("FIFO", isDirectory: true)
         try FileManager.default.createDirectory(at: fifoCase, withIntermediateDirectories: true)
         let (fifoService, fifoURL, _) = makeService(in: fifoCase)

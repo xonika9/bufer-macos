@@ -10,7 +10,6 @@ struct ShortcutRecorderView: View {
         case ignore
     }
 
-    /// Carbon modifier-only virtual key codes that never form a shortcut key.
     static let modifierKeyCodes: Set<UInt16> = [
         0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F
     ]
@@ -49,7 +48,7 @@ struct ShortcutRecorderView: View {
             }
         }
         .onDisappear {
-            stopRecording(clearRejection: true)
+            stopRecording()
         }
     }
 
@@ -58,7 +57,7 @@ struct ShortcutRecorderView: View {
     private var recorderButton: some View {
         Button {
             if isRecording {
-                stopRecording(clearRejection: true)
+                stopRecording()
             } else {
                 startRecording()
             }
@@ -89,7 +88,7 @@ struct ShortcutRecorderView: View {
 
     private var resetButton: some View {
         Button(text("settings.shortcut.reset", "Reset")) {
-            stopRecording(clearRejection: true)
+            stopRecording()
             onReset()
         }
         .buttonStyle(PopoverSecondaryButtonStyle())
@@ -128,24 +127,21 @@ struct ShortcutRecorderView: View {
         }
     }
 
-    private func stopRecording(clearRejection: Bool) {
+    private func stopRecording() {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
         isRecording = false
-        if clearRejection {
-            rejectionMessage = nil
-        }
+        rejectionMessage = nil
     }
 
     private func handleKeyDown(_ event: NSEvent) {
         switch Self.recordingResult(for: event) {
         case .cancel:
-            stopRecording(clearRejection: true)
+            stopRecording()
         case let .record(descriptor):
-            rejectionMessage = nil
-            stopRecording(clearRejection: false)
+            stopRecording()
             onShortcutRecorded(descriptor)
         case .reject:
             rejectionMessage = text(
@@ -157,7 +153,6 @@ struct ShortcutRecorderView: View {
         }
     }
 
-    /// Interprets a local `keyDown` event while recording is active.
     static func recordingResult(for event: NSEvent) -> RecordingEventResult {
         if event.keyCode == escapeKeyCode {
             return .cancel
@@ -171,8 +166,6 @@ struct ShortcutRecorderView: View {
         return .record(descriptor)
     }
 
-    /// Maps a shortcut event to a `HotkeyDescriptor`, requiring at least one of
-    /// Command, Control, or Option so bare Shift + key cannot hijack typing.
     static func descriptor(for event: NSEvent) -> HotkeyDescriptor? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         var carbonModifiers: UInt32 = 0

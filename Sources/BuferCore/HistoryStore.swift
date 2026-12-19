@@ -28,8 +28,8 @@ public final class HistoryStore: @unchecked Sendable {
         fileManager: FileManager = .default
     ) {
         self.directoryURL = directoryURL
-        self.blobsDirectoryURL = directoryURL.appendingPathComponent("blobs", isDirectory: true)
-        self.historyFileURL = directoryURL.appendingPathComponent("history.json", isDirectory: false)
+        self.blobsDirectoryURL = BuferConstants.blobsDirectoryURL(in: directoryURL)
+        self.historyFileURL = BuferConstants.historyFileURL(in: directoryURL)
         self.fileManager = fileManager
         if let descriptor = try? BuferConstants.openOrCreatePrivateDirectory(
             at: directoryURL,
@@ -100,8 +100,8 @@ public final class HistoryStore: @unchecked Sendable {
             if let index = storedItems.firstIndex(where: {
                 $0.contentHash == classified.contentHash && $0.type == classified.type
             }) {
-                let previousRichText = storedItems[index].richText
-                var existing = storedItems[index]
+                let previousItem = storedItems[index]
+                var existing = previousItem
                 existing.timesCopied += 1
                 existing.lastCopiedAt = now
                 if let newSource = classified.sourceApp {
@@ -109,44 +109,20 @@ public final class HistoryStore: @unchecked Sendable {
                 }
                 var newlyWrittenBlobs: [String] = []
                 do {
-                    if classified.rtfData != nil || classified.htmlData != nil {
-                        var rtfFilename: String?
-                        var htmlFilename: String?
-                        if let rtfData = classified.rtfData {
-                            let filename = "\(UUID().uuidString).rtf"
-                            try writeBlobLocked(rtfData, named: filename, written: &newlyWrittenBlobs)
-                            rtfFilename = filename
-                        }
-                        if let htmlData = classified.htmlData {
-                            let filename = "\(UUID().uuidString).html"
-                            try writeBlobLocked(htmlData, named: filename, written: &newlyWrittenBlobs)
-                            htmlFilename = filename
-                        }
-                        existing.richText = RichTextPayloadReference(
-                            rtfBlobFilename: rtfFilename,
-                            htmlBlobFilename: htmlFilename
-                        )
+                    if let richTextReference = try writeRichTextBlobsLocked(
+                        rtfData: classified.rtfData,
+                        htmlData: classified.htmlData,
+                        prefix: nil,
+                        written: &newlyWrittenBlobs
+                    ) {
+                        existing.richText = richTextReference
                     }
 
                     storedItems.remove(at: index)
                     storedItems.insert(existing, at: 0)
                     let removed = pruneLocked(config: config, now: now)
                     try persistOrRollbackLocked(previousItems: previousItems)
-                    deleteBlobsLocked(for: removed)
-
-                    if let previousRichText, previousRichText != existing.richText {
-                        let referenced = referencedBlobNamesLocked()
-                        var oldNames: Set<String> = []
-                        if let rtf = previousRichText.rtfBlobFilename {
-                            oldNames.insert(rtf)
-                        }
-                        if let html = previousRichText.htmlBlobFilename {
-                            oldNames.insert(html)
-                        }
-                        for name in oldNames where !referenced.contains(name) {
-                            _ = BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL)
-                        }
-                    }
+                    deleteBlobsLocked(for: removed + [previousItem])
                     return storedItems.first(where: { $0.id == existing.id }) ?? existing
                 } catch {
                     storedItems = previousItems
@@ -176,25 +152,12 @@ public final class HistoryStore: @unchecked Sendable {
                     )
                 }
 
-                var richTextReference: RichTextPayloadReference?
-                if classified.rtfData != nil || classified.htmlData != nil {
-                    var rtfFilename: String?
-                    var htmlFilename: String?
-                    if let rtfData = classified.rtfData {
-                        let filename = "\(itemID.uuidString).rtf"
-                        try writeBlobLocked(rtfData, named: filename, written: &newlyWrittenBlobs)
-                        rtfFilename = filename
-                    }
-                    if let htmlData = classified.htmlData {
-                        let filename = "\(itemID.uuidString).html"
-                        try writeBlobLocked(htmlData, named: filename, written: &newlyWrittenBlobs)
-                        htmlFilename = filename
-                    }
-                    richTextReference = RichTextPayloadReference(
-                        rtfBlobFilename: rtfFilename,
-                        htmlBlobFilename: htmlFilename
-                    )
-                }
+                let richTextReference = try writeRichTextBlobsLocked(
+                    rtfData: classified.rtfData,
+                    htmlData: classified.htmlData,
+                    prefix: itemID.uuidString,
+                    written: &newlyWrittenBlobs
+                )
 
                 let newItem = ClipboardItem(
                     id: itemID,
@@ -443,11 +406,7 @@ public final class HistoryStore: @unchecked Sendable {
     /// Counts unpinned entries copied at or after `cutoff`.
     public func countRecentUnpinned(since cutoff: Date) -> Int {
         lock.withLock {
-            storedItems.reduce(into: 0) { count, item in
-                if !item.isPinned && item.lastCopiedAt >= cutoff {
-                    count += 1
-                }
-            }
+            storedItems.count(where: { !$0.isPinned && $0.lastCopiedAt >= cutoff })
         }
     }
 
@@ -564,6 +523,33 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     // MARK: - Private helpers
+
+    private func writeRichTextBlobsLocked(
+        rtfData: Data?,
+        htmlData: Data?,
+        prefix: String?,
+        written: inout [String]
+    ) throws -> RichTextPayloadReference? {
+        guard rtfData != nil || htmlData != nil else {
+            return nil
+        }
+        var rtfFilename: String?
+        var htmlFilename: String?
+        if let rtfData {
+            let filename = "\(prefix ?? UUID().uuidString).rtf"
+            try writeBlobLocked(rtfData, named: filename, written: &written)
+            rtfFilename = filename
+        }
+        if let htmlData {
+            let filename = "\(prefix ?? UUID().uuidString).html"
+            try writeBlobLocked(htmlData, named: filename, written: &written)
+            htmlFilename = filename
+        }
+        return RichTextPayloadReference(
+            rtfBlobFilename: rtfFilename,
+            htmlBlobFilename: htmlFilename
+        )
+    }
 
     private func writeBlobLocked(_ data: Data, named filename: String, written: inout [String]) throws {
         guard Self.isValidBlobFilename(filename) else {

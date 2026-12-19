@@ -115,20 +115,17 @@ final class HistoryQueryTests: XCTestCase {
     func testSearchMatchesAcrossTextURLFilePathColorAndSourceApp() {
         let items = sampleItems()
 
-        // Plain text (case-insensitive).
         let swiftMatches = HistoryQuery.filteredItems(from: items, searchText: "SWIFT")
         XCTAssertEqual(
             Set(swiftMatches.map(\.id)),
             Set([items[1].id, items[2].id])
         )
 
-        // URL string and title.
         XCTAssertEqual(
             HistoryQuery.filteredItems(from: items, searchText: "swift-guide").map(\.id),
             [items[2].id]
         )
 
-        // File name and full path.
         XCTAssertEqual(
             HistoryQuery.filteredItems(from: items, searchText: "REPORT.PDF").map(\.id),
             [items[4].id]
@@ -138,7 +135,6 @@ final class HistoryQueryTests: XCTestCase {
             [items[4].id]
         )
 
-        // Color raw, hex, rgb, and hsl formatted strings.
         XCTAssertEqual(
             HistoryQuery.filteredItems(from: items, searchText: "#ff8800").map(\.id),
             [items[5].id]
@@ -152,7 +148,6 @@ final class HistoryQueryTests: XCTestCase {
             [items[5].id]
         )
 
-        // Source app name and bundle identifier.
         XCTAssertEqual(
             Set(HistoryQuery.filteredItems(from: items, searchText: "safari").map(\.id)),
             Set([items[2].id, items[6].id])
@@ -162,7 +157,6 @@ final class HistoryQueryTests: XCTestCase {
             [items[1].id]
         )
 
-        // Diacritic/case-insensitive Cyrillic search across text and app name.
         XCTAssertEqual(
             HistoryQuery.filteredItems(from: items, searchText: "привет").map(\.id),
             [items[7].id]
@@ -172,7 +166,6 @@ final class HistoryQueryTests: XCTestCase {
             [items[7].id]
         )
 
-        // Multiple whitespace-separated terms are ANDed.
         XCTAssertEqual(
             HistoryQuery.filteredItems(from: items, searchText: "hello clipboard").map(\.id),
             [items[1].id]
@@ -181,7 +174,6 @@ final class HistoryQueryTests: XCTestCase {
         XCTAssertTrue(HistoryQuery.filteredItems(from: items, searchText: "no-such-entry").isEmpty)
         XCTAssertEqual(HistoryQuery.filteredItems(from: items, searchText: "   ").count, items.count)
 
-        // Search combines with type filter.
         XCTAssertEqual(
             HistoryQuery.filteredItems(from: items, filter: .link, searchText: "swift").map(\.id),
             [items[2].id]
@@ -204,19 +196,15 @@ final class HistoryQueryTests: XCTestCase {
         XCTAssertEqual(sections[3].kind, .date(calendar.startOfDay(for: date(day: 16, hour: 10))))
         XCTAssertEqual(sections[4].kind, .date(calendar.startOfDay(for: date(day: 15, hour: 12))))
 
-        // Pinned ordered by pinnedAt descending (fallback to lastCopiedAt).
         XCTAssertEqual(sections[0].items.map(\.id), [items[6].id, items[0].id])
 
-        // Today ordered by lastCopiedAt descending, excluding pinned entries.
         XCTAssertEqual(sections[1].items.map(\.id), [items[1].id, items[2].id])
 
-        // Yesterday ordered by lastCopiedAt descending.
         XCTAssertEqual(sections[2].items.map(\.id), [items[3].id, items[4].id])
 
         XCTAssertEqual(sections[3].items.map(\.id), [items[7].id])
         XCTAssertEqual(sections[4].items.map(\.id), [items[5].id])
 
-        // Section ids are unique.
         XCTAssertEqual(Set(sections.map(\.id)).count, sections.count)
     }
 
@@ -256,7 +244,6 @@ final class HistoryQueryTests: XCTestCase {
         XCTAssertEqual(searchSafari[0].items.map(\.id), [items[6].id])
         XCTAssertEqual(searchSafari[1].items.map(\.id), [items[2].id])
 
-        // Midnight boundary: 00:00 today is Today, 23:59:59 yesterday is Yesterday.
         let startOfToday = makeItem(title: "midnight", lastCopiedAt: date(day: 19, hour: 0, minute: 0, second: 0))
         let endOfYesterday = makeItem(title: "last second", lastCopiedAt: date(day: 18, hour: 23, minute: 59, second: 59))
         let boundarySections = HistoryQuery.sections(

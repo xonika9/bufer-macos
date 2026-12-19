@@ -24,13 +24,10 @@ protocol LinkMetadataFetching: Sendable {
     func fetchMetadata(for urlString: String) async -> LinkMetadataResult?
 }
 
-/// Fetches website metadata (`og:title`/`<title>`, `og:image`, and `favicon`) for
-/// public HTTP(S) links using an ephemeral, cookie-free `URLSession` with strict
-/// SSRF, private-network, and sensitive-query safeguards.
 final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     private static let maxPreviewDimension = 960
     private static let maxFaviconDimension = 64
-    private static let maxRedirects = 5
+    fileprivate static let maxRedirects = 5
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     private static let sensitiveQueryKeys: Set<String> = [
@@ -177,13 +174,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         ) else {
             return nil
         }
-        let mime = htmlPayload.mimeType?.lowercased()
-        let isHTML = mime == nil
-            || mime!.isEmpty
-            || mime!.contains("html")
-            || mime!.contains("xhtml")
-            || mime!.contains("xml")
-        guard isHTML,
+        guard Self.isHTMLMIMEType(htmlPayload.mimeType),
               let htmlString = Self.decodeHTMLString(
                 from: htmlPayload.data,
                 encodingName: htmlPayload.textEncodingName
@@ -194,8 +185,13 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return (parsed, htmlPayload.finalURL)
     }
 
-    /// Fallback pages consulted when a deep link or subdomain app page (e.g. `app.t3.codes/threads/...`)
-    /// omits `og:image`, matching Raycast's behavior while skipping multi-tenant hosting & ccTLD suffixes.
+    fileprivate static func isHTMLMIMEType(_ mimeType: String?) -> Bool {
+        guard let mime = mimeType?.lowercased(), !mime.isEmpty else {
+            return true
+        }
+        return mime.contains("html") || mime.contains("xhtml") || mime.contains("xml")
+    }
+
     static func fallbackPageURLs(for url: URL) -> [URL] {
         guard let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -232,8 +228,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return Array(candidates.prefix(2))
     }
 
-    private static let nonParentDomainSuffixes: Set<String> = [
-        // Common two-label public ccTLD suffixes
+    private static let twoLabelPublicSuffixes: Set<String> = [
         "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk",
         "com.au", "net.au", "org.au", "edu.au", "gov.au",
         "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
@@ -241,8 +236,10 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         "co.za", "co.in", "net.in", "org.in", "co.il", "co.id",
         "com.br", "net.br", "org.br", "com.cn", "com.hk", "com.mx",
         "com.sg", "com.tr", "com.tw", "com.ua", "com.ar", "com.pl",
-        "org.ru", "net.ru", "spb.ru", "msk.ru",
-        // Multi-tenant hosting platforms where subdomains are unrelated sites
+        "org.ru", "net.ru", "spb.ru", "msk.ru"
+    ]
+
+    private static let multiTenantHostingDomains: Set<String> = [
         "github.io", "gitlab.io", "bitbucket.io",
         "vercel.app", "netlify.app", "pages.dev", "workers.dev",
         "web.app", "firebaseapp.com", "herokuapp.com", "appspot.com",
@@ -253,6 +250,8 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         "myshopify.com", "repl.co", "ngrok.io", "ngrok-free.app",
         "trycloudflare.com"
     ]
+
+    private static let nonParentDomainSuffixes = twoLabelPublicSuffixes.union(multiTenantHostingDomains)
 
     private static func parentRegistrableHost(for host: String) -> String? {
         guard !isIPAddressLiteral(host) else {
@@ -644,8 +643,6 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return stripNonMetadataBlocks(from: rawHead)
     }
 
-    /// Removes `<script>`, `<style>`, and HTML comment blocks before scanning `<head>` tags so
-    /// inline JS comments or string literals containing `<title>`/`<meta>` never spoof page metadata.
     private static func stripNonMetadataBlocks(from html: String) -> String {
         let withoutScripts = stripRawElement("script", from: html)
         let withoutStyles = stripRawElement("style", from: withoutScripts)
@@ -900,43 +897,14 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             return nil
         }
 
-        let targetImage: CGImage
-        let largest = max(width, height)
-        if largest > maxDimension {
-            let scale = Double(maxDimension) / Double(largest)
-            let targetWidth = max(1, Int((Double(width) * scale).rounded()))
-            let targetHeight = max(1, Int((Double(height) * scale).rounded()))
-            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(
-                    data: nil,
-                    width: targetWidth,
-                    height: targetHeight,
-                    bitsPerComponent: 8,
-                    bytesPerRow: 0,
-                    space: colorSpace,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  ) else {
-                return nil
-            }
-            context.interpolationQuality = .high
-            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
-            guard let scaled = context.makeImage() else {
-                return nil
-            }
-            targetImage = scaled
-        } else {
-            targetImage = cgImage
-        }
-
-        guard let output = CFDataCreateMutable(nil, 0),
-              let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
+        guard let targetImage = BuferImageCodec.scaleToSRGB(
+            cgImage,
+            maxDimension: maxDimension,
+            redrawIfWithinBounds: false
+        ),
+              let pngData = BuferImageCodec.encodePNG(targetImage) else {
             return nil
         }
-        CGImageDestinationAddImage(destination, targetImage, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            return nil
-        }
-        let pngData = output as Data
         return pngData.count <= maxBytes ? pngData : nil
     }
 }
@@ -1024,7 +992,7 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             redirectCounts[task.taskIdentifier] = next
             return next
         }
-        guard count <= 5, let destination = request.url else {
+        guard count <= LinkMetadataFetcher.maxRedirects, let destination = request.url else {
             completionHandler(nil)
             return
         }
@@ -1067,9 +1035,14 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             guard var transfer = transfers[dataTask.taskIdentifier] else {
                 return true
             }
-            if !transfer.stopAtEndHead,
-               httpResponse.expectedContentLength > 0,
-               httpResponse.expectedContentLength > Int64(transfer.maxBytes) {
+            if transfer.stopAtEndHead {
+                if !LinkMetadataFetcher.isHTMLMIMEType(httpResponse.mimeType) {
+                    transfer.rejected = true
+                    transfers[dataTask.taskIdentifier] = transfer
+                    return true
+                }
+            } else if httpResponse.expectedContentLength > 0,
+                      httpResponse.expectedContentLength > Int64(transfer.maxBytes) {
                 transfer.rejected = true
                 transfers[dataTask.taskIdentifier] = transfer
                 return true
@@ -1164,9 +1137,10 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
         }
     }
 
+    private static let endHeadASCIIBytes = Array("</head>".utf8)
+
     private static func containsEndHeadMarker(in data: Data, from startOffset: Int) -> Bool {
-        // ASCII case-insensitive match for "</head>" (7 bytes).
-        let target: [UInt8] = [0x3C, 0x2F, 0x68, 0x65, 0x61, 0x64, 0x3E]
+        let target = Self.endHeadASCIIBytes
         let count = data.count
         guard count >= target.count else { return false }
         let start = max(0, min(startOffset, count - target.count))
@@ -1175,11 +1149,11 @@ private final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unc
             let limit = count - target.count
             var i = start
             while i <= limit {
-                if bytes[i] == 0x3C && bytes[i + 1] == 0x2F {
+                if bytes[i] == UInt8(ascii: "<") && bytes[i + 1] == UInt8(ascii: "/") {
                     var matched = true
                     for j in 2..<target.count {
                         let byte = bytes[i + j]
-                        let lowered = (byte >= 0x41 && byte <= 0x5A) ? (byte + 32) : byte
+                        let lowered = (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z")) ? (byte + 32) : byte
                         if lowered != target[j] {
                             matched = false
                             break

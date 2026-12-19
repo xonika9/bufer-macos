@@ -8,23 +8,16 @@ import XCTest
 final class AppDelegateTests: XCTestCase {
     // MARK: - Status item routing
 
-    func testNilEventTogglesPopover() {
-        XCTAssertEqual(AppDelegate.statusItemClickAction(for: nil), .togglePopover)
-    }
-
-    func testLeftClickTogglesPopover() throws {
-        let event = try makeMouseEvent(type: .leftMouseUp, modifiers: [])
-        XCTAssertEqual(AppDelegate.statusItemClickAction(for: event), .togglePopover)
-    }
-
-    func testRightClickShowsContextMenu() throws {
-        let event = try makeMouseEvent(type: .rightMouseUp, modifiers: [])
-        XCTAssertEqual(AppDelegate.statusItemClickAction(for: event), .showContextMenu)
-    }
-
-    func testControlLeftClickShowsContextMenu() throws {
-        let event = try makeMouseEvent(type: .leftMouseUp, modifiers: [.control])
-        XCTAssertEqual(AppDelegate.statusItemClickAction(for: event), .showContextMenu)
+    func testStatusItemClickActionRouting() throws {
+        let cases: [(NSEvent?, AppDelegate.StatusItemClickAction)] = [
+            (nil, .togglePopover),
+            (try makeMouseEvent(type: .leftMouseUp, modifiers: []), .togglePopover),
+            (try makeMouseEvent(type: .rightMouseUp, modifiers: []), .showContextMenu),
+            (try makeMouseEvent(type: .leftMouseUp, modifiers: [.control]), .showContextMenu)
+        ]
+        for (event, expected) in cases {
+            XCTAssertEqual(AppDelegate.statusItemClickAction(for: event), expected)
+        }
     }
 
     // MARK: - Main menu
@@ -198,7 +191,6 @@ final class AppDelegateTests: XCTestCase {
         ]
 
         XCTAssertEqual(AppDelegate.updaterConfigurationStatus(info: validInfo), .valid)
-        XCTAssertTrue(AppDelegate.isUpdaterConfigured(info: validInfo))
         XCTAssertEqual(AppDelegate.updaterConfigurationStatus(info: [:]), .unconfigured)
 
         let invalidInfos: [[String: Any]] = [
@@ -474,20 +466,33 @@ final class AppDelegateTests: XCTestCase {
         anchorWindow.orderFront(nil)
         defer { anchorWindow.close() }
 
-        delegate.showSettings()
-        delegate.popover.show(
-            relativeTo: anchorView.bounds,
-            of: anchorView,
-            preferredEdge: .minY
-        )
-        XCTAssertTrue(delegate.popover.isShown)
-
         XCTAssertEqual(context.gate.claimSession(), .primary)
         delegate.applicationDidFinishLaunching(
             Notification(name: NSApplication.didFinishLaunchingNotification)
         )
 
+        delegate.panelController.show(previousApplication: nil)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        delegate.popover.contentViewController = nil
+
         context.channel.trigger()
+        XCTAssertFalse(delegate.panelController.isVisible)
+        XCTAssertNotNil(delegate.popover.contentViewController)
+
+        delegate.panelController.show(previousApplication: nil)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        delegate.popover.contentViewController = nil
+        XCTAssertTrue(
+            delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false)
+        )
+        XCTAssertFalse(delegate.panelController.isVisible)
+        XCTAssertNotNil(delegate.popover.contentViewController)
+
+        delegate.popover.show(
+            relativeTo: anchorView.bounds,
+            of: anchorView,
+            preferredEdge: .minY
+        )
         XCTAssertTrue(delegate.popover.isShown)
 
         context.channel.trigger()
@@ -582,8 +587,8 @@ final class AppDelegateTests: XCTestCase {
         )
         try configStore.save(initialConfig)
 
-        let reader = AppDelegatePasteboardReader()
-        let provider = AppDelegateFrontmostAppProvider()
+        let reader = TestPasteboardReader()
+        let provider = TestFrontmostAppProvider()
         let monitor = ClipboardMonitor(
             reader: reader,
             frontmostAppProvider: provider,
@@ -596,8 +601,8 @@ final class AppDelegateTests: XCTestCase {
             notificationCenter: NotificationCenter(),
             wakeNotificationName: Notification.Name("BuferAppDelegateTests.wake")
         )
-        let trust = AppDelegateTrustStub()
-        let opener = AppDelegateURLOpenerStub()
+        let trust = TestAccessibilityTrustChecker()
+        let opener = TestURLOpener()
         let loginService = AppDelegateLoginItemServiceStub()
         let loginItem = LoginItemController(service: loginService)
         let updates = UpdateViewModel(
@@ -703,10 +708,10 @@ private struct AppDelegateTestContext {
     let clipboardMonitor: ClipboardMonitor
     let hotkeyManager: HotkeyManager
     let registrar: AppDelegateHotkeyRegistrar
-    let reader: AppDelegatePasteboardReader
-    let provider: AppDelegateFrontmostAppProvider
-    let trust: AppDelegateTrustStub
-    let opener: AppDelegateURLOpenerStub
+    let reader: TestPasteboardReader
+    let provider: TestFrontmostAppProvider
+    let trust: TestAccessibilityTrustChecker
+    let opener: TestURLOpener
     let loginItem: LoginItemController
     let updates: UpdateViewModel
     let gate: SingleInstanceGate
@@ -715,41 +720,6 @@ private struct AppDelegateTestContext {
     let scheduler: ManualUpdaterScheduler
     let terminationRecorder: AppDelegateTerminationRecorder
     let confirmationBox: AppDelegateConfirmationBox
-}
-
-@MainActor
-private final class AppDelegatePasteboardReader: PasteboardReading {
-    var changeCount = 0
-    var accessBehavior: NSPasteboard.AccessBehavior = .alwaysAllow
-    var snapshot = PasteboardSnapshot()
-    var itemTypesValue: [[String]] = [["public.utf8-plain-text"]]
-
-    func readOutcome(
-        expectedChangeCount: Int,
-        sourceApp: ClipboardSourceApp?,
-        shouldIgnore: ([String]) -> Bool
-    ) -> PasteboardReadOutcome {
-        guard changeCount == expectedChangeCount else {
-            return .changeCountMismatch
-        }
-        let flattenedTypes = itemTypesValue.flatMap { $0 }
-        if shouldIgnore(flattenedTypes) {
-            return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
-        }
-        var result = snapshot
-        if result.sourceApp == nil {
-            result.sourceApp = sourceApp
-        }
-        guard changeCount == expectedChangeCount else {
-            return .changeCountMismatch
-        }
-        return .snapshot(result)
-    }
-}
-
-@MainActor
-private final class AppDelegateFrontmostAppProvider: FrontmostAppProviding {
-    var frontmostApp: ClipboardSourceApp?
 }
 
 @MainActor
@@ -782,25 +752,6 @@ private final class AppDelegateHotkeyRegistrar: HotkeyRegistrar {
 
     func removeEventHandler() {
         activeIDs.removeAll()
-    }
-}
-
-@MainActor
-private final class AppDelegateTrustStub: AccessibilityTrustChecking {
-    var trusted = true
-    var isTrusted: Bool {
-        trusted
-    }
-}
-
-@MainActor
-private final class AppDelegateURLOpenerStub: URLOpening {
-    private(set) var openedURLs: [URL] = []
-
-    @discardableResult
-    func open(_ url: URL) -> Bool {
-        openedURLs.append(url)
-        return true
     }
 }
 

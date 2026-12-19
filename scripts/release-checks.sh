@@ -51,7 +51,6 @@ canonical_public_key = sys.argv[2]
 
 ALLOWED_TEST_PUBLIC_KEY_SHA256 = {
     "scripts/test-release-scripts.py": {
-        # Documented synthetic EdDSA public keys used by release-script tests.
         "23ac2a78d1b81bd17e170abb39d27f2f48ca77852103bc0ae455c068a528e05a",
         "c86d576737a9f34fe146e2ccd0e9faa515f244357804f7976169c9dbb783c4eb",
     },

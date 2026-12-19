@@ -610,9 +610,6 @@ if [[ "${BUFER_SMOKE_STATIC_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-# Live checks always run against an isolated temporary data directory so the
-# user's real history and support files are never read or touched. Tests may
-# supply BUFER_SMOKE_DATA_DIR to exercise lock and failure scenarios.
 if [[ -n "${BUFER_SMOKE_DATA_DIR:-}" ]]; then
   bufer_data_dir=${BUFER_SMOKE_DATA_DIR:A}
   install -d -m 700 "$bufer_data_dir"

@@ -44,7 +44,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             )
         }
 
-        // DNS rebinding / mixed private answer must be rejected.
         let mixedResolver: @Sendable (String) -> [String] = { _ in ["93.184.216.34", "127.0.0.1"] }
         XCTAssertFalse(LinkMetadataFetcher.isSafePublicURL(publicURL, resolveHostAddresses: mixedResolver))
 
@@ -156,7 +155,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://t3.codes/"))).map(\.absoluteString),
             []
         )
-        // Multi-tenant hosting platforms and two-label ccTLDs must never step up to the shared suffix.
         XCTAssertEqual(
             LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://alice.github.io/project"))).map(\.absoluteString),
             ["https://alice.github.io/"]
@@ -292,7 +290,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         ]
         for (idx, label) in labels.enumerated() {
             let y = CGFloat(134 - idx * 50)
-            // Draw a realistic menu icon (SF Symbol proportions + menu gutter) to the left of the text.
             NSColor.black.setStroke()
             let iconPath = NSBezierPath(roundedRect: NSRect(x: 20, y: y + 1, width: 24, height: 24), xRadius: 5, yRadius: 5)
             iconPath.lineWidth = 2.2

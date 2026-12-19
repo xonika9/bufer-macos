@@ -5,14 +5,9 @@ import Foundation
 
 @MainActor
 protocol HotkeyRegistrar: AnyObject {
-    /// Installs the Carbon application event handler once and routes matching
-    /// hotkey presses to `onPress` with only the numeric hotkey identifier.
     func installEventHandler(onPress: @escaping @Sendable (UInt32) -> Void) -> OSStatus
-    /// Registers a shortcut under `id`. Returns `noErr` or a Carbon error status.
     func registerHotKey(descriptor: HotkeyDescriptor, id: UInt32) -> OSStatus
-    /// Unregisters the shortcut previously registered under `id`, if any.
     func unregisterHotKey(id: UInt32)
-    /// Removes the installed event handler and any remaining registrations.
     func removeEventHandler()
 }
 
@@ -55,14 +50,9 @@ private func buferHotkeyEventHandler(
     return noErr
 }
 
-/// Real Carbon implementation of global hotkey registration using the
-/// application event target and `kEventHotKeyExclusive`.
 @MainActor
 final class CarbonHotkeyRegistrar: HotkeyRegistrar {
-    private static let signature: OSType = {
-        let bytes: [UInt8] = [0x42, 0x55, 0x46, 0x52] // "BUFR"
-        return bytes.reduce(OSType(0)) { ($0 << 8) | OSType($1) }
-    }()
+    private static let signature: OSType = "BUFR".utf8.reduce(OSType(0)) { ($0 << 8) | OSType($1) }
 
     private var eventHandlerRef: EventHandlerRef?
     private var callbackBox: HotkeyEventCallbackBox?
@@ -152,7 +142,6 @@ final class HotkeyManager {
 
     private let registrar: any HotkeyRegistrar
     private let notificationCenter: NotificationCenter
-    private let wakeNotificationName: Notification.Name
     private var nextID: UInt32 = 1
     private var activeRegistration: (descriptor: HotkeyDescriptor, id: UInt32)?
     private var handlerInstalled = false
@@ -169,7 +158,6 @@ final class HotkeyManager {
     ) {
         self.registrar = registrar
         self.notificationCenter = notificationCenter
-        self.wakeNotificationName = wakeNotificationName
         wakeObserver = notificationCenter.addObserver(
             forName: wakeNotificationName,
             object: nil,
@@ -178,6 +166,12 @@ final class HotkeyManager {
             MainActor.assumeIsolated {
                 self?.handleWake()
             }
+        }
+    }
+
+    isolated deinit {
+        if let wakeObserver {
+            notificationCenter.removeObserver(wakeObserver)
         }
     }
 
@@ -220,11 +214,6 @@ final class HotkeyManager {
         return state
     }
 
-    @discardableResult
-    func resetToDefault() -> RegistrationState {
-        register(.default)
-    }
-
     func unregister() {
         if let active = activeRegistration {
             registrar.unregisterHotKey(id: active.id)
@@ -235,6 +224,10 @@ final class HotkeyManager {
 
     func removeEventHandler() {
         unregister()
+        if let wakeObserver {
+            notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         if handlerInstalled {
             registrar.removeEventHandler()
             handlerInstalled = false
@@ -263,20 +256,20 @@ final class HotkeyManager {
         }
         activeRegistration = (descriptor, newID)
 
-        // Preserve a pending conflict/disallowed feedback for a different
-        // descriptor while the previous working shortcut keeps running.
-        let stateMatchesDescriptor: Bool
+        if shouldRestoreRegisteredState(for: descriptor) {
+            updateState(.registered(descriptor))
+        }
+    }
+
+    private func shouldRestoreRegisteredState(for descriptor: HotkeyDescriptor) -> Bool {
         switch state {
         case .registered(let current),
              .conflict(let current),
              .disallowedBySystem(let current),
              .failed(let current, _):
-            stateMatchesDescriptor = current == descriptor
+            return current == descriptor
         case .unregistered:
-            stateMatchesDescriptor = true
-        }
-        if stateMatchesDescriptor {
-            updateState(.registered(descriptor))
+            return true
         }
     }
 

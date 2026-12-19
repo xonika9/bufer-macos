@@ -8,7 +8,6 @@ protocol ImageTextExtracting: Sendable {
     func extractQRCode(from imageData: Data) async -> String?
 }
 
-/// Offline text (OCR) and QR code extraction backed by Apple's local Vision framework.
 struct VisionImageExtractor: ImageTextExtracting {
     init() {}
 

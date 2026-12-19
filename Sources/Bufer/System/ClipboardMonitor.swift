@@ -19,9 +19,6 @@ enum PasteboardReadOutcome: Equatable, Sendable {
 protocol PasteboardReading: AnyObject {
     var changeCount: Int { get }
     var accessBehavior: NSPasteboard.AccessBehavior { get }
-    /// Grabs the pasteboard items once, validates `expectedChangeCount` before
-    /// and after reading, and invokes `shouldIgnore` with the types of that exact
-    /// item snapshot before any payload bytes are read.
     func readOutcome(
         expectedChangeCount: Int,
         sourceApp: ClipboardSourceApp?,
@@ -238,8 +235,6 @@ final class ClipboardMonitor {
         isRunning = true
     }
 
-    /// Records a pasteboard change count written by `Bufer` itself so the next
-    /// poll advances past it without reading payload data or creating entries.
     func suppressChangeCount(_ changeCount: Int) {
         suppressedChangeCounts.insert(changeCount)
         if suppressedChangeCounts.count > Self.maxSuppressedChangeCounts {
@@ -326,8 +321,6 @@ final class ClipboardMonitor {
         let outcome = readCaptureCandidate(expectedChangeCount: currentChangeCount)
         switch outcome {
         case .changeCountMismatch:
-            // A newer copy landed mid-read; leave lastChangeCount alone so the
-            // next poll inspects the latest pasteboard content cleanly.
             return
         case .noItems, .ignored:
             lastChangeCount = currentChangeCount

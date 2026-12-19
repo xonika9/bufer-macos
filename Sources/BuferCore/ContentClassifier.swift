@@ -1,6 +1,5 @@
 import AppKit
 import CoreGraphics
-import CryptoKit
 import Foundation
 import ImageIO
 
@@ -111,10 +110,10 @@ public enum ContentClassifier {
             return imageContent
         }
 
-        let trimmedText = snapshot.plainText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasText = !(trimmedText ?? "").isEmpty
+        let trimmedPlainText = snapshot.plainText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonEmptyTrimmedText = (trimmedPlainText?.isEmpty == false) ? trimmedPlainText : nil
 
-        if hasText, let rawText = snapshot.plainText, let color = ColorParser.parse(rawText) {
+        if let trimmed = nonEmptyTrimmedText, let color = ColorParser.parse(trimmed) {
             return ClassifiedContent(
                 type: .color,
                 contentHash: hashString(color.rawValue),
@@ -127,7 +126,7 @@ public enum ContentClassifier {
             )
         }
 
-        if let email = classifyEmail(snapshot) {
+        if let email = classifyEmail(snapshot, pretrimmedPlainText: nonEmptyTrimmedText) {
             return ClassifiedContent(
                 type: .email,
                 contentHash: hashString(email.rawValue),
@@ -140,7 +139,7 @@ public enum ContentClassifier {
             )
         }
 
-        if let link = classifyLink(snapshot) {
+        if let link = classifyLink(snapshot, pretrimmedPlainText: nonEmptyTrimmedText) {
             return ClassifiedContent(
                 type: .link,
                 contentHash: hashString(link),
@@ -153,7 +152,7 @@ public enum ContentClassifier {
             )
         }
 
-        return classifyText(snapshot)
+        return classifyText(snapshot, hasNonEmptyPlainText: nonEmptyTrimmedText != nil)
     }
 
     // MARK: - Files
@@ -199,7 +198,6 @@ public enum ContentClassifier {
         guard let imageData = snapshot.imageData, !imageData.isEmpty else {
             return nil
         }
-        // Skip oversized raw payloads before decoding.
         guard imageData.count <= BuferConstants.maxImagePayloadBytes else {
             return nil
         }
@@ -222,7 +220,7 @@ public enum ContentClassifier {
             }
             encodedPNG = imageData
         } else {
-            guard let transcoded = encodePNG(cgImage) else {
+            guard let transcoded = BuferImageCodec.encodePNG(cgImage) else {
                 return nil
             }
             encodedPNG = transcoded
@@ -233,7 +231,7 @@ public enum ContentClassifier {
         }
 
         guard let thumbnail = makeThumbnail(from: cgImage),
-              let thumbnailData = encodePNG(thumbnail) else {
+              let thumbnailData = BuferImageCodec.encodePNG(thumbnail) else {
             return nil
         }
 
@@ -261,46 +259,12 @@ public enum ContentClassifier {
         return data.prefix(signature.count).elementsEqual(signature)
     }
 
-    private static func encodePNG(_ image: CGImage) -> Data? {
-        guard let output = CFDataCreateMutable(nil, 0),
-              let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
-            return nil
-        }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            return nil
-        }
-        return output as Data
-    }
-
     private static func makeThumbnail(from image: CGImage) -> CGImage? {
-        let maxDimension = BuferConstants.maxThumbnailDimension
-        let width = image.width
-        let height = image.height
-        let largest = max(width, height)
-        guard largest > 0 else {
-            return nil
-        }
-
-        let scale = min(1.0, Double(maxDimension) / Double(largest))
-        let targetWidth = max(1, Int((Double(width) * scale).rounded()))
-        let targetHeight = max(1, Int((Double(height) * scale).rounded()))
-
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                data: nil,
-                width: targetWidth,
-                height: targetHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else {
-            return nil
-        }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
-        return context.makeImage()
+        BuferImageCodec.scaleToSRGB(
+            image,
+            maxDimension: BuferConstants.maxThumbnailDimension,
+            redrawIfWithinBounds: true
+        )
     }
 
     // MARK: - Emails
@@ -311,22 +275,26 @@ public enum ContentClassifier {
         let mailtoURL: String
     }
 
-    private static func classifyEmail(_ snapshot: PasteboardSnapshot) -> ClassifiedEmail? {
-        let candidates = [snapshot.urlString, snapshot.plainText]
-        for candidate in candidates {
-            guard let raw = candidate else {
-                continue
-            }
-            if let email = validEmail(from: raw) {
+    private static func classifyEmail(
+        _ snapshot: PasteboardSnapshot,
+        pretrimmedPlainText: String?
+    ) -> ClassifiedEmail? {
+        if let rawURL = snapshot.urlString {
+            let trimmedURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let email = validEmail(fromTrimmed: trimmedURL) {
                 return email
             }
+        }
+        if let trimmedText = pretrimmedPlainText,
+           let email = validEmail(fromTrimmed: trimmedText) {
+            return email
         }
         return nil
     }
 
-    private static func validEmail(from raw: String) -> ClassifiedEmail? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func validEmail(fromTrimmed trimmed: String) -> ClassifiedEmail? {
         guard !trimmed.isEmpty,
+              trimmed.utf8.count <= 320,
               trimmed.count <= 320,
               !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
             return nil
@@ -405,21 +373,24 @@ public enum ContentClassifier {
 
     // MARK: - Links
 
-    private static func classifyLink(_ snapshot: PasteboardSnapshot) -> String? {
-        let candidates = [snapshot.urlString, snapshot.plainText]
-        for candidate in candidates {
-            guard let raw = candidate else {
-                continue
-            }
-            if let link = validLink(from: raw) {
+    private static func classifyLink(
+        _ snapshot: PasteboardSnapshot,
+        pretrimmedPlainText: String?
+    ) -> String? {
+        if let rawURL = snapshot.urlString {
+            let trimmedURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let link = validLink(fromTrimmed: trimmedURL) {
                 return link
             }
+        }
+        if let trimmedText = pretrimmedPlainText,
+           let link = validLink(fromTrimmed: trimmedText) {
+            return link
         }
         return nil
     }
 
-    private static func validLink(from raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func validLink(fromTrimmed trimmed: String) -> String? {
         guard !trimmed.isEmpty,
               !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
             return nil
@@ -449,7 +420,10 @@ public enum ContentClassifier {
 
     // MARK: - Text
 
-    private static func classifyText(_ snapshot: PasteboardSnapshot) -> ClassifiedContent? {
+    private static func classifyText(
+        _ snapshot: PasteboardSnapshot,
+        hasNonEmptyPlainText: Bool
+    ) -> ClassifiedContent? {
         let rtfData = snapshot.rtfData.flatMap { data in
             data.isEmpty || data.count > BuferConstants.maxImagePayloadBytes ? nil : data
         }
@@ -460,7 +434,7 @@ public enum ContentClassifier {
             text.utf8.count > BuferConstants.maxTextPayloadBytes ? nil : text
         }
 
-        let hasPlainText = !(plainText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        let hasPlainText = plainText != nil && hasNonEmptyPlainText
         guard hasPlainText || rtfData != nil || htmlData != nil else {
             return nil
         }
@@ -502,13 +476,31 @@ public enum ContentClassifier {
     }
 
     private static func makeTitle(from text: String?) -> String {
-        if let text {
-            for line in text.components(separatedBy: .newlines) {
-                let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+        guard let text, !text.isEmpty else {
+            return ""
+        }
+        let nonWhitespace = CharacterSet.whitespaces.inverted
+        var lineStart = text.startIndex
+        while lineStart < text.endIndex {
+            let newlineRange = text.rangeOfCharacter(from: .newlines, range: lineStart..<text.endIndex)
+            let lineEnd = newlineRange?.lowerBound ?? text.endIndex
+            let line = text[lineStart..<lineEnd]
+            if let firstNonWhitespaceRange = line.rangeOfCharacter(from: nonWhitespace) {
+                let afterLeading = line[firstNonWhitespaceRange.lowerBound..<lineEnd]
+                if let cutoff = afterLeading.index(afterLeading.startIndex, offsetBy: 200, limitedBy: afterLeading.endIndex),
+                   cutoff < afterLeading.endIndex,
+                   afterLeading[cutoff..<afterLeading.endIndex].rangeOfCharacter(from: nonWhitespace) != nil {
+                    return String(afterLeading[..<cutoff])
+                }
+                let trimmedLine = afterLeading.trimmingCharacters(in: .whitespaces)
                 if !trimmedLine.isEmpty {
                     return String(trimmedLine.prefix(200))
                 }
             }
+            guard let nextStart = newlineRange?.upperBound else {
+                break
+            }
+            lineStart = nextStart
         }
         return ""
     }
@@ -516,11 +508,11 @@ public enum ContentClassifier {
     // MARK: - Hashing & metrics
 
     public static func hashData(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        BuferHashing.sha256Hex(data)
     }
 
     public static func hashString(_ string: String) -> String {
-        hashData(Data(string.utf8))
+        BuferHashing.sha256Hex(string)
     }
 
     public static func wordCount(of text: String) -> Int {

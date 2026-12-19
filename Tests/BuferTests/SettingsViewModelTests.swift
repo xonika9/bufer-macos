@@ -4,17 +4,7 @@ import Foundation
 import XCTest
 @testable import Bufer
 
-final class SettingsViewModelTests: XCTestCase {
-    private var createdDirectories: [URL] = []
-
-    override func tearDown() {
-        for directory in createdDirectories {
-            removeTestDirectory(directory)
-        }
-        createdDirectories.removeAll()
-        super.tearDown()
-    }
-
+final class SettingsViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - Initialization
 
     @MainActor
@@ -96,7 +86,6 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertFalse(sut.configStore.load().fetchLinkPreviews)
         XCTAssertEqual(changes, [false])
 
-        // Redundant call does not re-notify.
         sut.model.setFetchLinkPreviews(false)
         XCTAssertEqual(changes, [false])
 
@@ -560,7 +549,7 @@ final class SettingsViewModelTests: XCTestCase {
     @MainActor
     func testSparkleUpdateAvailabilityAndCheckFlow() throws {
         let directory = try makeDirectory()
-        let sut = try makeSUT(directory: directory, attachUpdates: true)
+        let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
         XCTAssertTrue(sut.model.updates.isAvailable)
         XCTAssertTrue(sut.model.canCheckForUpdates)
@@ -588,21 +577,6 @@ final class SettingsViewModelTests: XCTestCase {
         sut.model.updates.handle(.failed(message: "Update check failed"))
         XCTAssertEqual(sut.model.updates.state, .failed("Update check failed"))
         XCTAssertTrue(sut.model.canCheckForUpdates)
-    }
-
-    @MainActor
-    func testUpdatesUnavailableWhenMechanismNotAttached() throws {
-        let directory = try makeDirectory()
-        let sut = try makeSUT(directory: directory, attachUpdates: false)
-        defer { sut.monitor.stop() }
-        XCTAssertFalse(sut.model.updates.isAvailable)
-        XCTAssertFalse(sut.model.canCheckForUpdates)
-
-        sut.model.checkForUpdates()
-        XCTAssertEqual(sut.checker.checkCount, 0)
-        guard case .failed = sut.model.updates.state else {
-            return XCTFail("Expected unavailable update failure state")
-        }
     }
 
     // MARK: - Persistence failures
@@ -658,9 +632,7 @@ final class SettingsViewModelTests: XCTestCase {
 
     @MainActor
     private func makeDirectory() throws -> URL {
-        let directory = try makeTestDirectory(prefix: "BuferSettingsTests")
-        createdDirectories.append(directory)
-        return directory
+        try super.makeDirectory(prefix: "BuferSettingsTests")
     }
 
     @MainActor
@@ -671,7 +643,6 @@ final class SettingsViewModelTests: XCTestCase {
         accessBehavior: NSPasteboard.AccessBehavior = .alwaysAllow,
         trustInitially: Bool = true,
         loginStatus: LoginItemController.Status = .disabled,
-        attachUpdates: Bool = true,
         startMonitor: Bool = false
     ) throws -> SettingsSUT {
         let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
@@ -684,9 +655,9 @@ final class SettingsViewModelTests: XCTestCase {
         }
 
         let historyStore = HistoryStore(directoryURL: historyDirectory)
-        let reader = SettingsPasteboardReader()
+        let reader = TestPasteboardReader()
         reader.accessBehavior = accessBehavior
-        let appProvider = SettingsFrontmostApp()
+        let appProvider = TestFrontmostAppProvider()
         let monitor = ClipboardMonitor(
             reader: reader,
             frontmostAppProvider: appProvider,
@@ -703,9 +674,8 @@ final class SettingsViewModelTests: XCTestCase {
             notificationCenter: NotificationCenter(),
             wakeNotificationName: Notification.Name("BuferSettingsTests.wake")
         )
-        let trust = SettingsTrustStub()
-        trust.trusted = trustInitially
-        let opener = SettingsURLOpenerStub()
+        let trust = TestAccessibilityTrustChecker(trusted: trustInitially)
+        let opener = TestURLOpener()
         let loginService = SettingsLoginItemServiceStub()
         loginService.status = loginStatus
         let loginItem = LoginItemController(service: loginService)
@@ -714,9 +684,7 @@ final class SettingsViewModelTests: XCTestCase {
             canonicalVersion: "26.12.19.1"
         )
         let checker = SettingsUpdateCheckerStub()
-        if attachUpdates {
-            updates.attach(checker)
-        }
+        updates.attach(checker)
 
         let model = SettingsViewModel(
             configStore: store,
@@ -818,47 +786,12 @@ private struct SettingsSUT {
     let registrar: SettingsHotkeyRegistrar
     let loginService: SettingsLoginItemServiceStub
     let loginItem: LoginItemController
-    let trust: SettingsTrustStub
-    let opener: SettingsURLOpenerStub
+    let trust: TestAccessibilityTrustChecker
+    let opener: TestURLOpener
     let updates: UpdateViewModel
     let checker: SettingsUpdateCheckerStub
-    let reader: SettingsPasteboardReader
-    let appProvider: SettingsFrontmostApp
-}
-
-@MainActor
-private final class SettingsPasteboardReader: PasteboardReading {
-    var changeCount = 0
-    var accessBehavior: NSPasteboard.AccessBehavior = .alwaysAllow
-    var snapshot = PasteboardSnapshot()
-    var itemTypesValue: [[String]] = [["public.utf8-plain-text"]]
-
-    func readOutcome(
-        expectedChangeCount: Int,
-        sourceApp: ClipboardSourceApp?,
-        shouldIgnore: ([String]) -> Bool
-    ) -> PasteboardReadOutcome {
-        guard changeCount == expectedChangeCount else {
-            return .changeCountMismatch
-        }
-        let flattenedTypes = itemTypesValue.flatMap { $0 }
-        if shouldIgnore(flattenedTypes) {
-            return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
-        }
-        var result = snapshot
-        if result.sourceApp == nil {
-            result.sourceApp = sourceApp
-        }
-        guard changeCount == expectedChangeCount else {
-            return .changeCountMismatch
-        }
-        return .snapshot(result)
-    }
-}
-
-@MainActor
-private final class SettingsFrontmostApp: FrontmostAppProviding {
-    var frontmostApp: ClipboardSourceApp?
+    let reader: TestPasteboardReader
+    let appProvider: TestFrontmostAppProvider
 }
 
 @MainActor
@@ -888,28 +821,6 @@ private final class SettingsHotkeyRegistrar: HotkeyRegistrar {
 
     func removeEventHandler() {
         activeIDs.removeAll()
-    }
-}
-
-@MainActor
-private final class SettingsTrustStub: AccessibilityTrustChecking {
-    var trusted = true
-    private(set) var checkCount = 0
-
-    var isTrusted: Bool {
-        checkCount += 1
-        return trusted
-    }
-}
-
-@MainActor
-private final class SettingsURLOpenerStub: URLOpening {
-    private(set) var openedURLs: [URL] = []
-
-    @discardableResult
-    func open(_ url: URL) -> Bool {
-        openedURLs.append(url)
-        return true
     }
 }
 

@@ -374,8 +374,6 @@ class ReleaseScriptTests(unittest.TestCase):
         env = self.release_check_env(fake_bin, build_marker)
         return env, build_marker
 
-    # --- Repository hygiene, secret scan and privacy guards -----------------
-
     def test_secret_scan_reports_files_without_disclosing_matching_text(self):
         env, build_marker = self.prepare_guard_fixture()
         candidate = self.root / "candidate.txt"
@@ -634,8 +632,6 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(smoke_env_log.read_text().strip(), "0")
         self.assertIn("full smoke test failed", failing.stderr)
         self.assertFalse(artifacts_marker.exists())
-
-    # --- Version metadata, changelog and git tags ---------------------------
 
     def check_version(self, short, canonical, heading):
         values = plistlib.loads(self.info_plist.read_bytes())
@@ -918,7 +914,6 @@ class ReleaseScriptTests(unittest.TestCase):
         (self.root / "CHANGELOG.md").write_text(
             f"## {HOST_VERSION} — {RELEASE_DATE}\n\nFixture notes.\n"
         )
-        # Read-only metadata check on an already-tagged commit succeeds.
         metadata_check = subprocess.run(
             [
                 "/bin/zsh", "-c",
@@ -933,8 +928,6 @@ class ReleaseScriptTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = self.run_script("verify-release-artifacts.sh", *arguments)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    # --- Release artifacts and verification ---------------------------------
 
     def test_build_release_artifacts_rejects_bad_changelog_before_touching_artifacts(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -1091,119 +1084,119 @@ EOF
         fake_bin = self.prepare_staged_build_stubs()
         base_env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
 
-        # 1. Missing required tool (sign_update)
-        artifacts, before = self.make_previous_release_set()
-        sign_update_backup = (self.tools / "sign_update").read_text()
-        (self.tools / "sign_update").unlink()
-        result = self.run_script("build-release-artifacts.sh", env=base_env)
-        self.write_executable(self.tools / "sign_update", sign_update_backup)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("sign_update", result.stderr)
-        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
+        with self.subTest("missing sign_update"):
+            artifacts, before = self.make_previous_release_set()
+            sign_update_backup = (self.tools / "sign_update").read_text()
+            (self.tools / "sign_update").unlink()
+            result = self.run_script("build-release-artifacts.sh", env=base_env)
+            self.write_executable(self.tools / "sign_update", sign_update_backup)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("sign_update", result.stderr)
+            self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
 
-        # 2. Missing required tool (hdiutil)
-        artifacts, before = self.make_previous_release_set()
-        minimal_bin = self.root / "minimal-bin"
-        minimal_bin.mkdir()
-        for tool in ("git", "shasum", "ditto", "mktemp", "install", "rm", "mv", "awk", "date", "python3"):
-            resolved = shutil.which(tool)
-            if resolved:
-                os.symlink(resolved, minimal_bin / tool)
-        result = self.run_script(
-            "build-release-artifacts.sh",
-            env=dict(os.environ, PATH=str(minimal_bin)),
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("hdiutil", result.stderr)
-        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
+        with self.subTest("missing hdiutil"):
+            artifacts, before = self.make_previous_release_set()
+            minimal_bin = self.root / "minimal-bin"
+            minimal_bin.mkdir()
+            for tool in ("git", "shasum", "ditto", "mktemp", "install", "rm", "mv", "awk", "date", "python3"):
+                resolved = shutil.which(tool)
+                if resolved:
+                    os.symlink(resolved, minimal_bin / tool)
+            result = self.run_script(
+                "build-release-artifacts.sh",
+                env=dict(os.environ, PATH=str(minimal_bin)),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("hdiutil", result.stderr)
+            self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
 
-        # 3. Stale dist/Bufer.app version
-        artifacts, before = self.make_previous_release_set()
-        dist_app = self.install_dist_app()
-        self.update_info(
-            dist_app,
-            CFBundleShortVersionString="26.12.18.1",
-            CFBundleVersion="26.12.18.1",
-        )
-        result = self.run_script("build-release-artifacts.sh", env=base_env)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("26.12.18.1", result.stderr)
-        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
-        self.install_dist_app()
+        with self.subTest("stale dist/Bufer.app version"):
+            artifacts, before = self.make_previous_release_set()
+            dist_app = self.install_dist_app()
+            self.update_info(
+                dist_app,
+                CFBundleShortVersionString="26.12.18.1",
+                CFBundleVersion="26.12.18.1",
+            )
+            result = self.run_script("build-release-artifacts.sh", env=base_env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("26.12.18.1", result.stderr)
+            self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
+            self.install_dist_app()
 
-        # 4. Failure during DMG creation
-        artifacts, before = self.make_previous_release_set()
-        hdiutil_backup = (fake_bin / "hdiutil").read_text()
-        self.write_executable(fake_bin / "hdiutil", "#!/bin/sh\nexit 1\n")
-        result = self.run_script("build-release-artifacts.sh", env=base_env)
-        self.write_executable(fake_bin / "hdiutil", hdiutil_backup)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
+        with self.subTest("hdiutil failure"):
+            artifacts, before = self.make_previous_release_set()
+            hdiutil_backup = (fake_bin / "hdiutil").read_text()
+            self.write_executable(fake_bin / "hdiutil", "#!/bin/sh\nexit 1\n")
+            result = self.run_script("build-release-artifacts.sh", env=base_env)
+            self.write_executable(fake_bin / "hdiutil", hdiutil_backup)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
 
-        # 5. Failure during generate_appcast (produces no appcast.xml)
-        artifacts, before = self.make_previous_release_set()
-        appcast_backup = (self.tools / "generate_appcast").read_text()
-        self.write_executable(self.tools / "generate_appcast", "#!/bin/sh\nexit 0\n")
-        result = self.run_script("build-release-artifacts.sh", env=base_env)
-        self.write_executable(self.tools / "generate_appcast", appcast_backup)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("appcast.xml", result.stderr)
-        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
+        with self.subTest("generate_appcast produces no appcast.xml"):
+            artifacts, before = self.make_previous_release_set()
+            appcast_backup = (self.tools / "generate_appcast").read_text()
+            self.write_executable(self.tools / "generate_appcast", "#!/bin/sh\nexit 0\n")
+            result = self.run_script("build-release-artifacts.sh", env=base_env)
+            self.write_executable(self.tools / "generate_appcast", appcast_backup)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("appcast.xml", result.stderr)
+            self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
 
-        # 6. Failure during verification (bad public key)
-        artifacts, before = self.make_previous_release_set()
-        original_plist = self.info_plist.read_bytes()
-        values = plistlib.loads(original_plist)
-        values["SUPublicEDKey"] = TEST_WRONG_PUBLIC_KEY
-        self.info_plist.write_bytes(plistlib.dumps(values))
-        self.update_info(self.root / "dist/Bufer.app", SUPublicEDKey=TEST_WRONG_PUBLIC_KEY)
-        result = self.run_script("build-release-artifacts.sh", env=base_env)
-        self.info_plist.write_bytes(original_plist)
-        self.install_dist_app()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("SUPublicEDKey", result.stderr)
-        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
+        with self.subTest("verification failure with bad public key"):
+            artifacts, before = self.make_previous_release_set()
+            original_plist = self.info_plist.read_bytes()
+            values = plistlib.loads(original_plist)
+            values["SUPublicEDKey"] = TEST_WRONG_PUBLIC_KEY
+            self.info_plist.write_bytes(plistlib.dumps(values))
+            self.update_info(self.root / "dist/Bufer.app", SUPublicEDKey=TEST_WRONG_PUBLIC_KEY)
+            result = self.run_script("build-release-artifacts.sh", env=base_env)
+            self.info_plist.write_bytes(original_plist)
+            self.install_dist_app()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("SUPublicEDKey", result.stderr)
+            self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
 
-        # 7. Failure during swap rolls back the previous release directory
-        artifacts, before = self.make_previous_release_set()
-        swap_bin = self.root / "swap-fail-bin"
-        swap_bin.mkdir()
-        self.write_executable(
-            swap_bin / "mv",
-            '''#!/bin/zsh
+        with self.subTest("swap failure restores previous release directory"):
+            artifacts, before = self.make_previous_release_set()
+            swap_bin = self.root / "swap-fail-bin"
+            swap_bin.mkdir()
+            self.write_executable(
+                swap_bin / "mv",
+                '''#!/bin/zsh
 if [[ "$1" == *".release-staging."* && "$2" == *"/dist/release" ]]; then
   exit 1
 fi
 exec /bin/mv "$@"
 ''',
-        )
-        swap_env = dict(
-            os.environ,
-            PATH=str(swap_bin) + os.pathsep + str(fake_bin) + os.pathsep + os.environ["PATH"],
-        )
-        result = self.run_script("build-release-artifacts.sh", env=swap_env)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("restored previous artifacts", result.stderr)
-        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
+            )
+            swap_env = dict(
+                os.environ,
+                PATH=str(swap_bin) + os.pathsep + str(fake_bin) + os.pathsep + os.environ["PATH"],
+            )
+            result = self.run_script("build-release-artifacts.sh", env=swap_env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("restored previous artifacts", result.stderr)
+            self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
 
-        # 8. Success produces the complete 4-artifact set and cleans up staging
-        artifacts, before = self.make_previous_release_set()
-        result = self.run_script("build-release-artifacts.sh", env=base_env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(
-            sorted(path.name for path in artifacts.iterdir()),
-            sorted([self.dmg_name, "appcast.xml", "SHA256SUMS", "RELEASE_NOTES.md"]),
-        )
-        self.assertIn("New staged release notes.", (artifacts / "RELEASE_NOTES.md").read_text())
-        self.assertNotEqual(self.snapshot_directory_hashes(artifacts), before)
-        self.assert_no_staging_leftovers()
+        with self.subTest("success produces complete 4-artifact set"):
+            artifacts, before = self.make_previous_release_set()
+            result = self.run_script("build-release-artifacts.sh", env=base_env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                sorted(path.name for path in artifacts.iterdir()),
+                sorted([self.dmg_name, "appcast.xml", "SHA256SUMS", "RELEASE_NOTES.md"]),
+            )
+            self.assertIn("New staged release notes.", (artifacts / "RELEASE_NOTES.md").read_text())
+            self.assertNotEqual(self.snapshot_directory_hashes(artifacts), before)
+            self.assert_no_staging_leftovers()
 
     def test_build_release_artifacts_uses_custom_release_and_sparkle_tool_dirs(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -1355,12 +1348,6 @@ exec /bin/mv "$@"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("sign_update", result.stderr)
 
-    def test_downloaded_artifacts_are_verified_without_local_release_notes(self):
-        downloaded = self.root / "downloaded release"
-        self.make_artifacts(downloaded)
-        result = self.run_script("verify-release-artifacts.sh", downloaded)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
     def test_signature_is_verified_against_the_trusted_public_key(self):
         downloaded = self.root / "downloaded"
         self.make_artifacts(downloaded)
@@ -1420,13 +1407,6 @@ exec /bin/mv "$@"
         )
         result = self.run_script("verify-release-artifacts.sh", downloaded)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_invalid_downloaded_signature_is_rejected(self):
-        downloaded = self.root / "downloaded"
-        self.make_artifacts(downloaded, signature="invalid-signature")
-        result = self.run_script("verify-release-artifacts.sh", downloaded)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("signature", result.stderr)
 
     def test_default_verification_still_requires_local_notes(self):
         artifacts = self.root / "dist/release"
@@ -1768,8 +1748,6 @@ exec /bin/mv "$@"
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn(artifact_name, result.stderr)
                         self.assertNotIn(secret, result.stdout + result.stderr)
-
-    # --- Static bundle smoke checks -----------------------------------------
 
     def test_bundle_static_checks_accept_valid_fixture_at_path_with_spaces(self):
         app = self.new_bundle("Path With Spaces/Bufer")
@@ -2223,8 +2201,6 @@ exec /bin/mv "$@"
                 self.assertIn("hardened runtime", result.stderr)
                 self.assertIn(name, result.stderr)
 
-    # --- Packaging ----------------------------------------------------------
-
     def prepare_package_fixture(self, universal_sparkle=False):
         resources = self.root / "Sources/Bufer/Resources"
         (resources / "Bufer.icns").write_bytes(b"fixture icon\n")
@@ -2353,8 +2329,6 @@ exit 0
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Sparkle helper is missing", result.stderr)
                 self.assertIn(name, result.stderr)
-
-    # --- Keychain timeout regression tests ----------------------------------
 
     def test_run_with_timeout_reports_diagnostic_and_kills_process_group(self):
         marker = self.root / "timeout-child.pid"

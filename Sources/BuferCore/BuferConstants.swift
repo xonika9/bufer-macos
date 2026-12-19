@@ -1,5 +1,16 @@
+import CryptoKit
 import Darwin
 import Foundation
+
+public enum BuferHashing {
+    public static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func sha256Hex(_ string: String) -> String {
+        sha256Hex(Data(string.utf8))
+    }
+}
 
 public enum BuferPrivateDirectoryError: Error, Equatable, Sendable {
     case creationFailed(Int32)
@@ -25,8 +36,6 @@ public enum BuferConstants {
     public static let maxHistoryManifestBytes = 64 * 1024 * 1024
     public static let maxBlobBytes = maxImagePayloadBytes + 1024 * 1024
 
-    /// Resolves the real user home directory even inside a sandboxed `.appex`,
-    /// where `FileManager.default.homeDirectoryForCurrentUser` points at the sandbox container.
     public static func realHomeDirectoryURL() -> URL {
         if let passwd = getpwuid(getuid()), let directory = passwd.pointee.pw_dir {
             return URL(fileURLWithPath: String(cString: directory), isDirectory: true)
@@ -273,7 +282,7 @@ public enum BuferPrivateStorage {
 
         var data = Data()
         data.reserveCapacity(Int(fileStat.st_size))
-        var buffer = [UInt8](repeating: 0, count: 4096)
+        var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
             let bytesRead = read(descriptor, &buffer, buffer.count)
             if bytesRead > 0 {

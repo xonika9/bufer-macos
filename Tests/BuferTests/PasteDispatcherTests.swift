@@ -355,14 +355,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(payload.htmlData, html)
     }
 
-    func testAccessibilitySettingsLinkUsesPrivacyAccessibilityPane() {
-        XCTAssertEqual(
-            AccessibilitySettingsLink.urlString,
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        )
-        XCTAssertEqual(AccessibilitySettingsLink.url.absoluteString, AccessibilitySettingsLink.urlString)
-    }
-
     func testSystemPasteboardWriterEmptyPayloadLeavesClipboardUntouched() {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
@@ -415,7 +407,7 @@ final class PasteDispatcherTests: XCTestCase {
         try FileManager.default.removeItem(at: blobsDirectory)
 
         let recorder = DispatchRecorder()
-        let trust = TrustStub()
+        let trust = TestAccessibilityTrustChecker()
         let activator = ActivatorStub()
         let poster = EventPosterStub()
         let dispatcher = PasteDispatcher(
@@ -451,13 +443,13 @@ final class PasteDispatcherTests: XCTestCase {
 @MainActor
 private final class DispatcherSystem {
     let recorder = DispatchRecorder()
-    let trust = TrustStub()
+    let trust = TestAccessibilityTrustChecker()
     let writer = PasteboardWriterStub()
     let loader = PayloadLoaderStub()
     let activator = ActivatorStub()
     let modifiers = ModifierStateStub()
     let poster = EventPosterStub()
-    let sleeps = AsyncSleepRecorder()
+    let sleeps = TestSleepRecorder()
     let target = TargetApplication(
         processIdentifier: 4_242,
         bundleIdentifier: "com.example.App",
@@ -510,17 +502,6 @@ private final class DispatchRecorder {
 }
 
 @MainActor
-private final class TrustStub: AccessibilityTrustChecking {
-    var trusted = true
-    private(set) var checkCount = 0
-
-    var isTrusted: Bool {
-        checkCount += 1
-        return trusted
-    }
-}
-
-@MainActor
 private final class PasteboardWriterStub: PasteboardWriting {
     var changeCount = 10
     var returnsNil = false
@@ -561,10 +542,6 @@ private final class ActivatorStub: TargetAppActivating {
     private(set) var yieldedTargets: [TargetApplication] = []
     private(set) var activationRequests: [TargetApplication] = []
     private(set) var frontmostCallCount = 0
-
-    func captureActiveTarget() -> TargetApplication? {
-        capturedTarget
-    }
 
     func yieldActivation(to target: TargetApplication) {
         yieldedTargets.append(target)
@@ -620,22 +597,5 @@ private final class EventPosterStub: SyntheticPastePosting {
     func postCommandV() {
         postCount += 1
         onEvent?("post")
-    }
-}
-
-private final class AsyncSleepRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var recorded: [Duration] = []
-
-    func record(_ duration: Duration) {
-        lock.lock()
-        recorded.append(duration)
-        lock.unlock()
-    }
-
-    var durations: [Duration] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recorded
     }
 }

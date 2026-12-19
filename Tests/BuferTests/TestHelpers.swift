@@ -1,8 +1,10 @@
+import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
 import XCTest
+@testable import Bufer
 @testable import BuferCore
 
 func makeTestDirectory(prefix: String = "BuferTests") throws -> URL {
@@ -72,6 +74,15 @@ func makeTestJPEG(width: Int = 40, height: Int = 30) -> Data {
     makeTestImageData(width: width, height: height, type: "public.jpeg" as CFString)
 }
 
+func makeOversizedDecodablePNG() -> Data {
+    var data = makeTestPNG(width: 16, height: 16)
+    let padding = BuferConstants.maxImagePayloadBytes - data.count + 1
+    data.append(Data(count: padding))
+    let source = CGImageSourceCreateWithData(data as CFData, nil)
+    XCTAssertNotNil(source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+    return data
+}
+
 func fixedCalendar() -> Calendar {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -137,8 +148,8 @@ func makeItem(
 class TemporaryDirectoryTestCase: XCTestCase {
     private var createdDirectories: [URL] = []
 
-    func makeDirectory() throws -> URL {
-        let url = try makeTestDirectory()
+    func makeDirectory(prefix: String = "BuferTests") throws -> URL {
+        let url = try makeTestDirectory(prefix: prefix)
         createdDirectories.append(url)
         return url
     }
@@ -149,5 +160,88 @@ class TemporaryDirectoryTestCase: XCTestCase {
         }
         createdDirectories.removeAll()
         super.tearDown()
+    }
+}
+
+@MainActor
+final class TestPasteboardReader: PasteboardReading {
+    var changeCount = 0
+    var accessBehavior: NSPasteboard.AccessBehavior = .alwaysAllow
+    var snapshot = PasteboardSnapshot()
+    var itemTypesValue: [[String]] = [["public.utf8-plain-text"]]
+
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool
+    ) -> PasteboardReadOutcome {
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        let flattenedTypes = itemTypesValue.flatMap { $0 }
+        if shouldIgnore(flattenedTypes) {
+            return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
+        }
+        var result = snapshot
+        if result.sourceApp == nil {
+            result.sourceApp = sourceApp
+        }
+        guard changeCount == expectedChangeCount else {
+            return .changeCountMismatch
+        }
+        return .snapshot(result)
+    }
+}
+
+@MainActor
+final class TestFrontmostAppProvider: FrontmostAppProviding {
+    var frontmostApp: ClipboardSourceApp?
+}
+
+@MainActor
+final class TestAccessibilityTrustChecker: AccessibilityTrustChecking {
+    var trusted: Bool
+    private(set) var checkCount = 0
+    private(set) var promptCount = 0
+
+    init(trusted: Bool = true) {
+        self.trusted = trusted
+    }
+
+    var isTrusted: Bool {
+        checkCount += 1
+        return trusted
+    }
+
+    func requestTrustPrompt() {
+        promptCount += 1
+    }
+}
+
+@MainActor
+final class TestURLOpener: URLOpening {
+    private(set) var openedURLs: [URL] = []
+
+    @discardableResult
+    func open(_ url: URL) -> Bool {
+        openedURLs.append(url)
+        return true
+    }
+}
+
+final class TestSleepRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Duration] = []
+
+    func record(_ duration: Duration) {
+        lock.lock()
+        recorded.append(duration)
+        lock.unlock()
+    }
+
+    var durations: [Duration] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
     }
 }

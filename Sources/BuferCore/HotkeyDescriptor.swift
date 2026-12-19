@@ -61,12 +61,6 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
         self.carbonModifiers = carbonModifiers
     }
 
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(keyCode, forKey: .keyCode)
-        try container.encode(carbonModifiers, forKey: .carbonModifiers)
-    }
-
     public var modifierSymbols: String {
         var symbols = ""
         if carbonModifiers & Self.commandKey != 0 {

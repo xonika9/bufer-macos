@@ -2,124 +2,6 @@ import AppKit
 import BuferCore
 import Foundation
 import Observation
-import UniformTypeIdentifiers
-
-@MainActor
-protocol FileRevealing: AnyObject {
-    func reveal(files: [URL])
-}
-
-@MainActor
-final class SystemFileRevealer: FileRevealing {
-    private let workspace: NSWorkspace
-
-    init(workspace: NSWorkspace = .shared) {
-        self.workspace = workspace
-    }
-
-    func reveal(files: [URL]) {
-        guard !files.isEmpty else {
-            return
-        }
-        workspace.activateFileViewerSelecting(files)
-    }
-}
-
-@MainActor
-protocol ImageSaving: AnyObject {
-    func savePNG(_ data: Data, suggestedName: String) -> Bool
-}
-
-@MainActor
-final class SystemImageSaver: ImageSaving {
-    func savePNG(_ data: Data, suggestedName: String) -> Bool {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = suggestedName.hasSuffix(".png")
-            ? suggestedName
-            : "\(suggestedName).png"
-        guard panel.runModal() == .OK, let destination = panel.url else {
-            return false
-        }
-        do {
-            try data.write(to: destination, options: .atomic)
-            return true
-        } catch {
-            return false
-        }
-    }
-}
-
-@MainActor
-protocol ImageAnnotating: AnyObject {
-    @discardableResult
-    func openInPreview(_ data: Data, suggestedName: String) -> Bool
-}
-
-@MainActor
-final class SystemImageAnnotator: ImageAnnotating {
-    private let workspace: NSWorkspace
-    private let fileManager: FileManager
-
-    init(workspace: NSWorkspace = .shared, fileManager: FileManager = .default) {
-        self.workspace = workspace
-        self.fileManager = fileManager
-    }
-
-    @discardableResult
-    func openInPreview(_ data: Data, suggestedName: String) -> Bool {
-        guard !data.isEmpty else {
-            return false
-        }
-        let tempDir = fileManager.temporaryDirectory.appendingPathComponent("bufer-preview", isDirectory: true)
-        do {
-            try fileManager.createDirectory(
-                at: tempDir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            let safeBase = Self.sanitizedFilename(suggestedName)
-            let uniqueSuffix = String(UUID().uuidString.prefix(8))
-            let fileURL = tempDir.appendingPathComponent("\(safeBase)-\(uniqueSuffix).png", isDirectory: false)
-            try data.write(to: fileURL, options: .atomic)
-            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-
-            if let previewURL = workspace.urlForApplication(withBundleIdentifier: "com.apple.Preview") {
-                workspace.open([fileURL], withApplicationAt: previewURL, configuration: NSWorkspace.OpenConfiguration())
-                return true
-            }
-            return workspace.open(fileURL)
-        } catch {
-            return false
-        }
-    }
-
-    private static func sanitizedFilename(_ raw: String) -> String {
-        let filtered = raw.unicodeScalars.map { scalar -> Character in
-            let isAllowed = (scalar >= "A" && scalar <= "Z")
-                || (scalar >= "a" && scalar <= "z")
-                || (scalar >= "0" && scalar <= "9")
-                || scalar == "-" || scalar == "_"
-            return isAllowed ? Character(scalar) : "-"
-        }
-        let collapsed = String(filtered).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return collapsed.isEmpty ? "Bufer-Image" : String(collapsed.prefix(48))
-    }
-}
-
-@MainActor
-protocol ItemSharing: AnyObject {
-    @discardableResult
-    func share(items: [Any]) -> Bool
-}
-
-@MainActor
-final class NoopItemSharer: ItemSharing {
-    func share(items: [Any]) -> Bool {
-        false
-    }
-}
 
 enum RecentDeleteWindow: String, CaseIterable, Identifiable, Sendable {
     case fiveMinutes
@@ -206,10 +88,6 @@ struct HistoryActionItem: Identifiable, Equatable {
 
     var id: String {
         kind.rawValue
-    }
-
-    var shortcutDisplay: String {
-        shortcutKeys.joined(separator: " ")
     }
 }
 
@@ -327,28 +205,15 @@ final class HistoryViewModel {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let configProvider: () -> BuferConfig
 
-    @ObservationIgnored private var thumbnailCache: [UUID: NSImage] = [:]
-    @ObservationIgnored private let fullImageCache: NSCache<NSUUID, NSImage> = {
-        let cache = NSCache<NSUUID, NSImage>()
-        cache.countLimit = 8
-        cache.totalCostLimit = 64 * 1024 * 1024
-        return cache
-    }()
-    @ObservationIgnored private var fullImageCacheKeys: Set<UUID> = []
-    @ObservationIgnored private let linkPreviewImageCache: NSCache<NSUUID, NSImage> = {
-        let cache = NSCache<NSUUID, NSImage>()
-        cache.countLimit = 12
-        cache.totalCostLimit = 32 * 1024 * 1024
-        return cache
-    }()
-    @ObservationIgnored private var linkPreviewImageCacheKeys: Set<UUID> = []
-    @ObservationIgnored private var linkFaviconCache: [UUID: NSImage] = [:]
+    @ObservationIgnored private let mediaCache: HistoryMediaCache
+    @ObservationIgnored private var flatItemIndexByID: [UUID: Int] = [:]
+    @ObservationIgnored private var sectionStartOffsets: [HistorySection.ID: Int] = [:]
     @ObservationIgnored private var attemptedLinkMetadataIDs: Set<UUID> = []
     @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var appIconCache: [String: NSImage] = [:]
-    @ObservationIgnored private var fileTextPreviewCache: [UUID: String?] = [:]
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
     @ObservationIgnored private var suppressesFilterReload = false
+
+    private(set) var flatItems: [ClipboardItem] = []
 
     init(
         store: HistoryStore,
@@ -366,6 +231,7 @@ final class HistoryViewModel {
         configProvider: @escaping () -> BuferConfig = { .default }
     ) {
         self.store = store
+        self.mediaCache = HistoryMediaCache(store: store)
         self.accessibilityChecker = accessibilityChecker
         self.pasteDispatcher = pasteDispatcher ?? PasteDispatcher(trustChecker: accessibilityChecker)
         self.urlOpener = urlOpener
@@ -386,20 +252,21 @@ final class HistoryViewModel {
 
     // MARK: - Derived state
 
-    var flatItems: [ClipboardItem] {
-        sections.flatMap(\.items)
+    func sectionStartOffset(for sectionID: HistorySection.ID) -> Int {
+        sectionStartOffsets[sectionID] ?? 0
     }
 
     var selectedItem: ClipboardItem? {
-        guard let selectedItemID else {
+        guard let selectedItemID,
+              let index = flatItemIndexByID[selectedItemID],
+              flatItems.indices.contains(index) else {
             return nil
         }
-        for section in sections {
-            if let match = section.items.first(where: { $0.id == selectedItemID }) {
-                return match
-            }
-        }
-        return nil
+        return flatItems[index]
+    }
+
+    var hasAvailableActions: Bool {
+        selectedItem != nil || totalItemCount > 0
     }
 
     var suppressesAutoDismiss: Bool {
@@ -761,18 +628,8 @@ final class HistoryViewModel {
     func reloadItems() {
         let allItems = store.items
         let validIDs = Set(allItems.map(\.id))
-        thumbnailCache = thumbnailCache.filter { validIDs.contains($0.key) }
-        linkFaviconCache = linkFaviconCache.filter { validIDs.contains($0.key) }
-        fileTextPreviewCache = fileTextPreviewCache.filter { validIDs.contains($0.key) }
+        mediaCache.prune(keeping: allItems, activeTargetBundleID: targetApplication?.bundleIdentifier)
         attemptedLinkMetadataIDs.formIntersection(validIDs)
-        for id in fullImageCacheKeys where !validIDs.contains(id) {
-            fullImageCache.removeObject(forKey: id as NSUUID)
-        }
-        fullImageCacheKeys.formIntersection(validIDs)
-        for id in linkPreviewImageCacheKeys where !validIDs.contains(id) {
-            linkPreviewImageCache.removeObject(forKey: id as NSUUID)
-        }
-        linkPreviewImageCacheKeys.formIntersection(validIDs)
         for (id, task) in inFlightLinkMetadataTasks where !validIDs.contains(id) {
             task.cancel()
             inFlightLinkMetadataTasks.removeValue(forKey: id)
@@ -787,36 +644,43 @@ final class HistoryViewModel {
             calendar: calendar
         )
 
-        let items = flatItems
-        if let currentID = selectedItemID, items.contains(where: { $0.id == currentID }) {
-            // Keep the current selection when it is still visible.
-        } else if let first = items.first {
-            selectedItemID = first.id
-        } else {
-            selectedItemID = nil
+        var flattened: [ClipboardItem] = []
+        flattened.reserveCapacity(allItems.count)
+        var indexByID: [UUID: Int] = [:]
+        var offsets: [HistorySection.ID: Int] = [:]
+        for section in sections {
+            offsets[section.id] = flattened.count
+            for item in section.items {
+                indexByID[item.id] = flattened.count
+                flattened.append(item)
+            }
+        }
+        flatItems = flattened
+        flatItemIndexByID = indexByID
+        sectionStartOffsets = offsets
+
+        if selectedItemID.flatMap({ flatItemIndexByID[$0] }) == nil {
+            selectedItemID = flattened.first?.id
         }
         clampActionSelection()
-        prefetchLinkMetadata(for: items)
+        prefetchLinkMetadata(for: flattened)
     }
 
     func moveSelection(delta: Int) {
-        let items = flatItems
-        guard !items.isEmpty else {
+        guard !flatItems.isEmpty else {
             selectedItemID = nil
             return
         }
-        guard let currentIndex = items.firstIndex(where: { $0.id == selectedItemID }) else {
-            selectedItemID = (delta < 0 ? items.last : items.first)?.id
+        guard let selectedItemID, let currentIndex = flatItemIndexByID[selectedItemID] else {
+            self.selectedItemID = (delta < 0 ? flatItems.last : flatItems.first)?.id
             return
         }
-        let nextIndex = min(max(currentIndex + delta, 0), items.count - 1)
-        selectedItemID = items[nextIndex].id
+        let nextIndex = min(max(currentIndex + delta, 0), flatItems.count - 1)
+        self.selectedItemID = flatItems[nextIndex].id
     }
 
     func selectItem(_ id: UUID) {
-        guard sections.contains(where: { section in
-            section.items.contains(where: { $0.id == id })
-        }) else {
+        guard flatItemIndexByID[id] != nil else {
             return
         }
         selectedItemID = id
@@ -945,25 +809,24 @@ final class HistoryViewModel {
         attemptedLinkMetadataIDs.insert(item.id)
         let itemID = item.id
         let store = self.store
-        let nowProvider = self.now
-        let task = Task { [weak self] in
+        let task = Task.detached(priority: .utility) { [weak self] in
             let fetched = await fetcher.fetchMetadata(for: urlString)
             guard !Task.isCancelled else { return }
             if let fetched, !fetched.isEmpty {
+                let fetchedAt = await MainActor.run { self?.now() ?? Date() }
+                guard !Task.isCancelled else { return }
                 _ = try? store.updateLinkMetadata(
                     id: itemID,
                     pageTitle: fetched.pageTitle,
                     previewImageData: fetched.previewImageData,
                     faviconData: fetched.faviconData,
-                    fetchedAt: nowProvider()
+                    fetchedAt: fetchedAt
                 )
             }
             await MainActor.run {
                 guard let self else { return }
                 self.inFlightLinkMetadataTasks.removeValue(forKey: itemID)
-                self.linkPreviewImageCache.removeObject(forKey: itemID as NSUUID)
-                self.linkPreviewImageCacheKeys.remove(itemID)
-                self.linkFaviconCache.removeValue(forKey: itemID)
+                self.mediaCache.invalidateLinkMetadata(for: itemID)
                 if fetched != nil {
                     self.reloadItems()
                 }
@@ -987,198 +850,57 @@ final class HistoryViewModel {
     }
 
     func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
-        guard item.linkMetadata?.previewImageFilename != nil else {
-            return nil
-        }
-        let key = item.id as NSUUID
-        if let cached = linkPreviewImageCache.object(forKey: key) {
-            return cached
-        }
-        guard let data = store.readLinkPreviewImageData(for: item),
-              let image = NSImage(data: data) else {
-            return nil
-        }
-        linkPreviewImageCache.setObject(image, forKey: key, cost: Self.decodedByteCost(of: image))
-        linkPreviewImageCacheKeys.insert(item.id)
-        return image
+        mediaCache.linkPreviewImage(for: item)
     }
 
     func linkFavicon(for item: ClipboardItem) -> NSImage? {
-        guard item.linkMetadata?.faviconFilename != nil else {
-            return nil
-        }
-        if let cached = linkFaviconCache[item.id] {
-            return cached
-        }
-        guard let data = store.readLinkFaviconData(for: item),
-              let image = NSImage(data: data) else {
-            return nil
-        }
-        linkFaviconCache[item.id] = image
-        return image
+        mediaCache.linkFavicon(for: item)
     }
 
     // MARK: - Caches
 
     func thumbnailImage(for item: ClipboardItem) -> NSImage? {
-        if let cached = thumbnailCache[item.id] {
-            return cached
-        }
-        let data = store.readThumbnailData(for: item) ?? store.readImageData(for: item)
-        guard let data, let image = NSImage(data: data) else {
-            return nil
-        }
-        thumbnailCache[item.id] = image
-        return image
+        mediaCache.thumbnailImage(for: item)
     }
 
     func fullImage(for item: ClipboardItem) -> NSImage? {
-        let key = item.id as NSUUID
-        if let cached = fullImageCache.object(forKey: key) {
-            return cached
-        }
-        guard let data = store.readImageData(for: item), let image = NSImage(data: data) else {
-            return nil
-        }
-        fullImageCache.setObject(image, forKey: key, cost: Self.decodedByteCost(of: image))
-        fullImageCacheKeys.insert(item.id)
-        return image
+        mediaCache.fullImage(for: item)
+    }
+
+    func filePreviewImage(for item: ClipboardItem) -> NSImage? {
+        mediaCache.filePreviewImage(for: item)
     }
 
     func releaseFullImageCache() {
-        fullImageCache.removeAllObjects()
-        fullImageCacheKeys.removeAll()
-        linkPreviewImageCache.removeAllObjects()
-        linkPreviewImageCacheKeys.removeAll()
-    }
-
-    private static func decodedByteCost(of image: NSImage) -> Int {
-        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            return max(1, cgImage.width * cgImage.height * 4)
-        }
-        return max(1, Int(image.size.width * image.size.height * 4))
+        mediaCache.releaseLargeImages()
     }
 
     func fileIcon(for item: ClipboardItem) -> NSImage? {
-        guard item.type == .file, let first = item.files.first else {
-            return nil
-        }
-        return cachedFileIcon(forPath: first.path)
+        mediaCache.fileIcon(for: item)
     }
 
     func fileIcon(forPath path: String) -> NSImage {
-        cachedFileIcon(forPath: path) ?? NSWorkspace.shared.icon(forFile: path)
+        mediaCache.fileIcon(forPath: path)
     }
 
     func appIcon(for sourceApp: ClipboardSourceApp?) -> NSImage? {
-        guard let bundleIdentifier = sourceApp?.bundleIdentifier, !bundleIdentifier.isEmpty else {
-            return nil
-        }
-        if let cached = appIconCache[bundleIdentifier] {
-            return cached
-        }
-        let workspace = NSWorkspace.shared
-        guard let appURL = workspace.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
-            return nil
-        }
-        let icon = workspace.icon(forFile: appURL.path)
-        appIconCache[bundleIdentifier] = icon
-        return icon
+        mediaCache.appIcon(for: sourceApp)
     }
 
     func clearCaches() {
-        thumbnailCache.removeAll()
-        linkFaviconCache.removeAll()
-        fileTextPreviewCache.removeAll()
-        releaseFullImageCache()
-        appIconCache.removeAll()
+        mediaCache.clearAll()
     }
 
     func fileTextPreview(for item: ClipboardItem) -> String? {
-        guard item.type == .file, item.files.count == 1, let file = item.files.first else {
-            return nil
-        }
-        if let cached = fileTextPreviewCache[item.id] {
-            return cached
-        }
-        let preview = Self.readTextFilePreview(atPath: file.path)
-        fileTextPreviewCache[item.id] = preview
-        return preview
-    }
-
-    private static let previewableTextExtensions: Set<String> = [
-        "txt", "md", "markdown", "json", "yaml", "yml", "toml", "xml", "html", "htm",
-        "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "swift", "py", "rb",
-        "go", "rs", "c", "h", "cpp", "hpp", "m", "mm", "java", "kt", "sh", "zsh",
-        "bash", "fish", "sql", "csv", "tsv", "ini", "conf", "cfg", "env", "log",
-        "gitignore", "dockerfile", "makefile", "strings", "plist"
-    ]
-
-    private static func readTextFilePreview(atPath path: String) -> String? {
-        let url = URL(fileURLWithPath: path)
-        let ext = url.pathExtension.lowercased()
-        let baseName = url.lastPathComponent.lowercased()
-        let isKnownTextName = previewableTextExtensions.contains(ext)
-            || baseName == "readme" || baseName == "license" || baseName == "makefile"
-            || baseName == "dockerfile" || baseName == "agents.md"
-        guard isKnownTextName else {
-            return nil
-        }
-
-        let fd = Darwin.open(path, O_RDONLY)
-        guard fd >= 0 else {
-            return nil
-        }
-        defer { Darwin.close(fd) }
-
-        var info = stat()
-        guard fstat(fd, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_size > 0,
-              info.st_size <= 512 * 1024 else {
-            return nil
-        }
-
-        let maxBytes = min(Int(info.st_size), 8 * 1024)
-        var buffer = [UInt8](repeating: 0, count: maxBytes)
-        let bytesRead = Darwin.read(fd, &buffer, maxBytes)
-        guard bytesRead > 0 else {
-            return nil
-        }
-        let slice = buffer.prefix(bytesRead)
-        guard !slice.contains(0) else {
-            return nil
-        }
-        guard let decoded = String(bytes: slice, encoding: .utf8) else {
-            return nil
-        }
-        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : decoded
+        mediaCache.fileTextPreview(for: item)
     }
 
     var cachedThumbnailCount: Int {
-        thumbnailCache.count
+        mediaCache.cachedThumbnailCount
     }
 
     var cachedImageCount: Int {
-        fullImageCacheKeys.filter { fullImageCache.object(forKey: $0 as NSUUID) != nil }.count
-    }
-
-    var cachedAppIconCount: Int {
-        appIconCache.count
-    }
-
-    private func cachedFileIcon(forPath path: String) -> NSImage? {
-        let key = "file:\(path)"
-        if let cached = appIconCache[key] {
-            return cached
-        }
-        guard FileManager.default.fileExists(atPath: path) else {
-            return nil
-        }
-        let icon = NSWorkspace.shared.icon(forFile: path)
-        appIconCache[key] = icon
-        return icon
+        mediaCache.cachedImageCount
     }
 
     // MARK: - Actions menu
@@ -1191,7 +913,7 @@ final class HistoryViewModel {
             return
         }
         isFilterMenuOpen = false
-        guard !availableActions.isEmpty else {
+        guard hasAvailableActions else {
             isActionsMenuOpen = false
             selectedActionIndex = 0
             return
@@ -1357,15 +1079,7 @@ final class HistoryViewModel {
         }
         isActionsMenuOpen = false
         actionSearchQuery = ""
-        let baseName: String
-        if item.hasCustomTitle {
-            baseName = item.displayTitle
-        } else if let image = item.image {
-            baseName = "Bufer-\(image.width)x\(image.height)"
-        } else {
-            baseName = "Bufer-Image"
-        }
-        return imageAnnotator.openInPreview(data, suggestedName: baseName)
+        return imageAnnotator.openInPreview(data, suggestedName: suggestedImageBaseName(for: item))
     }
 
     @discardableResult
@@ -1444,15 +1158,33 @@ final class HistoryViewModel {
 
     @discardableResult
     func performCopyTextFromImage() async -> String? {
+        await performImageExtraction(
+            emptyMessage: appLocalized("status.ocr.noText", fallback: "No text found in image"),
+            extract: { await self.imageTextExtractor.extractText(from: $0) }
+        )
+    }
+
+    @discardableResult
+    func performCopyTextFromQRCode() async -> String? {
+        await performImageExtraction(
+            emptyMessage: appLocalized("status.qr.none", fallback: "No QR code found in image"),
+            extract: { await self.imageTextExtractor.extractQRCode(from: $0) }
+        )
+    }
+
+    private func performImageExtraction(
+        emptyMessage: String,
+        extract: (Data) async -> String?
+    ) async -> String? {
         guard let item = selectedItem, item.type == .image,
               let imageData = store.readImageData(for: item) else {
-            showStatusBanner(appLocalized("status.ocr.noText", fallback: "No text found in image"))
+            showStatusBanner(emptyMessage)
             return nil
         }
         isActionsMenuOpen = false
-        guard let extracted = await imageTextExtractor.extractText(from: imageData),
+        guard let extracted = await extract(imageData),
               !extracted.isEmpty else {
-            showStatusBanner(appLocalized("status.ocr.noText", fallback: "No text found in image"))
+            showStatusBanner(emptyMessage)
             return nil
         }
         recordDerivedText(extracted)
@@ -1460,22 +1192,14 @@ final class HistoryViewModel {
         return extracted
     }
 
-    @discardableResult
-    func performCopyTextFromQRCode() async -> String? {
-        guard let item = selectedItem, item.type == .image,
-              let imageData = store.readImageData(for: item) else {
-            showStatusBanner(appLocalized("status.qr.none", fallback: "No QR code found in image"))
-            return nil
+    private func suggestedImageBaseName(for item: ClipboardItem) -> String {
+        if item.hasCustomTitle {
+            return item.displayTitle
         }
-        isActionsMenuOpen = false
-        guard let extracted = await imageTextExtractor.extractQRCode(from: imageData),
-              !extracted.isEmpty else {
-            showStatusBanner(appLocalized("status.qr.none", fallback: "No QR code found in image"))
-            return nil
+        if let image = item.image {
+            return "Bufer-\(image.width)x\(image.height)"
         }
-        recordDerivedText(extracted)
-        _ = await pasteDispatcher.copyText(extracted, target: targetApplication)
-        return extracted
+        return "Bufer-Image"
     }
 
     private func recordDerivedText(_ text: String) {
@@ -1504,17 +1228,9 @@ final class HistoryViewModel {
             return false
         }
         isActionsMenuOpen = false
-        let baseName: String
-        if item.hasCustomTitle {
-            baseName = item.displayTitle
-        } else if let image = item.image {
-            baseName = "Bufer-\(image.width)x\(image.height)"
-        } else {
-            baseName = "Bufer-Image"
-        }
         isSavePanelPresented = true
         defer { isSavePanelPresented = false }
-        let saved = imageSaver.savePNG(data, suggestedName: baseName)
+        let saved = imageSaver.savePNG(data, suggestedName: suggestedImageBaseName(for: item))
         if saved {
             showStatusBanner(appLocalized("status.image.saved", fallback: "Image saved"))
         }
@@ -1601,9 +1317,7 @@ final class HistoryViewModel {
             return false
         }
         attemptedLinkMetadataIDs.remove(item.id)
-        linkPreviewImageCache.removeObject(forKey: item.id as NSUUID)
-        linkPreviewImageCacheKeys.remove(item.id)
-        linkFaviconCache.removeValue(forKey: item.id)
+        mediaCache.invalidateLinkMetadata(for: item.id)
         reloadItems()
         requestSearchFocus()
         return true
@@ -1686,19 +1400,17 @@ final class HistoryViewModel {
             return
         }
         isActionsMenuOpen = false
-        let oldIndex = flatItems.firstIndex(where: { $0.id == item.id }) ?? 0
+        let oldIndex = flatItemIndexByID[item.id] ?? 0
         do {
             _ = try store.delete(id: item.id)
         } catch {
             return
         }
-        clearCaches()
         selectedItemID = nil
         reloadItems()
-        let remaining = flatItems
-        if !remaining.isEmpty {
-            let targetIndex = min(oldIndex, remaining.count - 1)
-            selectedItemID = remaining[targetIndex].id
+        if !flatItems.isEmpty {
+            let targetIndex = min(oldIndex, flatItems.count - 1)
+            selectedItemID = flatItems[targetIndex].id
         }
         clampActionSelection()
     }

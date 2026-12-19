@@ -67,7 +67,9 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
 public enum ColorParser {
     public static func parse(_ raw: String) -> ColorPayload? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= 128,
+              !trimmed.contains(where: \.isNewline) else {
             return nil
         }
 
@@ -219,7 +221,7 @@ public enum ColorParser {
         if let slashIndex = inner.firstIndex(of: "/") {
             colorPart = String(inner[..<slashIndex])
             let alphaPart = String(inner[inner.index(after: slashIndex)...])
-            guard !alphaPart.contains("/"), let parsedAlpha = parseAlpha(alphaPart) else {
+            guard !alphaPart.contains("/"), let parsedAlpha = parseUnitValue(alphaPart) else {
                 return nil
             }
             alpha = parsedAlpha
@@ -233,7 +235,7 @@ public enum ColorParser {
             return nil
         }
 
-        guard let lightness = parseOKLCHLightness(tokens[0]),
+        guard let lightness = parseUnitValue(tokens[0]),
               let chroma = parseOKLCHChroma(tokens[1]),
               let hue = parseAngleDegrees(tokens[2]) else {
             return nil
@@ -247,17 +249,6 @@ public enum ColorParser {
             alpha: alpha,
             rawValue: raw
         )
-    }
-
-    private static func parseOKLCHLightness(_ token: String) -> Double? {
-        let trimmed = token.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasSuffix("%") {
-            return parsePercentage(trimmed)
-        }
-        guard let value = Double(trimmed), value.isFinite, (0...1).contains(value) else {
-            return nil
-        }
-        return value
     }
 
     private static func parseOKLCHChroma(_ token: String) -> Double? {
@@ -320,7 +311,7 @@ public enum ColorParser {
         guard hasAlpha else {
             return 1
         }
-        return parseAlpha(tokens[3])
+        return parseUnitValue(tokens[3])
     }
 
     private static func splitArguments(_ inner: String) -> [String] {
@@ -354,7 +345,7 @@ public enum ColorParser {
         return value / 100
     }
 
-    private static func parseAlpha(_ token: String) -> Double? {
+    private static func parseUnitValue(_ token: String) -> Double? {
         let trimmed = token.trimmingCharacters(in: .whitespaces)
         if trimmed.hasSuffix("%") {
             return parsePercentage(trimmed)

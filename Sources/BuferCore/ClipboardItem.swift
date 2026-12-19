@@ -36,22 +36,7 @@ public enum ClipboardFilterType: String, Codable, CaseIterable, Sendable, Equata
     }
 
     public func matches(_ type: ClipboardItemType) -> Bool {
-        switch self {
-        case .all:
-            return true
-        case .text:
-            return type == .text
-        case .link:
-            return type == .link
-        case .email:
-            return type == .email
-        case .image:
-            return type == .image
-        case .file:
-            return type == .file
-        case .color:
-            return type == .color
-        }
+        self == .all || self == Self(itemType: type)
     }
 }
 

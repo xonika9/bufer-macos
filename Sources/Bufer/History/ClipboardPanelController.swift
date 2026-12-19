@@ -34,7 +34,7 @@ final class ClipboardHistoryPanel: NSPanel {
 }
 
 @MainActor
-private final class PanelCloser {
+final class PanelCloser {
     weak var controller: ClipboardPanelController?
 
     func close() {
@@ -187,14 +187,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         self.suspendedPreviousApplication = previousApplication
         let target = previousApplication.map { TargetApplication(runningApplication: $0) }
         viewModel.prepareForPresentation(target: target)
-        applyAppearance(appearanceMode)
-        positionPanel()
-        panel.invalidateShadow()
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        installKeyMonitor()
-        installOutsideClickMonitor()
-        installResignActiveObserver()
+        presentPanel()
         viewModel.requestSearchFocus()
     }
 
@@ -205,6 +198,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         if let prev = previousApplication {
             viewModel.setTargetApplication(TargetApplication(runningApplication: prev))
         }
+        presentPanel()
+    }
+
+    private func presentPanel() {
         applyAppearance(appearanceMode)
         positionPanel()
         panel.invalidateShadow()
@@ -273,20 +270,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
         hasPendingOriginSave = false
         onPanelOriginChanged?(savedPanelOrigin)
-    }
-
-    func resetPanelPosition() {
-        pendingOriginSaveTask?.cancel()
-        pendingOriginSaveTask = nil
-        hasPendingOriginSave = false
-        if savedPanelOrigin != nil {
-            savedPanelOrigin = nil
-            onPanelOriginChanged?(nil)
-        }
-        if panel.isVisible {
-            positionPanel()
-            panel.invalidateShadow()
-        }
     }
 
     func toggle(previousApplication: NSRunningApplication?) {
@@ -605,8 +588,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         case openSettings
     }
 
-    /// Shared keyboard router used across normal mode, filter menu, actions menu,
-    /// Quick Look, and inline editors. Returns `true` when the event was consumed.
     func handlePanelKeyDown(
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags,

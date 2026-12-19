@@ -1,8 +1,5 @@
 #!/bin/zsh
 
-# Shared release facts. Sourced by the other release scripts so the canonical
-# version, the update channel and the tool paths are defined in one place.
-
 set -euo pipefail
 
 release_repo_root=${0:A:h:h}
@@ -32,7 +29,6 @@ dmg_path="$release_dir/$dmg_name"
 appcast_path="$release_dir/appcast.xml"
 checksums_path="$release_dir/SHA256SUMS"
 release_notes_path="$release_dir/RELEASE_NOTES.md"
-sparkle_notes_path="$release_dir/Bufer-$canonical_version.md"
 
 sparkle_tools=${BUFER_SPARKLE_TOOLS_DIR:-"$release_repo_root/.build/artifacts/sparkle/Sparkle/bin"}
 keychain_timeout_seconds=${BUFER_KEYCHAIN_TIMEOUT_SECONDS:-20}

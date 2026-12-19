@@ -705,12 +705,10 @@ private enum FormatSpecifierValidator {
 
             let explicitPosition = try consumePositionalIndex(specStart: specStart)
 
-            // Flags
             while index < end, isFlag(scalars[index]) {
                 index = scalars.index(after: index)
             }
 
-            // Width
             if index < end, scalars[index] == "*" {
                 index = scalars.index(after: index)
                 let widthPosition = try consumePositionalIndex(specStart: specStart)
@@ -721,7 +719,6 @@ private enum FormatSpecifierValidator {
                 }
             }
 
-            // Precision
             if index < end, scalars[index] == "." {
                 index = scalars.index(after: index)
                 if index < end, scalars[index] == "*" {
@@ -735,10 +732,8 @@ private enum FormatSpecifierValidator {
                 }
             }
 
-            // Length modifier
             let length = consumeLengthModifier(in: scalars, index: &index)
 
-            // Conversion specifier
             guard index < end else {
                 throw ValidationError.malformedSpecifier(String(scalars[specStart..<index]))
             }

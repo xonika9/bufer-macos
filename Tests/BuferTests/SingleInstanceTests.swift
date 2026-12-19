@@ -46,7 +46,7 @@ final class InstanceLockTests: XCTestCase {
     func testFlockRetriesOnEINTR() throws {
         let root = try makeTestDirectory(prefix: "BuferLockEINTR")
         defer { removeTestDirectory(root) }
-        let attempts = LockAttemptCounter()
+        let attempts = LockedCounter()
         let lock = InstanceLock(url: root.appendingPathComponent("instance.lock")) { descriptor, operation in
             if attempts.increment() <= 2 {
                 errno = EINTR
@@ -227,10 +227,10 @@ final class DistributedActivationChannelTests: XCTestCase {
         XCTAssertNil(posted.object)
         XCTAssertNil(posted.userInfo)
         XCTAssertTrue(posted.deliverImmediately)
-        XCTAssertEqual(received.value, 0)
+        XCTAssertEqual(received.count, 0)
 
         center.deliver(name)
-        XCTAssertEqual(received.value, 1)
+        XCTAssertEqual(received.count, 1)
     }
 }
 
@@ -271,7 +271,7 @@ final class SingleInstanceGateTests: XCTestCase {
         XCTAssertEqual(primary.claimSession(), .primary)
 
         let secondaryChannel = ActivationChannelSpy()
-        let sleeps = SleepDurationRecorder()
+        let sleeps = TestSleepRecorder()
         let secondary = makeGate(
             channel: secondaryChannel,
             lockURL: lockURL,
@@ -321,10 +321,11 @@ private func makeGate(
     )
 }
 
-private final class LockAttemptCounter: @unchecked Sendable {
+private final class LockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
 
+    @discardableResult
     func increment() -> Int {
         lock.lock()
         defer { lock.unlock() }
@@ -336,40 +337,6 @@ private final class LockAttemptCounter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
-    }
-}
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedValue = 0
-
-    func increment() {
-        lock.lock()
-        storedValue += 1
-        lock.unlock()
-    }
-
-    var value: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedValue
-    }
-}
-
-private final class SleepDurationRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var recorded: [Duration] = []
-
-    func record(_ duration: Duration) {
-        lock.lock()
-        recorded.append(duration)
-        lock.unlock()
-    }
-
-    var durations: [Duration] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recorded
     }
 }
 

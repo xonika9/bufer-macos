@@ -1,4 +1,3 @@
-import AppKit
 import BuferCore
 import Carbon
 import Foundation
@@ -161,6 +160,29 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(spy.unregisterRequests, [oldID])
     }
 
+    func testWakePreservesPendingConflictForOtherDescriptor() throws {
+        let spy = HotkeyRegistrarSpy()
+        let manager = makeManager(registrar: spy)
+        manager.register(.default)
+        let defaultID = try XCTUnwrap(spy.registerRequests.first?.id)
+        let custom = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x04,
+                carbonModifiers: HotkeyDescriptor.commandKey | HotkeyDescriptor.optionKey
+            )
+        )
+
+        spy.registerStatuses = [OSStatus(-9878)]
+        XCTAssertEqual(manager.register(custom), .conflict(custom))
+
+        manager.handleWake()
+        XCTAssertEqual(manager.state, .conflict(custom))
+        XCTAssertEqual(manager.activeDescriptor, .default)
+        let newID = try XCTUnwrap(spy.registerRequests.last?.id)
+        XCTAssertNotEqual(newID, defaultID)
+        XCTAssertEqual(spy.activeIDs, [newID])
+    }
+
     func testConflictOnOtherComboThenResetRestoresDefaultWithoutNewRegistration() throws {
         let spy = HotkeyRegistrarSpy()
         let manager = makeManager(registrar: spy)
@@ -178,33 +200,11 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(spy.registerRequests.count, 2)
         XCTAssertEqual(spy.activeIDs, [defaultID])
 
-        XCTAssertEqual(manager.resetToDefault(), .registered(.default))
+        XCTAssertEqual(manager.register(.default), .registered(.default))
         XCTAssertEqual(manager.state, .registered(.default))
         XCTAssertEqual(spy.registerRequests.count, 2)
         XCTAssertEqual(spy.activeIDs, [defaultID])
         XCTAssertEqual(manager.activeDescriptor, .default)
-    }
-
-    func testResetToDefaultRestoresDescriptorAndSkipsWhenAlreadyDefault() throws {
-        let spy = HotkeyRegistrarSpy()
-        let manager = makeManager(registrar: spy)
-        let custom = try XCTUnwrap(
-            HotkeyDescriptor(
-                keyCode: 0x0B,
-                carbonModifiers: HotkeyDescriptor.commandKey
-            )
-        )
-        manager.register(custom)
-        let customID = try XCTUnwrap(spy.registerRequests.first?.id)
-
-        XCTAssertEqual(manager.resetToDefault(), .registered(.default))
-        XCTAssertEqual(manager.state, .registered(.default))
-        XCTAssertEqual(spy.activeIDs.count, 1)
-        XCTAssertTrue(spy.unregisterRequests.contains(customID))
-        let countAfterReset = spy.registerRequests.count
-
-        XCTAssertEqual(manager.resetToDefault(), .registered(.default))
-        XCTAssertEqual(spy.registerRequests.count, countAfterReset)
     }
 
     func testTriggerOnlyFiresForActiveHotkeyID() async throws {

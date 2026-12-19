@@ -40,8 +40,6 @@ final class InstanceLock {
         descriptor >= 0
     }
 
-    /// Returns `true` when this lock now owns the file, `false` when another
-    /// live owner already holds it.
     func acquire() throws -> Bool {
         guard descriptor < 0 else {
             return true
@@ -141,7 +139,7 @@ enum InstanceIdentity {
     ) -> Notification.Name {
         let supportPath = BuferConstants.supportDirectoryURL(environment: environment)
             .standardizedFileURL.path
-        let digest = ContentClassifier.hashString(supportPath)
+        let digest = BuferHashing.sha256Hex(supportPath)
         let suffix = String(digest.prefix(16))
         return Notification.Name("\(bundleIdentifier).activateRunningInstance.\(suffix)")
     }
@@ -165,9 +163,6 @@ protocol InstanceNotificationCenter: AnyObject {
 
 extension DistributedNotificationCenter: InstanceNotificationCenter {}
 
-/// Message channel between a copy that is starting up and the copy that is
-/// already running. Extracted as a protocol so the decision logic can be
-/// exercised without touching the real per-session notification bus.
 protocol InstanceActivationChannel: AnyObject {
     func observeActivationRequests(_ handler: @escaping @Sendable () -> Void)
     func postActivationRequest()
@@ -212,17 +207,11 @@ final class DistributedActivationChannel: InstanceActivationChannel {
     }
 }
 
-/// Decides whether this copy of the application may continue starting up.
 @MainActor
 final class SingleInstanceGate {
     enum Claim: Equatable {
-        /// This copy owns the session and must finish starting up.
         case primary
-        /// Another copy owns the session; this one has asked it to come
-        /// forward and must exit before it creates any working components.
         case secondary
-        /// The lock could not be used at all; this copy must exit with an
-        /// error without touching the notification channel or another path.
         case failed
     }
 
@@ -243,9 +232,6 @@ final class SingleInstanceGate {
     private(set) var claim: Claim?
     private var pendingActivationRequest = false
 
-    /// Called on the running copy when another copy asks it to come forward.
-    /// A request that arrives before a handler is attached is remembered and
-    /// delivered once, so a secondary copy starting during launch is not lost.
     var onActivationRequest: (() -> Void)? {
         didSet {
             guard let handler = onActivationRequest,
@@ -294,8 +280,6 @@ final class SingleInstanceGate {
         self.sleep = sleep
     }
 
-    /// Claims the session. On `.secondary` the caller must terminate without
-    /// creating a status item, observers or network clients.
     @discardableResult
     func claimSession() -> Claim {
         if let claim {

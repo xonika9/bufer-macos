@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     static let disableUpdaterEnvironmentKey = "BUFER_DISABLE_UPDATER"
+    static let disableLinkPreviewsEnvironmentKey = "BUFER_DISABLE_LINK_PREVIEWS"
     static let maintenanceInterval: TimeInterval = 6 * 60 * 60
     static let maintenanceTolerance: TimeInterval = 10 * 60
 
@@ -121,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             lastExternalApplication = frontmost
         }
 
-        let closeRelay = PanelCloseRelay()
+        let closeRelay = PanelCloser()
         let dispatcher = PasteDispatcher(
             trustChecker: accessibilityChecker,
             payloadLoader: HistoryStorePastePayloadLoader(store: historyStore),
@@ -141,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             loginItem: loginItem,
             updates: updates
         )
-        let linkMetadataFetcher: (any LinkMetadataFetching)? = environment["BUFER_DISABLE_LINK_PREVIEWS"] == "1"
+        let linkMetadataFetcher: (any LinkMetadataFetching)? = environment[Self.disableLinkPreviewsEnvironmentKey] == "1"
             ? nil
             : LinkMetadataFetcher()
         let panelController = ClipboardPanelController(
@@ -282,8 +283,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         lastExternalApplication = application
     }
 
-    /// Returns the last non-`Bufer` application the user was working in, including
-    /// while Bufer's own Settings popover is the key window.
     func currentExternalApplication() -> NSRunningApplication? {
         if let frontmost = workspace.frontmostApplication,
            frontmost.processIdentifier != ownProcessIdentifier {
@@ -660,7 +659,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc func contextToggleTracking() {
         guard !isTerminating else { return }
         settings.toggleTrackingPause()
-        updateStatusItemAppearance()
     }
 
     @objc func contextSettings() {
@@ -737,8 +735,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         maintenanceTask = task
     }
 
-    /// Applies history retention and removes unreferenced blob files off the
-    /// main thread, then refreshes the panel on the main actor when needed.
     @discardableResult
     func runMaintenance() async -> Int {
         let store = historyStore
@@ -824,10 +820,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return .valid
     }
 
-    static func isUpdaterConfigured(info: [String: Any]) -> Bool {
-        updaterConfigurationStatus(info: info) == .valid
-    }
-
     private static func isValidFeedURL(_ rawValue: String) -> Bool {
         guard !rawValue.isEmpty,
               rawValue.unicodeScalars.allSatisfy({
@@ -850,18 +842,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return false
         }
         return true
-    }
-}
-
-@MainActor
-private final class PanelCloseRelay {
-    weak var controller: ClipboardPanelController?
-
-    func close() {
-        controller?.hide(restoreFocus: false)
-    }
-
-    func reopen() {
-        controller?.reappearPreservingState()
     }
 }

@@ -154,7 +154,6 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(allModifiers.displayString, "⌘⌃⌥⇧Space")
 
-        // Bare Shift is rejected; at least one of Command/Control/Option is required.
         XCTAssertNil(HotkeyDescriptor(keyCode: 0x09, carbonModifiers: HotkeyDescriptor.shiftKey))
         XCTAssertNil(HotkeyDescriptor(keyCode: 0x09, carbonModifiers: 0))
         XCTAssertNil(HotkeyDescriptor(keyCode: 0x09, carbonModifiers: HotkeyDescriptor.shiftKey | 0x4000))
@@ -307,19 +306,16 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         )
         XCTAssertNil(BuferPrivateStorage.readRegularFileIfExists(at: fileURL, maxBytes: 10))
 
-        // Symlinked files are not readable through the private helper.
         let outside = root.appendingPathComponent("outside.txt")
         try Data("secret".utf8).write(to: outside)
         let symlinkURL = support.appendingPathComponent("link.txt")
         try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: outside)
         XCTAssertNil(BuferPrivateStorage.readRegularFileIfExists(at: symlinkURL, maxBytes: 1024))
 
-        // A symlinked directory path is rejected.
         let directoryLink = root.appendingPathComponent("support-link", isDirectory: true)
         try FileManager.default.createSymbolicLink(at: directoryLink, withDestinationURL: support)
         XCTAssertThrowsError(try BuferConstants.openOrCreatePrivateDirectory(at: directoryLink))
 
-        // Blob removal is idempotent.
         XCTAssertTrue(BuferPrivateStorage.removeBlob(named: "link.txt", in: support))
         XCTAssertTrue(BuferPrivateStorage.removeBlob(named: "link.txt", in: support))
         XCTAssertFalse(BuferPrivateStorage.removeBlob(named: "../outside.txt", in: support))

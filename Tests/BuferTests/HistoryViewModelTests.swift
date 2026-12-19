@@ -1,21 +1,12 @@
 import AppKit
 import BuferCore
+import Carbon.HIToolbox
 import Foundation
 import XCTest
 @testable import Bufer
 
-final class HistoryViewModelTests: XCTestCase {
-    private var createdDirectories: [URL] = []
-
-    override func tearDown() {
-        for directory in createdDirectories {
-            removeTestDirectory(directory)
-        }
-        createdDirectories.removeAll()
-        super.tearDown()
-    }
-
-    // MARK: - Search and filtering (AE8)
+final class HistoryViewModelTests: TemporaryDirectoryTestCase {
+    // MARK: - Search and filtering
 
     @MainActor
     func testFiltersByTypeAndSearchAcrossAllFiveTypes() throws {
@@ -158,7 +149,7 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.selectedItemID, yesterdayItem.id)
     }
 
-    // MARK: - Primary action label (AE5)
+    // MARK: - Primary action label
 
     @MainActor
     func testPrimaryActionTitleReflectsAccessibilityAndTargetApp() throws {
@@ -179,7 +170,7 @@ final class HistoryViewModelTests: XCTestCase {
             appLocalized("history.action.copy", fallback: "Copy")
         )
 
-        harness.trust.isTrusted = true
+        harness.trust.trusted = true
         viewModel.refreshAccessibility()
         XCTAssertTrue(viewModel.isAccessibilityGranted)
         XCTAssertEqual(
@@ -200,7 +191,7 @@ final class HistoryViewModelTests: XCTestCase {
             appLocalized("actions.paste", fallback: "Paste")
         )
 
-        harness.trust.isTrusted = false
+        harness.trust.trusted = false
         viewModel.refreshAccessibility()
         viewModel.setTargetApplication(target)
         XCTAssertEqual(
@@ -209,7 +200,7 @@ final class HistoryViewModelTests: XCTestCase {
         )
     }
 
-    // MARK: - Paste, paste without formatting, copy (AE3)
+    // MARK: - Paste, paste without formatting, copy
 
     @MainActor
     func testPasteWithoutFormattingWritesPlainTextOnly() async throws {
@@ -412,8 +403,12 @@ final class HistoryViewModelTests: XCTestCase {
             ]
         )
         XCTAssertEqual(
-            actions.map(\.shortcutDisplay),
-            ["↵", "⇧ ↵", "⌥ ↵", "⌘ C", "", "", "⌘ Y", "⌘ E", "⇧ ⌘ R", "⇧ ⌘ P", "⌘ O", "⌃ X", "⇧ ⌘ X", "⌃ ⇧ X"]
+            actions.map(\.shortcutKeys),
+            [
+                ["↵"], ["⇧", "↵"], ["⌥", "↵"], ["⌘", "C"], [], [],
+                ["⌘", "Y"], ["⌘", "E"], ["⇧", "⌘", "R"], ["⇧", "⌘", "P"], ["⌘", "O"],
+                ["⌃", "X"], ["⇧", "⌘", "X"], ["⌃", "⇧", "X"]
+            ]
         )
         XCTAssertEqual(actions.filter(\.isDestructive).map(\.kind), [.delete, .deleteRecent, .clearHistory])
     }
@@ -451,7 +446,7 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.selectedItemID)
     }
 
-    // MARK: - Clear history (AE4)
+    // MARK: - Clear history
 
     @MainActor
     func testClearHistoryConfirmationPreservesPinnedEntriesAndBlobs() throws {
@@ -714,7 +709,6 @@ final class HistoryViewModelTests: XCTestCase {
         viewModel.performDeleteSelected()
         XCTAssertEqual(viewModel.cachedThumbnailCount, 0)
         XCTAssertEqual(viewModel.cachedImageCount, 0)
-        XCTAssertEqual(viewModel.cachedAppIconCount, 0)
     }
 
     @MainActor
@@ -978,7 +972,6 @@ final class HistoryViewModelTests: XCTestCase {
         let primary = NSRect(x: 0, y: 0, width: 1512, height: 944)
         let secondary = NSRect(x: 1512, y: 0, width: 1920, height: 1055)
 
-        // Default centered position when no saved origin exists.
         let centered = ClipboardPanelController.resolvedFrame(
             savedOrigin: nil,
             panelSize: size,
@@ -988,7 +981,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(centered.origin.x, ((primary.midX - size.width / 2)).rounded())
         XCTAssertEqual(centered.size, size)
 
-        // Exact restoration when saved origin fits on primary screen.
         let saved = PanelOrigin(x: 120, y: 210)
         let restored = ClipboardPanelController.resolvedFrame(
             savedOrigin: saved,
@@ -998,7 +990,6 @@ final class HistoryViewModelTests: XCTestCase {
         )
         XCTAssertEqual(restored.origin, NSPoint(x: 120, y: 210))
 
-        // Partially off-screen saved origin is clamped inside visible bounds with 12pt margin.
         let clamped = ClipboardPanelController.resolvedFrame(
             savedOrigin: PanelOrigin(x: 1200, y: 700),
             panelSize: size,
@@ -1008,7 +999,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(clamped.origin.x, primary.maxX - size.width - 12)
         XCTAssertEqual(clamped.origin.y, primary.maxY - size.height - 12)
 
-        // Restores on secondary display when present.
         let onSecondary = ClipboardPanelController.resolvedFrame(
             savedOrigin: PanelOrigin(x: 1800, y: 260),
             panelSize: size,
@@ -1017,7 +1007,6 @@ final class HistoryViewModelTests: XCTestCase {
         )
         XCTAssertEqual(onSecondary.origin, NSPoint(x: 1800, y: 260))
 
-        // Falls back to centered preferred display when secondary monitor is disconnected.
         let fallback = ClipboardPanelController.resolvedFrame(
             savedOrigin: PanelOrigin(x: 1800, y: 260),
             panelSize: size,
@@ -1028,7 +1017,7 @@ final class HistoryViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testPanelRecordsMovedOriginFlushesOnHideAndResets() throws {
+    func testPanelRecordsMovedOriginAndFlushesOnHide() throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
@@ -1040,7 +1029,7 @@ final class HistoryViewModelTests: XCTestCase {
             urlOpener: harness.urlOpener,
             fileRevealer: harness.fileRevealer,
             pasteDispatcher: harness.dispatcher,
-            now: { self.date(15, 0) },
+            now: { self.defaultNow },
             calendar: fixedCalendar(),
             onPanelOriginChanged: { origin in
                 persistedOrigins.append(origin)
@@ -1056,16 +1045,11 @@ final class HistoryViewModelTests: XCTestCase {
         controller.hide(restoreFocus: false)
         XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 245, y: 311)])
 
-        // Repeated hide with no further move must not trigger duplicate saves.
         controller.hide(restoreFocus: false)
         XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 245, y: 311)])
-
-        controller.resetPanelPosition()
-        XCTAssertNil(controller.savedPanelOrigin)
-        XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 245, y: 311), nil])
     }
 
-    // MARK: - Raycast parity actions, overlays, shortcuts & link metadata
+    // MARK: - Actions, overlays, shortcuts & link metadata
 
     @MainActor
     func testFilterMenuEmailComposeAndPanelShortcuts() throws {
@@ -1079,7 +1063,7 @@ final class HistoryViewModelTests: XCTestCase {
             urlOpener: harness.urlOpener,
             fileRevealer: harness.fileRevealer,
             pasteDispatcher: harness.dispatcher,
-            now: { self.date(15, 0) },
+            now: { self.defaultNow },
             calendar: fixedCalendar()
         )
         defer { controller.hide() }
@@ -1092,37 +1076,32 @@ final class HistoryViewModelTests: XCTestCase {
         viewModel.reloadItems()
         XCTAssertEqual(email.type, .email)
 
-        // ⌘P opens filter menu; navigate to .email and confirm with Return.
-        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 35, modifiers: .command))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .command))
         XCTAssertTrue(viewModel.isFilterMenuOpen)
         let emailFilterIndex = try XCTUnwrap(ClipboardFilterType.allCases.firstIndex(of: .email))
         for _ in 0..<emailFilterIndex {
-            XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 125, modifiers: []))
+            XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
         }
-        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 36, modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
         XCTAssertFalse(viewModel.isFilterMenuOpen)
         XCTAssertEqual(viewModel.selectedFilter, .email)
         XCTAssertEqual(viewModel.flatItems.map(\.id), [email.id])
         XCTAssertTrue(viewModel.availableActions.contains(where: { $0.kind == .composeEmail }))
 
-        // ⌘O composes email via mailto:.
-        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 31, modifiers: .command))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_O), modifiers: .command))
         XCTAssertEqual(harness.urlOpener.openedURLs, [try XCTUnwrap(URL(string: "mailto:alex@example.com"))])
 
-        // ⌘Y toggles Quick Look; Esc closes Quick Look first without closing panel.
-        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 16, modifiers: .command))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
         XCTAssertTrue(viewModel.isQuickLookPresented)
-        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
         XCTAssertFalse(viewModel.isQuickLookPresented)
 
-        // ⌃⇧X opens Clear History confirmation.
-        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 7, modifiers: [.control, .shift]))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.control, .shift]))
         XCTAssertTrue(viewModel.isClearConfirmationPresented)
         XCTAssertTrue(viewModel.suppressesAutoDismiss)
         viewModel.cancelClearHistory()
 
-        // ⌘, opens Settings.
-        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 43, modifiers: .command))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Comma), modifiers: .command))
         XCTAssertEqual(settingsOpens, 1)
     }
 
@@ -1145,7 +1124,6 @@ final class HistoryViewModelTests: XCTestCase {
         let image = try recordImage(width: 40, height: 30, source: nil, at: date(12, 0), in: harness.store)
         viewModel.reloadItems()
 
-        // Rename text entry and verify customTitle is searchable.
         viewModel.selectItem(text.id)
         viewModel.beginRename()
         XCTAssertTrue(viewModel.isRenameOverlayPresented)
@@ -1158,7 +1136,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.flatItems.map(\.id), [text.id])
         viewModel.searchQuery = ""
 
-        // Edit Content updates payload and reclassifies.
         viewModel.selectItem(text.id)
         viewModel.beginEditContent()
         XCTAssertTrue(viewModel.isEditOverlayPresented)
@@ -1167,7 +1144,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.selectedItem?.plainText, "Updated body text")
         XCTAssertEqual(viewModel.selectedItem?.customTitle, "Deploy Checklist")
 
-        // Color format copy actions (HEX / RGB / HSL).
         viewModel.selectItem(color.id)
         let colorKinds = viewModel.availableActions.map(\.kind)
         XCTAssertTrue(colorKinds.contains(.copyColorHEX))
@@ -1186,7 +1162,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(harness.closePanel.count, closeCountBeforeInline)
         XCTAssertNotNil(viewModel.statusBannerMessage)
 
-        // Image actions: Paste as PNG, Save Image, OCR, QR.
         viewModel.selectItem(image.id)
         let imageKinds = viewModel.availableActions.map(\.kind)
         XCTAssertTrue(imageKinds.contains(.pasteAsPNG))
@@ -1216,7 +1191,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.selectedItem?.urlString, "https://qr.example.com")
         XCTAssertTrue(viewModel.flatItems.contains(where: { $0.urlString == "https://qr.example.com" }))
 
-        // Empty OCR/QR shows status banner and does not overwrite clipboard.
         viewModel.selectItem(image.id)
         let countBeforeEmpty = harness.writer.payloads.count
         extractor.ocrResult = nil
@@ -1243,7 +1217,6 @@ final class HistoryViewModelTests: XCTestCase {
         )
         let viewModel = harness.viewModel
 
-        // Multiline queries collapse newlines into spaces so single-line inputs stay clean.
         viewModel.searchQuery = "Line one\nLine two\r\n\nLine three"
         XCTAssertEqual(viewModel.searchQuery, "Line one Line two Line three")
         viewModel.actionSearchQuery = "Copy\nText"
@@ -1253,7 +1226,6 @@ final class HistoryViewModelTests: XCTestCase {
         viewModel.searchQuery = ""
         viewModel.actionSearchQuery = ""
 
-        // Enable Auto-Paste action appears only when Accessibility is not granted, and prompts + opens settings.
         let mdFile = try recordFile(named: "notes.md", in: directory, at: date(14, 0), store: harness.store)
         let binURL = directory.appendingPathComponent("binary.dat")
         try Data([0x00, 0xFF, 0x10]).write(to: binURL)
@@ -1274,11 +1246,10 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(harness.trust.promptCount, 1)
         XCTAssertEqual(harness.urlOpener.openedURLs, [AccessibilitySettingsLink.url])
 
-        harness.trust.isTrusted = true
+        harness.trust.trusted = true
         viewModel.refreshAccessibility()
         XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .enableAutoPaste }))
 
-        // When tracking is paused, OCR copies to clipboard without appending to history.
         currentConfig.isTrackingPaused = true
         let countBeforePausedOCR = harness.store.itemCount
         viewModel.selectItem(image.id)
@@ -1313,7 +1284,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertTrue(fetcher.requestedURLs.isEmpty)
         XCTAssertNil(viewModel.selectedItem?.linkMetadata)
 
-        // Enabling fetchLinkPreviews fetches, stores blobs, and updates the view model.
         currentConfig.fetchLinkPreviews = true
         viewModel.handleFetchLinkPreviewsSettingChanged(true)
         for _ in 0..<25 where viewModel.selectedItem?.linkMetadata == nil {
@@ -1328,7 +1298,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertNotNil(viewModel.linkPreviewImage(for: updated))
         XCTAssertNotNil(viewModel.linkFavicon(for: updated))
 
-        // Legacy v1 metadata (metadataVersion == nil) reports needsRefresh = true.
         let legacyJSON = Data(#"{"pageTitle":"Old","fetchedAt":0}"#.utf8)
         let decodedLegacy = try JSONDecoder().decode(LinkPreviewMetadata.self, from: legacyJSON)
         XCTAssertNil(decodedLegacy.metadataVersion)
@@ -1351,26 +1320,23 @@ final class HistoryViewModelTests: XCTestCase {
         let viewModel = harness.viewModel
         viewModel.setTargetApplication(TargetApplication(processIdentifier: 77, localizedName: "Notes"))
 
-        // Note: viewModel "now" is 15:00 UTC.
-        let older = try recordText("Older item", source: nil, at: date(13, 0), in: harness.store)
-        let recent = try recordText("Recent item", source: nil, at: date(14, 57), in: harness.store)
-        let image = try recordImage(width: 64, height: 48, source: nil, at: date(14, 58), in: harness.store)
+        let older = try recordText("Older item", source: nil, at: defaultNow.addingTimeInterval(-2 * 3600), in: harness.store)
+        let recent = try recordText("Recent item", source: nil, at: defaultNow.addingTimeInterval(-3 * 60), in: harness.store)
+        let image = try recordImage(width: 64, height: 48, source: nil, at: defaultNow.addingTimeInterval(-2 * 60), in: harness.store)
         viewModel.reloadItems()
         XCTAssertEqual(viewModel.selectedItemID, image.id)
 
-        // Header reflects selected entry title and image actions carry Raycast OCR/QR/Preview shortcuts.
         XCTAssertEqual(
             viewModel.actionsMenuHeaderTitle,
             String(format: appLocalized("entry.imageTitle", fallback: "Image (%d×%d)"), 64, 48)
         )
         let ocrAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .copyTextFromImage }))
-        XCTAssertEqual(ocrAction.shortcutDisplay, "⌥ ⌘ C")
+        XCTAssertEqual(ocrAction.shortcutKeys, ["⌥", "⌘", "C"])
         let qrAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .copyTextFromQRCode }))
-        XCTAssertEqual(qrAction.shortcutDisplay, "⌥ ⇧ ⌘ C")
+        XCTAssertEqual(qrAction.shortcutKeys, ["⌥", "⇧", "⌘", "C"])
         let previewAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .annotateInPreview }))
-        XCTAssertEqual(previewAction.shortcutDisplay, "⇧ ⌘ A")
+        XCTAssertEqual(previewAction.shortcutKeys, ["⇧", "⌘", "A"])
 
-        // Search for actions filters the menu and executes the matched action.
         viewModel.toggleActionsMenu()
         viewModel.actionSearchQuery = previewAction.title
         XCTAssertEqual(viewModel.filteredActions.map(\.kind), [.annotateInPreview])
@@ -1380,7 +1346,6 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.actionSearchQuery, "")
         XCTAssertEqual(annotator.openedNames, ["Bufer-64x48"])
 
-        // Share passes NSImage for images and String for text.
         XCTAssertTrue(viewModel.performShare())
         XCTAssertEqual(sharer.sharedBatches.count, 1)
         XCTAssertTrue(sharer.sharedBatches.first?.first is NSImage)
@@ -1389,13 +1354,11 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.performShare())
         XCTAssertEqual(sharer.sharedBatches.last?.first as? String, "Recent item")
 
-        // Paste and Keep Window Open pastes and invokes reopenPanel.
         let keepOutcome = await viewModel.performPasteAndKeepOpen()
         XCTAssertEqual(keepOutcome, .pasted)
         XCTAssertEqual(harness.poster.postCount, 1)
         XCTAssertEqual(reopenRecorder.count, 1)
 
-        // Delete Recent Entries (5 minutes) removes recent + image, keeps older.
         XCTAssertEqual(viewModel.countRecentEntries(in: .fiveMinutes), 2)
         viewModel.requestDeleteRecent()
         XCTAssertTrue(viewModel.isDeleteRecentPresented)
@@ -1414,9 +1377,7 @@ final class HistoryViewModelTests: XCTestCase {
     )
 
     private func makeDirectory() throws -> URL {
-        let directory = try makeTestDirectory(prefix: "BuferHistoryViewModelTests")
-        createdDirectories.append(directory)
-        return directory
+        try super.makeDirectory(prefix: "BuferHistoryViewModelTests")
     }
 
     private func dayDate(day: Int, hour: Int = 12, minute: Int = 0, second: Int = 0) -> Date {
@@ -1430,7 +1391,10 @@ final class HistoryViewModelTests: XCTestCase {
         )
     }
 
-    /// Default "now" for the view model: 2026-12-19 15:00 UTC.
+    private var defaultNow: Date {
+        date(15, 0)
+    }
+
     private func date(_ hour: Int, _ minute: Int) -> Date {
         dayDate(day: 19, hour: hour, minute: minute)
     }
@@ -1448,13 +1412,13 @@ final class HistoryViewModelTests: XCTestCase {
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil
     ) throws -> HistoryViewModelHarness {
         let store = HistoryStore(directoryURL: directory)
-        let trust = FakeHistoryTrustChecker(isTrusted: trustInitially)
+        let trust = TestAccessibilityTrustChecker(trusted: trustInitially)
         let writer = RecordingPasteboardWriter()
         let activator = FakeHistoryActivator()
         let modifierChecker = FakeHistoryModifierChecker()
         let poster = FakeHistoryEventPoster()
         let closePanel = ClosePanelRecorder()
-        let urlOpener = FakeHistoryURLOpener()
+        let urlOpener = TestURLOpener()
         let fileRevealer = FakeHistoryFileRevealer()
         let dispatcher = PasteDispatcher(
             trustChecker: trust,
@@ -1476,7 +1440,7 @@ final class HistoryViewModelTests: XCTestCase {
             modifierWaitAttempts: 1,
             modifierPollInterval: .milliseconds(1)
         )
-        let now = dayDate(day: 19, hour: 15)
+        let now = defaultNow
         let viewModel = HistoryViewModel(
             store: store,
             accessibilityChecker: trust,
@@ -1625,26 +1589,12 @@ private struct HistoryViewModelHarness {
     let viewModel: HistoryViewModel
     let dispatcher: PasteDispatcher
     let writer: RecordingPasteboardWriter
-    let trust: FakeHistoryTrustChecker
+    let trust: TestAccessibilityTrustChecker
     let activator: FakeHistoryActivator
     let poster: FakeHistoryEventPoster
     let closePanel: ClosePanelRecorder
-    let urlOpener: FakeHistoryURLOpener
+    let urlOpener: TestURLOpener
     let fileRevealer: FakeHistoryFileRevealer
-}
-
-@MainActor
-private final class FakeHistoryTrustChecker: AccessibilityTrustChecking {
-    var isTrusted: Bool
-    private(set) var promptCount: Int = 0
-
-    init(isTrusted: Bool) {
-        self.isTrusted = isTrusted
-    }
-
-    func requestTrustPrompt() {
-        promptCount += 1
-    }
 }
 
 @MainActor
@@ -1666,10 +1616,6 @@ private final class FakeHistoryActivator: TargetAppActivating {
     private(set) var requestedActivations: [TargetApplication] = []
     var frontmost = true
     var terminated = false
-
-    func captureActiveTarget() -> TargetApplication? {
-        nil
-    }
 
     func yieldActivation(to target: TargetApplication) {
         yieldedActivations.append(target)
@@ -1705,17 +1651,6 @@ private final class FakeHistoryEventPoster: SyntheticPastePosting {
 @MainActor
 private final class ClosePanelRecorder {
     var count: Int = 0
-}
-
-@MainActor
-private final class FakeHistoryURLOpener: URLOpening {
-    private(set) var openedURLs: [URL] = []
-
-    @discardableResult
-    func open(_ url: URL) -> Bool {
-        openedURLs.append(url)
-        return true
-    }
 }
 
 @MainActor

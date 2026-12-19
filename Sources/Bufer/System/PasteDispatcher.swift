@@ -28,7 +28,6 @@ struct PasteboardPayload: Sendable, Equatable {
         self.fileURLs = fileURLs
     }
 
-    /// Strips rich text and attachments so only plain text remains on the pasteboard.
     func plainTextOnlyVariant() -> PasteboardPayload {
         let text: String?
         if let plainText, !plainText.isEmpty {
@@ -47,6 +46,13 @@ struct PasteboardPayload: Sendable, Equatable {
 @MainActor
 protocol PastePayloadLoading: AnyObject {
     func loadPayload(for item: ClipboardItem) -> PasteboardPayload
+    func loadPlainTextPayload(for item: ClipboardItem) -> PasteboardPayload
+}
+
+extension PastePayloadLoading {
+    func loadPlainTextPayload(for item: ClipboardItem) -> PasteboardPayload {
+        loadPayload(for: item).plainTextOnlyVariant()
+    }
 }
 
 @MainActor
@@ -81,13 +87,19 @@ final class HistoryStorePastePayloadLoader: PastePayloadLoading {
             fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
         )
     }
+
+    func loadPlainTextPayload(for item: ClipboardItem) -> PasteboardPayload {
+        PasteboardPayload(
+            plainText: item.plainText ?? item.color?.rawValue,
+            urlString: item.urlString,
+            fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
+        ).plainTextOnlyVariant()
+    }
 }
 
 @MainActor
 protocol PasteboardWriting: AnyObject {
     var changeCount: Int { get }
-    /// Writes the payload to the pasteboard and returns the resulting change count,
-    /// or `nil` when there was nothing valid to write or the pasteboard rejected it.
     @discardableResult
     func write(_ payload: PasteboardPayload) -> Int?
 }
@@ -178,7 +190,7 @@ final class SystemAccessibilityTrustChecker: AccessibilityTrustChecking {
 }
 
 enum AccessibilitySettingsLink {
-    static let urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    private static let urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
     static let url = URL(string: urlString)!
 }
 
@@ -210,7 +222,6 @@ final class TargetApplication {
 
 @MainActor
 protocol TargetAppActivating: AnyObject {
-    func captureActiveTarget() -> TargetApplication?
     func yieldActivation(to target: TargetApplication)
     func requestActivation(of target: TargetApplication)
     func isTargetFrontmost(_ target: TargetApplication) -> Bool
@@ -223,14 +234,6 @@ final class SystemTargetAppActivator: TargetAppActivating {
 
     init(workspace: NSWorkspace = .shared) {
         self.workspace = workspace
-    }
-
-    func captureActiveTarget() -> TargetApplication? {
-        guard let application = workspace.frontmostApplication,
-              application.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-            return nil
-        }
-        return TargetApplication(runningApplication: application)
     }
 
     func yieldActivation(to target: TargetApplication) {
@@ -368,8 +371,9 @@ final class PasteDispatcher {
         target: TargetApplication?,
         keepPanelOpen: Bool = false
     ) async -> PasteOutcome {
-        let fullPayload = payloadLoader.loadPayload(for: item)
-        let payload = plainTextOnly ? fullPayload.plainTextOnlyVariant() : fullPayload
+        let payload = plainTextOnly
+            ? payloadLoader.loadPlainTextPayload(for: item)
+            : payloadLoader.loadPayload(for: item)
         return await dispatchPayload(
             payload,
             mode: mode,
@@ -421,16 +425,12 @@ final class PasteDispatcher {
         guard !text.isEmpty else {
             return .failed
         }
-        let payload = PasteboardPayload(plainText: text)
-        guard let writtenChangeCount = pasteboard.write(payload) else {
-            return .failed
-        }
-        suppressChangeCount(writtenChangeCount)
-        if closePanelOnSuccess {
-            closePanel()
-            restoreFocus(to: target)
-        }
-        return .copiedOnly
+        return await dispatchPayload(
+            PasteboardPayload(plainText: text),
+            mode: .copyOnly,
+            target: target,
+            keepPanelOpen: !closePanelOnSuccess
+        )
     }
 
     private func dispatchPayload(
@@ -444,25 +444,10 @@ final class PasteDispatcher {
         }
         suppressChangeCount(writtenChangeCount)
 
-        guard mode == .paste else {
+        guard mode == .paste, trustChecker.isTrusted, let target else {
             if !keepPanelOpen {
                 closePanel()
                 restoreFocus(to: target)
-            }
-            return .copiedOnly
-        }
-
-        guard trustChecker.isTrusted else {
-            if !keepPanelOpen {
-                closePanel()
-                restoreFocus(to: target)
-            }
-            return .copiedOnly
-        }
-
-        guard let target else {
-            if !keepPanelOpen {
-                closePanel()
             }
             return .copiedOnly
         }

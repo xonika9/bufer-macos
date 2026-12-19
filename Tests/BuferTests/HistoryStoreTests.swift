@@ -240,7 +240,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
 
     func testOversizedImageIsNotRecordedAndLeavesNoFiles() throws {
         let (store, directory) = try makeStore()
-        let oversized = Data(count: BuferConstants.maxImagePayloadBytes + 1)
+        let oversized = makeOversizedDecodablePNG()
         let result = try store.record(
             snapshot: PasteboardSnapshot(imageData: oversized, imageIsPNG: true),
             config: .default,
@@ -272,7 +272,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
                 )
             )
         }
-        // Oldest unpinned item gets a referenced image blob pair.
         let oldestUnpinnedID = items[1].id
         let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
         try FileManager.default.createDirectory(at: blobsDirectory, withIntermediateDirectories: true)
@@ -283,7 +282,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         items[1].type = .image
         items[1].image = ImageMetadata(width: 1, height: 1, byteSize: 3, blobFilename: evictedBlob, thumbnailFilename: evictedThumb)
 
-        // Pinned item with an old image blob must survive both count and age pruning.
         let pinnedBlob = "\(pinnedOld.id.uuidString).png"
         try Data([7, 8]).write(to: blobsDirectory.appendingPathComponent(pinnedBlob))
         items[0].type = .image
@@ -294,7 +292,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             blobFilename: pinnedBlob,
             thumbnailFilename: "\(pinnedOld.id.uuidString).thumb.png"
         )
-        // Pinned thumbnail missing on disk is tolerated.
         try writeManifest(items, into: directory)
 
         let store = HistoryStore(directoryURL: directory)
@@ -305,7 +302,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         config.retentionPeriod = .thirtyDays
         config.isTrackingPaused = false
 
-        // All 101 unpinned entries are within 30 days; count limit keeps the newest 100.
         let removedCount = try store.applyRetention(config: config, now: now)
         XCTAssertEqual(removedCount, 1)
         XCTAssertEqual(store.itemCount, 101)
@@ -316,7 +312,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(evictedThumb).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(pinnedBlob).path))
 
-        // Age retention removes only unpinned entries older than the cutoff.
         let ageNow = fixedDate(year: 2027, month: 2, day: 1, hour: 12)
         let fresh = makeItem(title: "fresh", lastCopiedAt: ageNow.addingTimeInterval(-1 * 24 * 60 * 60))
         let atCutoff = makeItem(title: "at-cutoff", lastCopiedAt: ageNow.addingTimeInterval(-7 * 24 * 60 * 60))
@@ -337,7 +332,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(try ageStore.applyRetention(config: sevenDayConfig, now: ageNow), 1)
         XCTAssertEqual(Set(ageStore.items.map(\.id)), Set([fresh.id, atCutoff.id, oldPinned.id]))
 
-        // Forever never evicts by age; large count limit keeps everything.
         var foreverConfig = sevenDayConfig
         foreverConfig.retentionPeriod = .forever
         foreverConfig.historyLimit = .items1000
@@ -368,14 +362,12 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(store.readImageData(for: image), try Data(contentsOf: blobsDirectory.appendingPathComponent(image.image!.blobFilename)))
 
-        // Corrupt manifest recovers to an empty store instead of crashing.
         try Data("{broken".utf8).write(to: directory.appendingPathComponent("history.json"))
         let recovered = HistoryStore(directoryURL: directory)
         XCTAssertTrue(recovered.items.isEmpty)
         XCTAssertEqual(try recovered.flush(), 0)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory).count, 2)
 
-        // A symlinked manifest is rejected on load.
         let separate = try makeDirectory()
         let outside = separate.appendingPathComponent("outside-history.json")
         try Data(#"{"schemaVersion":1,"items":[]}"#.utf8).write(to: outside)
@@ -385,7 +377,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         )
         XCTAssertTrue(HistoryStore(directoryURL: separate).items.isEmpty)
 
-        // Missing history file recovers to an empty store.
         let missing = try makeDirectory()
         let missingStore = HistoryStore(directoryURL: missing)
         XCTAssertTrue(missingStore.items.isEmpty)
@@ -542,12 +533,10 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(recoveredStore.cleanupOrphanBlobs(), 0)
         XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), savedBlobs)
 
-        // Subsequent launch while history.corrupt-*.json is still present must also skip deletion.
         let nextLaunchStore = HistoryStore(directoryURL: directory)
         XCTAssertEqual(nextLaunchStore.cleanupOrphanBlobs(), 0)
         XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), savedBlobs)
 
-        // Even when backup rename fails (unreadable manifest in place), blobs stay intact.
         let blockedDirectory = try makeDirectory()
         let blockedInitial = HistoryStore(directoryURL: blockedDirectory)
         _ = try blockedInitial.record(
@@ -766,7 +755,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(asEmail.type, .email)
         XCTAssertEqual(asEmail.urlString, "mailto:hello@example.com")
 
-        // Blank text and non-text types (image) are rejected.
         XCTAssertNil(try store.updateContent(id: original.id, newText: "   "))
         let image = try XCTUnwrap(
             try store.record(snapshot: PasteboardSnapshot(imageData: makeTestPNG(width: 16, height: 16), imageIsPNG: true), config: .default, now: now.addingTimeInterval(1))

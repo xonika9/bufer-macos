@@ -222,18 +222,24 @@ final class ClipboardMonitorTests: XCTestCase {
         )
     }
 
-    func testAlwaysAllowReadsAndCapturesNormally() async throws {
+    func testAlwaysAllowRecoversFromDeniedAndCapturesNormally() async throws {
         let directory = try makeTestDirectory(prefix: "BuferMonitorAllow")
         defer { removeTestDirectory(directory) }
         let store = makeStore(in: directory)
         let reader = FakePasteboardReader()
-        reader.accessBehavior = .alwaysAllow
+        reader.accessBehavior = .alwaysDeny
         let app = FakeFrontmostAppProvider()
         let monitor = makeMonitor(reader: reader, appProvider: app, store: store)
         defer { monitor.stop() }
         monitor.start()
 
         reader.changeCount = 1
+        monitor.pollOnce()
+        XCTAssertEqual(monitor.accessState, .denied)
+        XCTAssertEqual(reader.readCallCount, 0)
+
+        reader.accessBehavior = .alwaysAllow
+        reader.changeCount = 2
         reader.snapshot = PasteboardSnapshot(plainText: "allowed")
         monitor.pollOnce()
         await monitor.flushPendingCaptures()
@@ -349,8 +355,6 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertEqual(reader.readCallCount, 1)
         XCTAssertTrue(store.items.isEmpty)
 
-        // Same change count must not be polled again, and future changes now
-        // follow the .ask path without reading payloads.
         monitor.pollOnce()
         XCTAssertEqual(reader.readCallCount, 1)
 

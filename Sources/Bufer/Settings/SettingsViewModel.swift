@@ -3,44 +3,25 @@ import BuferCore
 import Foundation
 import Observation
 
-@MainActor
-protocol URLOpening: AnyObject {
-    @discardableResult
-    func open(_ url: URL) -> Bool
-}
-
-@MainActor
-final class SystemURLOpener: URLOpening {
-    private let workspace: NSWorkspace
-
-    init(workspace: NSWorkspace = .shared) {
-        self.workspace = workspace
-    }
-
-    @discardableResult
-    func open(_ url: URL) -> Bool {
-        workspace.open(url)
-    }
-}
-
 @Observable
 @MainActor
 final class SettingsViewModel {
     private(set) var config: BuferConfig
-    private(set) var isTrackingPaused: Bool
     private(set) var pasteboardAccessState: PasteboardAccessState
     private(set) var hotkey: HotkeyDescriptor
     private(set) var hotkeyState: HotkeyManager.RegistrationState
     private(set) var isAccessibilityGranted: Bool
-    private(set) var historyLimit: HistoryLimitOption
-    private(set) var retentionPeriod: RetentionPeriodOption
-    private(set) var excludedApps: [ExcludedApp]
-    private(set) var appearance: AppearanceMode
-    private(set) var fetchLinkPreviews: Bool
     private(set) var loginItemStatus: LoginItemController.Status
     private(set) var loginItemErrorMessage: String?
     private(set) var excludedAppErrorMessage: String?
     private(set) var configErrorMessage: String?
+
+    var isTrackingPaused: Bool { config.isTrackingPaused }
+    var historyLimit: HistoryLimitOption { config.historyLimit }
+    var retentionPeriod: RetentionPeriodOption { config.retentionPeriod }
+    var excludedApps: [ExcludedApp] { config.excludedApps }
+    var appearance: AppearanceMode { config.appearanceMode }
+    var fetchLinkPreviews: Bool { config.fetchLinkPreviews }
 
     let updates: UpdateViewModel
 
@@ -79,16 +60,10 @@ final class SettingsViewModel {
 
         let loadedConfig = configStore.load()
         config = loadedConfig
-        isTrackingPaused = loadedConfig.isTrackingPaused
         pasteboardAccessState = monitor.accessState
         hotkey = loadedConfig.hotkey
         hotkeyState = hotkeyManager.state
         isAccessibilityGranted = accessibilityChecker.isTrusted
-        historyLimit = loadedConfig.historyLimit
-        retentionPeriod = loadedConfig.retentionPeriod
-        excludedApps = loadedConfig.excludedApps
-        appearance = loadedConfig.appearanceMode
-        fetchLinkPreviews = loadedConfig.fetchLinkPreviews
         loginItemStatus = loginItem.status
         loginItemErrorMessage = nil
         excludedAppErrorMessage = nil
@@ -114,29 +89,6 @@ final class SettingsViewModel {
             hotkeyManager.register(loadedConfig.hotkey)
         }
         hotkeyState = hotkeyManager.state
-    }
-
-    convenience init(
-        configStore: BuferConfigStore = BuferConfigStore(),
-        accessibilityChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
-        urlOpener: any URLOpening = SystemURLOpener(),
-        loginItem: LoginItemController = LoginItemController(),
-        updates: UpdateViewModel = UpdateViewModel()
-    ) {
-        let loadedConfig = configStore.load()
-        let historyStore = HistoryStore()
-        let monitor = ClipboardMonitor(store: historyStore, config: loadedConfig)
-        let hotkeyManager = HotkeyManager()
-        self.init(
-            configStore: configStore,
-            historyStore: historyStore,
-            monitor: monitor,
-            hotkeyManager: hotkeyManager,
-            accessibilityChecker: accessibilityChecker,
-            urlOpener: urlOpener,
-            loginItem: loginItem,
-            updates: updates
-        )
     }
 
     // MARK: - Derived state
@@ -208,7 +160,6 @@ final class SettingsViewModel {
         guard persist(updated) else {
             return
         }
-        isTrackingPaused = paused
         monitor.config = config
         if paused {
             monitor.pause()
@@ -265,7 +216,6 @@ final class SettingsViewModel {
         guard persist(updated) else {
             return
         }
-        historyLimit = option
         monitor.config = config
         _ = try? historyStore.applyRetention(config: config)
     }
@@ -279,7 +229,6 @@ final class SettingsViewModel {
         guard persist(updated) else {
             return
         }
-        retentionPeriod = option
         monitor.config = config
         _ = try? historyStore.applyRetention(config: config)
     }
@@ -344,7 +293,6 @@ final class SettingsViewModel {
         guard persist(updated) else {
             return false
         }
-        excludedApps = config.excludedApps
         excludedAppErrorMessage = nil
         monitor.config = config
         return true
@@ -361,7 +309,6 @@ final class SettingsViewModel {
         guard persist(updated) else {
             return
         }
-        appearance = mode
         onAppearanceChanged?(mode)
     }
 
@@ -374,7 +321,6 @@ final class SettingsViewModel {
         guard persist(updated) else {
             return
         }
-        fetchLinkPreviews = enabled
         onFetchLinkPreviewsChanged?(enabled)
     }
 

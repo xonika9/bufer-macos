@@ -2,9 +2,6 @@ import AppKit
 import BuferCore
 import SwiftUI
 
-/// Adaptive semantic palette shared by the Settings popover and the floating
-/// Clipboard History panel. Every token is a dynamic `NSColor` so it resolves
-/// cleanly in both Light (`.aqua`) and Dark (`.darkAqua`) appearances.
 enum AppTheme {
     // MARK: - Surfaces
 
@@ -83,42 +80,34 @@ enum AppTheme {
 
     // MARK: - Clipboard History panel tokens
 
-    /// Subtle wash layered over native HUD glass material.
     static let glassTint = adaptive(
         light: srgb(1.0, 1.0, 1.0, 0.32),
         dark: srgb(1.0, 1.0, 1.0, 0.04)
     )
-    /// Soft opaque-leaning wash backing floating menus so text stays crisp over dark previews.
     static let menuBackdrop = adaptive(
         light: srgb(0.985, 0.988, 0.988, 0.72),
         dark: srgb(0.145, 0.153, 0.161, 0.76)
     )
-    /// Crisp inner specular highlight along the floating panel perimeter.
     static let panelRim = adaptive(
         light: srgb(1.0, 1.0, 1.0, 0.55),
         dark: srgb(1.0, 1.0, 1.0, 0.14)
     )
-    /// Neutral rounded selection pill for the history list.
     static let selectionFill = adaptive(
         light: srgb(0.0, 0.0, 0.0, 0.07),
         dark: srgb(1.0, 1.0, 1.0, 0.12)
     )
-    /// Alternating stripe fill for the `Information` metadata table.
     static let stripeFill = adaptive(
         light: srgb(0.0, 0.0, 0.0, 0.035),
         dark: srgb(1.0, 1.0, 1.0, 0.055)
     )
-    /// Surface of the floating bottom pill controls.
     static let floatingPillSurface = adaptive(
         light: srgb(1.0, 1.0, 1.0, 0.78),
         dark: srgb(1.0, 1.0, 1.0, 0.14)
     )
-    /// Hairline border around floating pill controls.
     static let floatingPillBorder = adaptive(
         light: srgb(0.0, 0.0, 0.0, 0.10),
         dark: srgb(1.0, 1.0, 1.0, 0.16)
     )
-    /// Warm amber/orange accent used for the app clipboard badge.
     static let appBadge = adaptive(
         light: srgb(0.914, 0.478, 0.078),
         dark: srgb(1.0, 0.600, 0.180)
@@ -149,7 +138,6 @@ enum AppTheme {
 }
 
 extension AppearanceMode {
-    /// `nil` follows the system appearance; otherwise forces Light or Dark.
     var nsAppearance: NSAppearance? {
         switch self {
         case .system:
@@ -161,7 +149,6 @@ extension AppearanceMode {
         }
     }
 
-    /// SwiftUI override mirroring `nsAppearance`.
     var preferredColorScheme: ColorScheme? {
         switch self {
         case .system:

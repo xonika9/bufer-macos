@@ -2,119 +2,6 @@ import AppKit
 import BuferCore
 import SwiftUI
 
-struct WindowDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> DragNSView {
-        DragNSView()
-    }
-
-    func updateNSView(_ nsView: DragNSView, context: Context) {}
-
-    final class DragNSView: NSView {
-        override var mouseDownCanMoveWindow: Bool {
-            true
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            window?.performDrag(with: event)
-        }
-    }
-}
-
-struct SingleLineSearchField: NSViewRepresentable {
-    @Binding var text: String
-    let placeholder: String
-    let fontSize: CGFloat
-    let focusRequestID: Int
-    let accessibilityIdentifier: String
-    let accessibilityLabel: String
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text)
-    }
-
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField(string: text)
-        field.isBordered = false
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.usesSingleLineMode = true
-        field.lineBreakMode = .byClipping
-        field.cell?.wraps = false
-        field.cell?.isScrollable = true
-        field.font = .systemFont(ofSize: fontSize, weight: .regular)
-        field.textColor = NSColor(AppTheme.text)
-        field.placeholderAttributedString = NSAttributedString(
-            string: placeholder,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
-                .foregroundColor: NSColor(AppTheme.textFaint)
-            ]
-        )
-        field.delegate = context.coordinator
-        field.setAccessibilityIdentifier(accessibilityIdentifier)
-        field.setAccessibilityLabel(accessibilityLabel)
-        return field
-    }
-
-    func updateNSView(_ nsView: NSTextField, context: Context) {
-        context.coordinator.text = $text
-        let sanitized = HistoryViewModel.sanitizeSingleLineQuery(text)
-        if nsView.stringValue != sanitized {
-            let hadMarkedText = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
-            if !hadMarkedText {
-                nsView.stringValue = sanitized
-            }
-        }
-        nsView.textColor = NSColor(AppTheme.text)
-        nsView.placeholderAttributedString = NSAttributedString(
-            string: placeholder,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
-                .foregroundColor: NSColor(AppTheme.textFaint)
-            ]
-        )
-        if context.coordinator.lastFocusRequestID != focusRequestID {
-            context.coordinator.lastFocusRequestID = focusRequestID
-            DispatchQueue.main.async {
-                guard let window = nsView.window, window.isVisible else { return }
-                if window.firstResponder !== nsView.currentEditor() {
-                    window.makeFirstResponder(nsView)
-                }
-            }
-        }
-    }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var text: Binding<String>
-        var lastFocusRequestID: Int = -1
-
-        init(text: Binding<String>) {
-            self.text = text
-        }
-
-        func controlTextDidChange(_ obj: Notification) {
-            guard let field = obj.object as? NSTextField else {
-                return
-            }
-            let raw = field.stringValue
-            let sanitized = HistoryViewModel.sanitizeSingleLineQuery(raw)
-            if sanitized != raw {
-                let editor = field.currentEditor() as? NSTextView
-                let selection = editor?.selectedRange()
-                field.stringValue = sanitized
-                if let editor, let selection {
-                    let clamped = min(selection.location, (sanitized as NSString).length)
-                    editor.setSelectedRange(NSRange(location: clamped, length: 0))
-                }
-            }
-            if text.wrappedValue != sanitized {
-                text.wrappedValue = sanitized
-            }
-        }
-    }
-}
-
 struct ClipboardHistoryView: View {
     let model: HistoryViewModel
 
@@ -126,7 +13,10 @@ struct ClipboardHistoryView: View {
             topBar
             bodyArea
         }
-        .frame(width: 760, height: 490)
+        .frame(
+            width: ClipboardPanelController.panelSize.width,
+            height: ClipboardPanelController.panelSize.height
+        )
         .background(AppTheme.glassTint)
         .overlay(alignment: .bottom) {
             bottomPills
@@ -425,16 +315,10 @@ struct ClipboardHistoryView: View {
     }
 
     private func sectionView(_ section: HistorySection) -> some View {
-        let offset = offsetBefore(section)
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(HistoryFormatting.sectionTitle(for: section.kind))
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(AppTheme.textFaint)
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
-
-            ForEach(Array(section.items.enumerated()), id: \.element.id) { localIndex, item in
+        let offset = model.sectionStartOffset(for: section.id)
+        return Section {
+            ForEach(section.items.indices, id: \.self) { localIndex in
+                let item = section.items[localIndex]
                 let index = offset + localIndex
                 EntryRowView(
                     item: item,
@@ -457,18 +341,14 @@ struct ClipboardHistoryView: View {
                     }
                 )
             }
+        } header: {
+            Text(HistoryFormatting.sectionTitle(for: section.kind))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(AppTheme.textFaint)
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
         }
-    }
-
-    private func offsetBefore(_ section: HistorySection) -> Int {
-        var offset = 0
-        for candidate in model.sections {
-            if candidate.id == section.id {
-                break
-            }
-            offset += candidate.items.count
-        }
-        return offset
     }
 
     private var detailPane: some View {
@@ -554,7 +434,8 @@ struct ClipboardHistoryView: View {
     }
 
     private var primaryActionsPill: some View {
-        HStack(spacing: 4) {
+        let hasActions = model.hasAvailableActions
+        return HStack(spacing: 4) {
             Button {
                 Task { @MainActor in
                     _ = await model.performPrimaryAction()
@@ -604,8 +485,8 @@ struct ClipboardHistoryView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.availableActions.isEmpty)
-            .opacity(model.availableActions.isEmpty ? 0.5 : 1)
+            .disabled(!hasActions)
+            .opacity(hasActions ? 1 : 0.5)
             .accessibilityIdentifier("history.actionsButton")
             .accessibilityLabel(Text(appLocalized("history.action.actions", fallback: "Actions")))
         }

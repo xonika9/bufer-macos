@@ -9,39 +9,37 @@ struct EntryPreviewView: View {
     let model: HistoryViewModel
 
     var body: some View {
-        Group {
-            if item.type == .image {
-                imagePreview
-            } else if item.type == .link, let ogImage = model.linkPreviewImage(for: item) {
-                linkHeroImagePreview(ogImage)
-            } else if item.type == .color {
-                colorPreview
-            } else {
-                ScrollView {
-                    previewContent
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .accessibilityIdentifier("history.preview")
+        previewBody
+            .accessibilityIdentifier("history.preview")
     }
 
     @ViewBuilder
-    private var previewContent: some View {
+    private var previewBody: some View {
         switch item.type {
-        case .text:
-            textPreview
-        case .link:
-            linkFallbackPreview
-        case .email:
-            emailPreview
         case .image:
             imagePreview
-        case .file:
-            filePreview
+        case .link:
+            if let ogImage = model.linkPreviewImage(for: item) {
+                linkHeroImagePreview(ogImage)
+            } else {
+                scrollablePreview { linkFallbackPreview }
+            }
         case .color:
             colorPreview
+        case .text:
+            scrollablePreview { textPreview }
+        case .email:
+            scrollablePreview { emailPreview }
+        case .file:
+            scrollablePreview { filePreview }
+        }
+    }
+
+    private func scrollablePreview<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -55,10 +53,14 @@ struct EntryPreviewView: View {
     }
 
     static func previewDisplayText(for fullText: String) -> (text: String, isTruncated: Bool) {
-        if fullText.count <= maxPreviewCharacters {
-            return (fullText, false)
+        if let cutoff = fullText.index(
+            fullText.startIndex,
+            offsetBy: maxPreviewCharacters,
+            limitedBy: fullText.endIndex
+        ), cutoff < fullText.endIndex {
+            return (String(fullText[..<cutoff]), true)
         }
-        return (String(fullText.prefix(maxPreviewCharacters)), true)
+        return (fullText, false)
     }
 
     private var textPreview: some View {
@@ -89,7 +91,7 @@ struct EntryPreviewView: View {
                             fallback: "Showing first %@ of %@ characters"
                         ),
                         String(Self.maxPreviewCharacters),
-                        String(fullContent.count)
+                        String(item.characterCount > 0 ? item.characterCount : fullContent.count)
                     )
                 )
                 .font(.system(size: 10.5))

@@ -80,7 +80,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
     }
 
     func testParsesAndFormatsOKLCH() throws {
-        // sRGB #3B82F6 (rgb(59, 130, 246)) -> oklch(62.3% 0.188 259.8)
         let blue = try XCTUnwrap(ColorParser.parse("#3B82F6"))
         XCTAssertEqual(blue.oklchString, "oklch(62.3% 0.188 259.8)")
 
@@ -93,7 +92,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let semiBlue = try XCTUnwrap(ColorParser.parse("#3B82F680"))
         XCTAssertEqual(semiBlue.oklchString, "oklch(62.3% 0.188 259.8 / 0.502)")
 
-        // Round-trip parsing of oklch() in both percentage and decimal lightness + alpha.
         let parsedBlue = try XCTUnwrap(ColorParser.parse("oklch(62.3% 0.188 259.8)"))
         XCTAssertEqual(parsedBlue.red, 59.0 / 255.0, accuracy: 0.01)
         XCTAssertEqual(parsedBlue.green, 130.0 / 255.0, accuracy: 0.01)
@@ -215,7 +213,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(result.files.map(\.byteSize), [4, 6, 4])
         XCTAssertTrue(result.title.contains("alpha.txt"))
 
-        // Same files in another order deduplicate to the same hash.
         let reordered = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(fileURLs: [second, first])))
         let originalPair = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(fileURLs: [first, second])))
         XCTAssertEqual(reordered.contentHash, originalPair.contentHash)
@@ -243,14 +240,14 @@ final class ColorParserAndClassifierTests: XCTestCase {
     }
 
     func testNonPNGImageIsTranscodedToPNGAndHashedByEncodedOutput() throws {
+        let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
         let jpeg = makeTestJPEG(width: 40, height: 30)
-        // Confirm the fixture is JPEG, not PNG.
-        XCTAssertNotEqual(Array(jpeg.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        XCTAssertNotEqual(Array(jpeg.prefix(8)), pngSignature)
 
         let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(imageData: jpeg, imageIsPNG: false)))
         let image = try XCTUnwrap(result.image)
         XCTAssertEqual(result.type, .image)
-        XCTAssertEqual(Array(image.pngData.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        XCTAssertEqual(Array(image.pngData.prefix(8)), pngSignature)
         XCTAssertEqual(image.width, 40)
         XCTAssertEqual(image.height, 30)
         XCTAssertEqual(result.contentHash, testSHA256Hex(image.pngData))
@@ -259,7 +256,7 @@ final class ColorParserAndClassifierTests: XCTestCase {
 
     func testOversizedImagePayloadIsSkipped() {
         XCTAssertEqual(BuferConstants.maxImagePayloadBytes, 25 * 1024 * 1024)
-        let oversized = Data(count: BuferConstants.maxImagePayloadBytes + 1)
+        let oversized = makeOversizedDecodablePNG()
         XCTAssertNil(
             ContentClassifier.classify(
                 PasteboardSnapshot(plainText: nil, imageData: oversized, imageIsPNG: true)
@@ -342,8 +339,8 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertTrue(extracted.contains("Hello from RTF"))
         XCTAssertEqual(result.title, "Hello from RTF")
         XCTAssertEqual(result.characterCount, extracted.count)
-        XCTAssertEqual(result.wordCount, ContentClassifier.wordCount(of: extracted))
-        XCTAssertEqual(result.contentHash, ContentClassifier.hashData(rtf))
+        XCTAssertEqual(result.wordCount, 3)
+        XCTAssertEqual(result.contentHash, testSHA256Hex(rtf))
     }
 
     func testRTFOnlyOversizedExtractedTextIsNotStoredAsPlainText() throws {
@@ -366,7 +363,7 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(result.title, "")
         XCTAssertEqual(result.characterCount, 0)
         XCTAssertEqual(result.wordCount, 0)
-        XCTAssertEqual(result.contentHash, ContentClassifier.hashData(html))
+        XCTAssertEqual(result.contentHash, testSHA256Hex(html))
     }
 
     func testColorClassificationStoresPayloadAndPlainText() throws {
