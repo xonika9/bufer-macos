@@ -48,7 +48,8 @@ final class SettingsViewModel {
         accessibilityChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
         urlOpener: any URLOpening = SystemURLOpener(),
         loginItem: LoginItemController = LoginItemController(),
-        updates: UpdateViewModel = UpdateViewModel()
+        updates: UpdateViewModel = UpdateViewModel(),
+        initialConfigLoadResult: BuferConfigStore.LoadResult? = nil
     ) {
         self.configStore = configStore
         self.historyStore = historyStore
@@ -59,7 +60,7 @@ final class SettingsViewModel {
         self.loginItem = loginItem
         self.updates = updates
 
-        let loadResult = configStore.loadWithStatus()
+        let loadResult = initialConfigLoadResult ?? configStore.loadWithStatus()
         let loadedConfig = loadResult.config
         config = loadedConfig
         hasUnreadableConfig = loadResult.isDegraded

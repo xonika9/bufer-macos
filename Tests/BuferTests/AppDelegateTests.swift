@@ -627,6 +627,98 @@ final class AppDelegateTests: XCTestCase {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
+    func testProductionBootstrapLoadsCorruptConfigOnceAndPreservesDegradedMode() async throws {
+        _ = NSApplication.shared
+        let directory = try makeTestDirectory(prefix: "BuferProductionBootstrapCorruptConfig")
+        defer { removeTestDirectory(directory) }
+        let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
+        let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
+        let configURL = configDirectory.appendingPathComponent("config.json")
+        let corruptPayload = Data("{corrupt".utf8)
+        try corruptPayload.write(to: configURL)
+
+        let historyStore = HistoryStore(directoryURL: historyDirectory)
+        let oldDate = Date().addingTimeInterval(-90 * 24 * 60 * 60)
+        var unlimited = BuferConfig.default
+        unlimited.retentionPeriod = .forever
+        let preservedItem = try XCTUnwrap(
+            try historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "keep old history across production bootstrap"),
+                config: unlimited,
+                now: oldDate
+            )
+        )
+
+        let configStore = BuferConfigStore(fileURL: configURL)
+        let updaterFactory = AppDelegateUpdaterFactoryStub()
+        var monitorBootstrapConfig: BuferConfig?
+        let delegate = AppDelegate(
+            bootstrappingConfigStore: configStore,
+            historyStore: historyStore,
+            makeClipboardMonitor: { store, config in
+                monitorBootstrapConfig = config
+                return ClipboardMonitor(
+                    reader: TestPasteboardReader(),
+                    frontmostAppProvider: TestFrontmostAppProvider(),
+                    store: store,
+                    config: config
+                )
+            },
+            hotkeyManager: HotkeyManager(
+                registrar: AppDelegateHotkeyRegistrar(),
+                notificationCenter: NotificationCenter(),
+                wakeNotificationName: Notification.Name("BuferProductionBootstrapCorruptConfig.wake")
+            ),
+            updates: UpdateViewModel(installedVersion: "26.12.19.1", canonicalVersion: "26.12.19.1"),
+            accessibilityChecker: TestAccessibilityTrustChecker(),
+            urlOpener: TestURLOpener(),
+            loginItem: LoginItemController(service: AppDelegateLoginItemServiceStub()),
+            singleInstanceGate: SingleInstanceGate(
+                lock: InstanceLock(url: directory.appendingPathComponent("instance.lock")),
+                channel: AppDelegateActivationChannel(),
+                sleep: { _ in }
+            ),
+            workspaceNotificationCenter: NotificationCenter(),
+            environment: [
+                AppDelegate.disableUpdaterEnvironmentKey: "1",
+                AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
+            ],
+            makeUpdater: { updaterFactory.make(report: $0) }
+        )
+        defer {
+            delegate.applicationWillTerminate(
+                Notification(name: NSApplication.willTerminateNotification)
+            )
+        }
+
+        XCTAssertEqual(monitorBootstrapConfig, BuferConfigStore.degradedDefault)
+        XCTAssertTrue(delegate.settings.hasUnreadableConfig)
+        XCTAssertTrue(delegate.settings.isTrackingPaused)
+        XCTAssertFalse(delegate.settings.fetchLinkPreviews)
+        XCTAssertNotNil(delegate.settings.configErrorMessage)
+        XCTAssertFalse(delegate.clipboardMonitor.isRunning)
+
+        delegate.applicationDidFinishLaunching(
+            Notification(name: NSApplication.didFinishLaunchingNotification)
+        )
+        await delegate.maintenanceTask?.value
+
+        XCTAssertFalse(delegate.clipboardMonitor.isRunning)
+        let removed = await delegate.runMaintenance()
+        XCTAssertEqual(removed, 0)
+        XCTAssertEqual(historyStore.items.map(\.id), [preservedItem.id])
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: configDirectory.path)
+        let backups = entries.filter {
+            $0.hasPrefix("config.corrupt-") && $0.hasSuffix(".json")
+        }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertFalse(entries.contains("config.json"))
+        let backupURL = configDirectory.appendingPathComponent(try XCTUnwrap(backups.first))
+        XCTAssertEqual(try Data(contentsOf: backupURL), corruptPayload)
+    }
+
     // MARK: - Helpers
 
     private static func validUpdaterInfo() -> [String: Any] {

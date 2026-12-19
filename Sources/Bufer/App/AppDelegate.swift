@@ -61,21 +61,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private(set) var maintenanceTask: Task<Void, Never>?
 
     override convenience init() {
-        let configStore = BuferConfigStore()
-        let loadedConfig = configStore.load()
-        let historyStore = HistoryStore()
-        let monitor = ClipboardMonitor(store: historyStore, config: loadedConfig)
-        let hotkeyManager = HotkeyManager()
+        self.init(
+            bootstrappingConfigStore: BuferConfigStore(),
+            historyStore: HistoryStore()
+        )
+    }
+
+    convenience init(
+        bootstrappingConfigStore configStore: BuferConfigStore,
+        historyStore: HistoryStore,
+        makeClipboardMonitor: (HistoryStore, BuferConfig) -> ClipboardMonitor = {
+            ClipboardMonitor(store: $0, config: $1)
+        },
+        hotkeyManager: HotkeyManager = HotkeyManager(),
+        updates: UpdateViewModel = UpdateViewModel(),
+        accessibilityChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
+        urlOpener: any URLOpening = SystemURLOpener(),
+        loginItem: LoginItemController = LoginItemController(),
+        singleInstanceGate: SingleInstanceGate = .shared,
+        workspace: NSWorkspace = .shared,
+        workspaceNotificationCenter: NotificationCenter? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        makeUpdater: @escaping (@escaping (UpdateReport) -> Void) -> any UpdaterStarting = {
+            SparkleUpdaterService(report: $0)
+        }
+    ) {
+        let initialConfigLoadResult = configStore.loadWithStatus()
+        let monitor = makeClipboardMonitor(historyStore, initialConfigLoadResult.config)
         self.init(
             configStore: configStore,
             historyStore: historyStore,
             clipboardMonitor: monitor,
             hotkeyManager: hotkeyManager,
-            updates: UpdateViewModel(),
-            accessibilityChecker: SystemAccessibilityTrustChecker(),
-            urlOpener: SystemURLOpener(),
-            loginItem: LoginItemController(),
-            makeUpdater: { SparkleUpdaterService(report: $0) }
+            updates: updates,
+            accessibilityChecker: accessibilityChecker,
+            urlOpener: urlOpener,
+            loginItem: loginItem,
+            singleInstanceGate: singleInstanceGate,
+            workspace: workspace,
+            workspaceNotificationCenter: workspaceNotificationCenter,
+            environment: environment,
+            makeUpdater: makeUpdater,
+            initialConfigLoadResult: initialConfigLoadResult
         )
     }
 
@@ -99,7 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         replyToTermination: @escaping @MainActor (NSApplication, Bool) -> Void = { sender, allowed in
             sender.reply(toApplicationShouldTerminate: allowed)
         },
-        clearHistoryConfirmation: (@MainActor () -> Bool)? = nil
+        clearHistoryConfirmation: (@MainActor () -> Bool)? = nil,
+        initialConfigLoadResult: BuferConfigStore.LoadResult? = nil
     ) {
         self.configStore = configStore
         self.historyStore = historyStore
@@ -140,7 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             accessibilityChecker: accessibilityChecker,
             urlOpener: urlOpener,
             loginItem: loginItem,
-            updates: updates
+            updates: updates,
+            initialConfigLoadResult: initialConfigLoadResult
         )
         let linkMetadataFetcher: (any LinkMetadataFetching)? = environment[Self.disableLinkPreviewsEnvironmentKey] == "1"
             ? nil
