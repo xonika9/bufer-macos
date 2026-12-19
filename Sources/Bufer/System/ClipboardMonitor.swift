@@ -24,6 +24,27 @@ protocol PasteboardReading: AnyObject {
         sourceApp: ClipboardSourceApp?,
         shouldIgnore: ([String]) -> Bool
     ) -> PasteboardReadOutcome
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool,
+        shouldIgnoreSourceBundleID: (String) -> Bool
+    ) -> PasteboardReadOutcome
+}
+
+extension PasteboardReading {
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool,
+        shouldIgnoreSourceBundleID: (String) -> Bool
+    ) -> PasteboardReadOutcome {
+        readOutcome(
+            expectedChangeCount: expectedChangeCount,
+            sourceApp: sourceApp,
+            shouldIgnore: shouldIgnore
+        )
+    }
 }
 
 @MainActor
@@ -33,6 +54,8 @@ protocol FrontmostAppProviding: AnyObject {
 
 @MainActor
 final class SystemPasteboardReader: PasteboardReading {
+    private static let sourceBundlePasteboardTypeLowercased = "org.nspasteboard.source"
+
     private let pasteboard: NSPasteboard
 
     init(pasteboard: NSPasteboard = .general) {
@@ -52,6 +75,20 @@ final class SystemPasteboardReader: PasteboardReading {
         sourceApp: ClipboardSourceApp?,
         shouldIgnore: ([String]) -> Bool
     ) -> PasteboardReadOutcome {
+        readOutcome(
+            expectedChangeCount: expectedChangeCount,
+            sourceApp: sourceApp,
+            shouldIgnore: shouldIgnore,
+            shouldIgnoreSourceBundleID: { _ in false }
+        )
+    }
+
+    func readOutcome(
+        expectedChangeCount: Int,
+        sourceApp: ClipboardSourceApp?,
+        shouldIgnore: ([String]) -> Bool,
+        shouldIgnoreSourceBundleID: (String) -> Bool
+    ) -> PasteboardReadOutcome {
         guard pasteboard.changeCount == expectedChangeCount else {
             return .changeCountMismatch
         }
@@ -66,11 +103,83 @@ final class SystemPasteboardReader: PasteboardReading {
             return pasteboard.changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
         }
 
-        let snapshot = Self.extractSnapshot(from: items, sourceApp: sourceApp)
+        var primarySourceBundleID: String?
+        if flattenedTypes.contains(where: { $0.lowercased() == Self.sourceBundlePasteboardTypeLowercased }) {
+            guard pasteboard.changeCount == expectedChangeCount else {
+                return .changeCountMismatch
+            }
+            let sourceBundleIDs = Self.extractSourceBundleIdentifiers(from: items)
+            guard pasteboard.changeCount == expectedChangeCount else {
+                return .changeCountMismatch
+            }
+            primarySourceBundleID = sourceBundleIDs.first
+            for bundleID in sourceBundleIDs {
+                if shouldIgnoreSourceBundleID(bundleID) {
+                    return pasteboard.changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
+                }
+            }
+            guard pasteboard.changeCount == expectedChangeCount else {
+                return .changeCountMismatch
+            }
+        }
+
+        let resolvedSourceApp = Self.resolveSourceApp(
+            sourceApp,
+            fallbackBundleIdentifier: primarySourceBundleID
+        )
+        let snapshot = Self.extractSnapshot(from: items, sourceApp: resolvedSourceApp)
         guard pasteboard.changeCount == expectedChangeCount else {
             return .changeCountMismatch
         }
         return .snapshot(snapshot)
+    }
+
+    private static func extractSourceBundleIdentifiers(from items: [NSPasteboardItem]) -> [String] {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0"))
+        var identifiers: [String] = []
+        var seenLowercased: Set<String> = []
+        for item in items {
+            for type in item.types where type.rawValue.lowercased() == sourceBundlePasteboardTypeLowercased {
+                let rawValue = item.string(forType: type)
+                    ?? item.data(forType: type).flatMap { String(data: $0, encoding: .utf8) }
+                guard let trimmed = rawValue?.trimmingCharacters(in: trimSet), !trimmed.isEmpty else {
+                    continue
+                }
+                if seenLowercased.insert(trimmed.lowercased()).inserted {
+                    identifiers.append(trimmed)
+                }
+            }
+        }
+        return identifiers
+    }
+
+    private static func resolveSourceApp(
+        _ sourceApp: ClipboardSourceApp?,
+        fallbackBundleIdentifier: String?
+    ) -> ClipboardSourceApp? {
+        if let sourceApp,
+           !sourceApp.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return sourceApp
+        }
+        guard let fallbackBundleIdentifier else {
+            return sourceApp
+        }
+        let runningName = NSRunningApplication.runningApplications(
+            withBundleIdentifier: fallbackBundleIdentifier
+        )
+        .first?
+        .localizedName?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingName = sourceApp?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName: String
+        if let runningName, !runningName.isEmpty {
+            resolvedName = runningName
+        } else if let existingName, !existingName.isEmpty {
+            resolvedName = existingName
+        } else {
+            resolvedName = fallbackBundleIdentifier
+        }
+        return ClipboardSourceApp(bundleIdentifier: fallbackBundleIdentifier, name: resolvedName)
     }
 
     private static func extractSnapshot(
@@ -123,7 +232,8 @@ final class SystemPasteboardReader: PasteboardReading {
             if types.contains(.fileURL),
                let value = item.string(forType: .fileURL),
                let url = URL(string: value) {
-                fileURLs.append(url)
+                let resolvedURL = ((url as NSURL).filePathURL ?? url).standardizedFileURL
+                fileURLs.append(resolvedURL)
             }
         }
 
@@ -377,14 +487,21 @@ final class ClipboardMonitor {
         let config = config
         return reader.readOutcome(
             expectedChangeCount: expectedChangeCount,
-            sourceApp: sourceApp
-        ) { pasteboardTypes in
-            PrivacyFilter.shouldIgnore(
-                pasteboardTypes: pasteboardTypes,
-                sourceApp: sourceApp,
-                config: config
-            )
-        }
+            sourceApp: sourceApp,
+            shouldIgnore: { pasteboardTypes in
+                PrivacyFilter.shouldIgnore(
+                    pasteboardTypes: pasteboardTypes,
+                    sourceApp: sourceApp,
+                    config: config
+                )
+            },
+            shouldIgnoreSourceBundleID: { bundleIdentifier in
+                PrivacyFilter.isExcludedApp(
+                    bundleIdentifier: bundleIdentifier,
+                    config: config
+                )
+            }
+        )
     }
 
     private func handleDefaultAccessBehavior(
