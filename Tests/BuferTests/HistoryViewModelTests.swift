@@ -918,6 +918,44 @@ final class HistoryViewModelTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testPanelAppliesStretchableCornerMaskForRoundedWindowShadow() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.date(15, 0) },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+
+        let radius = ClipboardPanelController.cornerRadius
+        XCTAssertEqual(controller.effectCornerRadius, radius)
+        XCTAssertEqual(controller.effectCornerCurve, .circular)
+        XCTAssertTrue(controller.effectMasksToBounds)
+
+        let mask = try XCTUnwrap(controller.effectMaskImage)
+        XCTAssertEqual(mask.resizingMode, .stretch)
+        XCTAssertEqual(mask.capInsets.top, radius)
+        XCTAssertEqual(mask.capInsets.left, radius)
+        XCTAssertEqual(mask.capInsets.bottom, radius)
+        XCTAssertEqual(mask.capInsets.right, radius)
+
+        let tiff = try XCTUnwrap(mask.tiffRepresentation)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+        let outerCornerAlpha = try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.alphaComponent)
+        let centerAlpha = try XCTUnwrap(
+            bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.alphaComponent
+        )
+        XCTAssertEqual(outerCornerAlpha, 0, accuracy: 0.01)
+        XCTAssertEqual(centerAlpha, 1, accuracy: 0.01)
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(

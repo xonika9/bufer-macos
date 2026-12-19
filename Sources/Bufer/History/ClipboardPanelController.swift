@@ -45,7 +45,7 @@ private final class PanelCloser {
 @MainActor
 final class ClipboardPanelController: NSObject, NSWindowDelegate {
     static let panelSize = NSSize(width: 760, height: 490)
-    private static let cornerRadius: CGFloat = 22
+    static let cornerRadius: CGFloat = 22
 
     let viewModel: HistoryViewModel
 
@@ -116,12 +116,29 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         panel.appearance
     }
 
+    var effectMaskImage: NSImage? {
+        visualEffectView.maskImage
+    }
+
+    var effectCornerRadius: CGFloat {
+        visualEffectView.layer?.cornerRadius ?? 0
+    }
+
+    var effectCornerCurve: CALayerCornerCurve? {
+        visualEffectView.layer?.cornerCurve
+    }
+
+    var effectMasksToBounds: Bool {
+        visualEffectView.layer?.masksToBounds ?? false
+    }
+
     func show(previousApplication: NSRunningApplication?) {
         self.previousApplication = previousApplication
         let target = previousApplication.map { TargetApplication(runningApplication: $0) }
         viewModel.prepareForPresentation(target: target)
         applyAppearance(appearanceMode)
         positionPanel()
+        panel.invalidateShadow()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
@@ -172,9 +189,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         effect.material = .underWindowBackground
         effect.blendingMode = .behindWindow
         effect.state = .active
+        effect.maskImage = Self.makeCornerMaskImage(cornerRadius: Self.cornerRadius)
         effect.wantsLayer = true
         effect.layer?.cornerRadius = Self.cornerRadius
-        effect.layer?.cornerCurve = .continuous
+        effect.layer?.cornerCurve = .circular
         effect.layer?.masksToBounds = true
         effect.frame = NSRect(origin: .zero, size: Self.panelSize)
 
@@ -183,6 +201,30 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         hosting.translatesAutoresizingMaskIntoConstraints = true
         hosting.wantsLayer = true
         effect.addSubview(hosting)
+        panel.invalidateShadow()
+    }
+
+    static func makeCornerMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let edge = ceil(cornerRadius * 2 + 2)
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let path = NSBezierPath(
+                roundedRect: rect,
+                xRadius: cornerRadius,
+                yRadius: cornerRadius
+            )
+            NSColor.black.setFill()
+            path.fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(
+            top: cornerRadius,
+            left: cornerRadius,
+            bottom: cornerRadius,
+            right: cornerRadius
+        )
+        image.resizingMode = .stretch
+        return image
     }
 
     private func positionPanel() {

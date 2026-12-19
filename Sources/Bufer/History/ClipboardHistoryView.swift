@@ -44,6 +44,7 @@ struct ClipboardHistoryView: View {
                 .accessibilityIdentifier("history.clearConfirmationOverlay")
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: ClipboardPanelController.cornerRadius, style: .circular))
         .animation(.easeOut(duration: 0.12), value: model.isActionsMenuOpen)
         .animation(.easeOut(duration: 0.12), value: model.isClearConfirmationPresented)
         .onAppear {
