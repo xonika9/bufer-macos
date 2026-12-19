@@ -486,7 +486,7 @@ struct DeleteRecentOverlayView: View {
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(isEnabled ? AppTheme.danger : AppTheme.textFaint)
                             Spacer(minLength: 8)
-                            Text("\(count)")
+                            Text(HistoryFormatting.count(count))
                                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
                                 .foregroundStyle(AppTheme.textFaint)
                                 .padding(.horizontal, 7)
@@ -506,7 +506,7 @@ struct DeleteRecentOverlayView: View {
                     .buttonStyle(.plain)
                     .disabled(!isEnabled)
                     .accessibilityIdentifier("history.deleteRecent.\(window.rawValue)")
-                    .accessibilityLabel(Text("\(windowTitle(window)) (\(count))"))
+                    .accessibilityLabel(Text("\(windowTitle(window)) (\(HistoryFormatting.count(count)))"))
                     .accessibilityAddTraits(
                         index == model.selectedDeleteRecentIndex ? [.isButton, .isSelected] : [.isButton]
                     )

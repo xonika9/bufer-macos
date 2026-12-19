@@ -87,42 +87,122 @@ final class LocalizationParityTests: XCTestCase {
     func testAllSourceLocalizationKeysExistInBothLanguages() throws {
         let russian = loadStrings(from: resources.appendingPathComponent("ru.lproj/Localizable.strings"))
         let english = loadStrings(from: resources.appendingPathComponent("en.lproj/Localizable.strings"))
-        let sourcesRoot = Self.repositoryRoot.appendingPathComponent("Sources", isDirectory: true)
-        let enumerator = try XCTUnwrap(
-            FileManager.default.enumerator(
-                at: sourcesRoot,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            )
-        )
+        let calls = try scanAllSourceLocalizationCalls()
 
-        let pattern = try NSRegularExpression(
-            pattern: #"(?:appLocalized|BuferLocalization\.localized)\(\s*"([^"]+)""#
-        )
-        var discoveredKeys: Set<String> = []
-        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
-            let contents = try String(contentsOf: fileURL, encoding: .utf8)
-            let range = NSRange(contents.startIndex..<contents.endIndex, in: contents)
-            for match in pattern.matches(in: contents, range: range) {
-                if let keyRange = Range(match.range(at: 1), in: contents) {
-                    let key = String(contents[keyRange])
-                    if !key.contains(#"\("#) {
-                        discoveredKeys.insert(key)
-                    }
-                }
-            }
-        }
+        var discoveredKeys = Set(calls.map(\.key))
         for filter in ClipboardFilterType.allCases {
             discoveredKeys.insert("history.filter.\(filter.rawValue)")
         }
 
-        XCTAssertGreaterThan(discoveredKeys.count, 100)
+        let textHelperCallCount = calls.filter { $0.callee == "text" }.count
+        XCTAssertGreaterThanOrEqual(
+            textHelperCallCount,
+            90,
+            "Expected to discover text(...) helper calls from SettingsView and ShortcutRecorderView"
+        )
+        XCTAssertGreaterThan(discoveredKeys.count, 190)
         for key in discoveredKeys.sorted() {
             XCTAssertNotNil(russian[key], "Missing Russian localization for source key '\(key)'")
             XCTAssertFalse((russian[key] ?? "").isEmpty, "Empty Russian localization for '\(key)'")
             XCTAssertNotNil(english[key], "Missing English localization for source key '\(key)'")
             XCTAssertFalse((english[key] ?? "").isEmpty, "Empty English localization for '\(key)'")
         }
+    }
+
+    func testAllSourceLocalizationFallbacksMatchEnglishStrings() throws {
+        let english = loadStrings(from: resources.appendingPathComponent("en.lproj/Localizable.strings"))
+        let calls = try scanAllSourceLocalizationCalls()
+        let callsWithFallback = calls.filter { $0.fallback != nil }
+
+        XCTAssertGreaterThan(callsWithFallback.count, 190)
+        let violations = SourceLocalizationScanner.validateFallbacks(calls: calls, english: english)
+        XCTAssertEqual(
+            violations,
+            [],
+            "Inline localization fallback drift vs en.lproj/Localizable.strings:\n\(violations.joined(separator: "\n"))"
+        )
+    }
+
+    func testSourceLocalizationScannerCoversAllCalleeFormsAndDetectsFallbackDrift() {
+        let sample = #"""
+        // text("commented.line", "Ignored")
+        /* text("commented.block", "Ignored") */
+        let fake = "text(\"in.string\", \"Ignored\")"
+        private func text(_ key: String, _ fallback: String) -> String { "" }
+        other.text("member.call", "Ignored")
+        let a = text("settings.title", "Settings")
+        let b = text(
+            "settings.multiline",
+            "Line with \"quotes\" and \\backslash"
+        )
+        let c = appLocalized("entry.plain", fallback: "Plain")
+        let d = BuferLocalization.localized("core.key", bundle: Bundle(for: Self.self), value: "Core Value")
+        let e = appLocalized("dynamic.\(value)", fallback: "Ignored")
+        let f = "\(appLocalized("interp.key", fallback: "Interp")) (⌘,)"
+        let g = #"\#(text("raw.interp", "Raw Interp"))"#
+        """#
+
+        let calls = SourceLocalizationScanner.scan(sample, file: "Sample.swift")
+        XCTAssertEqual(
+            calls,
+            [
+                SourceLocalizationCall(
+                    file: "Sample.swift",
+                    line: 6,
+                    callee: "text",
+                    key: "settings.title",
+                    fallback: "Settings"
+                ),
+                SourceLocalizationCall(
+                    file: "Sample.swift",
+                    line: 7,
+                    callee: "text",
+                    key: "settings.multiline",
+                    fallback: "Line with \"quotes\" and \\backslash"
+                ),
+                SourceLocalizationCall(
+                    file: "Sample.swift",
+                    line: 11,
+                    callee: "appLocalized",
+                    key: "entry.plain",
+                    fallback: "Plain"
+                ),
+                SourceLocalizationCall(
+                    file: "Sample.swift",
+                    line: 12,
+                    callee: "BuferLocalization.localized",
+                    key: "core.key",
+                    fallback: "Core Value"
+                ),
+                SourceLocalizationCall(
+                    file: "Sample.swift",
+                    line: 14,
+                    callee: "appLocalized",
+                    key: "interp.key",
+                    fallback: "Interp"
+                ),
+                SourceLocalizationCall(
+                    file: "Sample.swift",
+                    line: 15,
+                    callee: "text",
+                    key: "raw.interp",
+                    fallback: "Raw Interp"
+                )
+            ]
+        )
+
+        let english: [String: String] = [
+            "settings.title": "Settings",
+            "settings.multiline": "Line with \"quotes\" and \\backslash",
+            "entry.plain": "Different English Value",
+            "core.key": "Core Value",
+            "interp.key": "Interp",
+            "raw.interp": "Raw Interp"
+        ]
+        let violations = SourceLocalizationScanner.validateFallbacks(calls: calls, english: english)
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations[0].contains("Sample.swift:11"))
+        XCTAssertTrue(violations[0].contains("entry.plain"))
     }
 
     func testCriticalUISurfaceKeysExistInBothLanguages() {
@@ -391,6 +471,34 @@ final class LocalizationParityTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func scanAllSourceLocalizationCalls() throws -> [SourceLocalizationCall] {
+        let sourcesRoot = Self.repositoryRoot.appendingPathComponent("Sources", isDirectory: true)
+        let enumerator = try XCTUnwrap(
+            FileManager.default.enumerator(
+                at: sourcesRoot,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            )
+        )
+
+        var fileURLs: [URL] = []
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            fileURLs.append(fileURL)
+        }
+        fileURLs.sort { $0.path < $1.path }
+
+        var calls: [SourceLocalizationCall] = []
+        for fileURL in fileURLs {
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            let relativePath = fileURL.path.replacingOccurrences(
+                of: Self.repositoryRoot.path + "/",
+                with: ""
+            )
+            calls.append(contentsOf: SourceLocalizationScanner.scan(contents, file: relativePath))
+        }
+        return calls
+    }
 
     private func loadStrings(
         from url: URL,
@@ -904,5 +1012,490 @@ private enum FormatSpecifierValidator {
         default:
             return nil
         }
+    }
+}
+
+private struct SourceLocalizationCall: Equatable {
+    let file: String
+    let line: Int
+    let callee: String
+    let key: String
+    let fallback: String?
+}
+
+private enum SourceLocalizationScanner {
+    static func validateFallbacks(
+        calls: [SourceLocalizationCall],
+        english: [String: String]
+    ) -> [String] {
+        var violations: [String] = []
+        for call in calls {
+            guard let fallback = call.fallback else {
+                continue
+            }
+            guard let expected = english[call.key] else {
+                violations.append(
+                    "\(call.file):\(call.line) [\(call.key)] missing from en.lproj/Localizable.strings"
+                )
+                continue
+            }
+            if fallback != expected {
+                violations.append(
+                    "\(call.file):\(call.line) [\(call.key)] fallback='\(fallback)' != en.lproj='\(expected)'"
+                )
+            }
+        }
+        return violations
+    }
+
+    static func scan(_ source: String, file: String) -> [SourceLocalizationCall] {
+        let scalars = source.unicodeScalars
+        var index = scalars.startIndex
+        let end = scalars.endIndex
+        var line = 1
+
+        func advance() -> UnicodeScalar {
+            let scalar = scalars[index]
+            if scalar == "\n" {
+                line += 1
+            }
+            index = scalars.index(after: index)
+            return scalar
+        }
+
+        func peek(_ offset: Int = 0) -> UnicodeScalar? {
+            var current = index
+            for _ in 0..<offset {
+                guard current < end else { return nil }
+                current = scalars.index(after: current)
+            }
+            return current < end ? scalars[current] : nil
+        }
+
+        func skipLineComment() {
+            while index < end, scalars[index] != "\n" {
+                _ = advance()
+            }
+        }
+
+        func skipBlockComment() {
+            var depth = 1
+            while index < end, depth > 0 {
+                if scalars[index] == "/", peek(1) == "*" {
+                    _ = advance()
+                    _ = advance()
+                    depth += 1
+                } else if scalars[index] == "*", peek(1) == "/" {
+                    _ = advance()
+                    _ = advance()
+                    depth -= 1
+                } else {
+                    _ = advance()
+                }
+            }
+        }
+
+        func skipTrivia() {
+            while index < end {
+                let scalar = scalars[index]
+                if scalar.properties.isWhitespace {
+                    _ = advance()
+                    continue
+                }
+                if scalar == "/", peek(1) == "/" {
+                    _ = advance()
+                    _ = advance()
+                    skipLineComment()
+                    continue
+                }
+                if scalar == "/", peek(1) == "*" {
+                    _ = advance()
+                    _ = advance()
+                    skipBlockComment()
+                    continue
+                }
+                break
+            }
+        }
+
+        var calls: [SourceLocalizationCall] = []
+
+        func skipAnyStringLiteral(hashCount: Int) {
+            for _ in 0..<hashCount {
+                _ = advance()
+            }
+            guard index < end, scalars[index] == "\"" else { return }
+            let isMultiline = peek(1) == "\"" && peek(2) == "\""
+            if isMultiline {
+                _ = advance()
+                _ = advance()
+                _ = advance()
+            } else {
+                _ = advance()
+            }
+
+            while index < end {
+                let scalar = scalars[index]
+                if scalar == "\\" {
+                    var trailingHashes = 0
+                    var lookahead = 1
+                    while trailingHashes < hashCount, peek(lookahead) == "#" {
+                        trailingHashes += 1
+                        lookahead += 1
+                    }
+                    if trailingHashes == hashCount {
+                        _ = advance()
+                        for _ in 0..<hashCount { _ = advance() }
+                        if index < end, scalars[index] == "(" {
+                            _ = advance()
+                            scanTokens(stopAtClosingParen: true)
+                        } else if index < end {
+                            _ = advance()
+                        }
+                        continue
+                    }
+                }
+                if isMultiline {
+                    if scalar == "\"", peek(1) == "\"", peek(2) == "\"" {
+                        var closingHashes = 0
+                        while closingHashes < hashCount, peek(3 + closingHashes) == "#" {
+                            closingHashes += 1
+                        }
+                        if closingHashes == hashCount {
+                            _ = advance()
+                            _ = advance()
+                            _ = advance()
+                            for _ in 0..<hashCount { _ = advance() }
+                            return
+                        }
+                    }
+                } else if scalar == "\"" {
+                    var closingHashes = 0
+                    while closingHashes < hashCount, peek(1 + closingHashes) == "#" {
+                        closingHashes += 1
+                    }
+                    if closingHashes == hashCount {
+                        _ = advance()
+                        for _ in 0..<hashCount { _ = advance() }
+                        return
+                    }
+                }
+                _ = advance()
+            }
+        }
+
+        /// Parses a single-line double-quoted Swift string literal with no interpolation.
+        /// Returns `nil` and restores position if the next token is not a constant string literal.
+        func parsePlainStringLiteral() -> String? {
+            let savedIndex = index
+            let savedLine = line
+            guard index < end, scalars[index] == "\"", !(peek(1) == "\"" && peek(2) == "\"") else {
+                return nil
+            }
+            _ = advance() // consume '"'
+            var output = String.UnicodeScalarView()
+            while index < end {
+                let scalar = scalars[index]
+                if scalar == "\"" {
+                    _ = advance()
+                    return String(output)
+                }
+                if scalar == "\n" || scalar == "\r" {
+                    index = savedIndex
+                    line = savedLine
+                    return nil
+                }
+                if scalar == "\\" {
+                    _ = advance()
+                    guard index < end else {
+                        index = savedIndex
+                        line = savedLine
+                        return nil
+                    }
+                    let escaped = advance()
+                    switch escaped {
+                    case "(":
+                        // String interpolation — not a constant literal.
+                        index = savedIndex
+                        line = savedLine
+                        return nil
+                    case "\\":
+                        output.append("\\")
+                    case "\"":
+                        output.append("\"")
+                    case "'":
+                        output.append("'")
+                    case "n":
+                        output.append("\n")
+                    case "r":
+                        output.append("\r")
+                    case "t":
+                        output.append("\t")
+                    case "0":
+                        output.append("\0")
+                    case "u":
+                        guard index < end, scalars[index] == "{" else {
+                            index = savedIndex
+                            line = savedLine
+                            return nil
+                        }
+                        _ = advance()
+                        var hex = ""
+                        while index < end, scalars[index] != "}" {
+                            hex.unicodeScalars.append(advance())
+                        }
+                        guard index < end, scalars[index] == "}",
+                              let value = UInt32(hex, radix: 16),
+                              let unicode = UnicodeScalar(value) else {
+                            index = savedIndex
+                            line = savedLine
+                            return nil
+                        }
+                        _ = advance()
+                        output.append(unicode)
+                    default:
+                        output.append(escaped)
+                    }
+                    continue
+                }
+                output.append(advance())
+            }
+            index = savedIndex
+            line = savedLine
+            return nil
+        }
+
+        func readIdentifier() -> String {
+            let start = index
+            while index < end, isIdentifierContinue(scalars[index]) {
+                _ = advance()
+            }
+            return String(scalars[start..<index])
+        }
+
+        func parseCallArguments(callee: String, callLine: Int) -> SourceLocalizationCall? {
+            let savedAfterOpenParen = index
+            let savedLineAfterOpenParen = line
+
+            skipTrivia()
+            guard let key = parsePlainStringLiteral() else {
+                index = savedAfterOpenParen
+                line = savedLineAfterOpenParen
+                return nil
+            }
+
+            var fallback: String?
+            var argumentIndex = 0
+            var depth = 1
+
+            while index < end, depth > 0 {
+                skipTrivia()
+                guard index < end else { break }
+                let scalar = scalars[index]
+                if scalar == ")" {
+                    _ = advance()
+                    depth -= 1
+                    continue
+                }
+                if scalar == ",", depth == 1 {
+                    _ = advance()
+                    argumentIndex += 1
+                    skipTrivia()
+                    guard index < end else { break }
+
+                    var label: String?
+                    if isIdentifierStart(scalars[index]) {
+                        let labelStart = index
+                        let labelLine = line
+                        let candidate = readIdentifier()
+                        skipTrivia()
+                        if index < end, scalars[index] == ":" {
+                            _ = advance()
+                            skipTrivia()
+                            label = candidate
+                        } else {
+                            index = labelStart
+                            line = labelLine
+                        }
+                    }
+
+                    let wantsFallback: Bool
+                    switch callee {
+                    case "text":
+                        wantsFallback = (label == nil && argumentIndex == 1)
+                    case "appLocalized":
+                        wantsFallback = (label == "fallback")
+                    case "BuferLocalization.localized":
+                        wantsFallback = (label == "value")
+                    default:
+                        wantsFallback = false
+                    }
+
+                    if wantsFallback, let literal = parsePlainStringLiteral() {
+                        fallback = literal
+                    }
+                    continue
+                }
+
+                if scalar == "(" || scalar == "[" || scalar == "{" {
+                    depth += 1
+                    _ = advance()
+                } else if scalar == "]" || scalar == "}" {
+                    depth = max(1, depth - 1)
+                    _ = advance()
+                } else if scalar == "\"" {
+                    skipAnyStringLiteral(hashCount: 0)
+                } else if scalar == "#" {
+                    let hashes = countHashesAtCurrentIndex()
+                    if peek(hashes) == "\"" {
+                        skipAnyStringLiteral(hashCount: hashes)
+                    } else {
+                        _ = advance()
+                    }
+                } else {
+                    _ = advance()
+                }
+            }
+
+            return SourceLocalizationCall(
+                file: file,
+                line: callLine,
+                callee: callee,
+                key: key,
+                fallback: fallback
+            )
+        }
+
+        func countHashesAtCurrentIndex() -> Int {
+            var count = 0
+            while peek(count) == "#" {
+                count += 1
+            }
+            return count
+        }
+
+        func scanTokens(stopAtClosingParen: Bool) {
+            var previousIdentifier: String?
+            var previousWasDot = false
+            var previousIdentifierBeforeDot: String?
+            var previousWasFunc = false
+            var parenDepth = 0
+
+            while index < end {
+                skipTrivia()
+                guard index < end else { break }
+                let scalar = scalars[index]
+
+                if stopAtClosingParen {
+                    if scalar == "(" {
+                        parenDepth += 1
+                        _ = advance()
+                        previousIdentifier = nil
+                        previousWasDot = false
+                        previousIdentifierBeforeDot = nil
+                        previousWasFunc = false
+                        continue
+                    }
+                    if scalar == ")" {
+                        _ = advance()
+                        if parenDepth == 0 {
+                            return
+                        }
+                        parenDepth -= 1
+                        previousIdentifier = nil
+                        previousWasDot = false
+                        previousIdentifierBeforeDot = nil
+                        previousWasFunc = false
+                        continue
+                    }
+                }
+
+                if scalar == "\"" {
+                    skipAnyStringLiteral(hashCount: 0)
+                    previousIdentifier = nil
+                    previousWasDot = false
+                    previousIdentifierBeforeDot = nil
+                    previousWasFunc = false
+                    continue
+                }
+
+                if scalar == "#" {
+                    let hashes = countHashesAtCurrentIndex()
+                    if peek(hashes) == "\"" {
+                        skipAnyStringLiteral(hashCount: hashes)
+                        previousIdentifier = nil
+                        previousWasDot = false
+                        previousIdentifierBeforeDot = nil
+                        previousWasFunc = false
+                        continue
+                    }
+                    _ = advance()
+                    continue
+                }
+
+                if scalar == "." {
+                    previousIdentifierBeforeDot = previousIdentifier
+                    previousWasDot = true
+                    previousWasFunc = false
+                    _ = advance()
+                    continue
+                }
+
+                if isIdentifierStart(scalar) {
+                    let identLine = line
+                    let ident = readIdentifier()
+
+                    var matchedCallee: String?
+                    if ident == "appLocalized", !previousWasDot, !previousWasFunc {
+                        matchedCallee = "appLocalized"
+                    } else if ident == "text", !previousWasDot, !previousWasFunc {
+                        matchedCallee = "text"
+                    } else if ident == "localized", previousWasDot, previousIdentifierBeforeDot == "BuferLocalization" {
+                        matchedCallee = "BuferLocalization.localized"
+                    }
+
+                    if let callee = matchedCallee {
+                        let savedIndex = index
+                        let savedLine = line
+                        skipTrivia()
+                        if index < end, scalars[index] == "(" {
+                            _ = advance()
+                            if let call = parseCallArguments(callee: callee, callLine: identLine) {
+                                calls.append(call)
+                            }
+                        } else {
+                            index = savedIndex
+                            line = savedLine
+                        }
+                    }
+
+                    previousWasFunc = (ident == "func")
+                    previousIdentifier = ident
+                    previousWasDot = false
+                    previousIdentifierBeforeDot = nil
+                    continue
+                }
+
+                _ = advance()
+                previousIdentifier = nil
+                previousWasDot = false
+                previousIdentifierBeforeDot = nil
+                previousWasFunc = false
+            }
+        }
+
+        scanTokens(stopAtClosingParen: false)
+
+        return calls
+    }
+
+    private static func isIdentifierStart(_ scalar: UnicodeScalar) -> Bool {
+        (scalar >= "A" && scalar <= "Z")
+            || (scalar >= "a" && scalar <= "z")
+            || scalar == "_"
+    }
+
+    private static func isIdentifierContinue(_ scalar: UnicodeScalar) -> Bool {
+        isIdentifierStart(scalar) || (scalar >= "0" && scalar <= "9")
     }
 }

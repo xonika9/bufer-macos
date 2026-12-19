@@ -68,8 +68,7 @@ struct EntryRowView: View {
             return item.displayTitle
         }
         if item.type == .image, let image = item.image {
-            let format = appLocalized("entry.imageTitle", fallback: "Image (%d×%d)")
-            return String(format: format, image.width, image.height)
+            return HistoryFormatting.imageTitle(width: image.width, height: image.height)
         }
         if item.type == .text {
             guard let plainText = item.plainText else {

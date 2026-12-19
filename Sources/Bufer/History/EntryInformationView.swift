@@ -7,6 +7,59 @@ enum HistoryFormatting {
         ByteCountFormatter.string(fromByteCount: Int64(max(0, bytes)), countStyle: .file)
     }
 
+    static func count(_ value: Int) -> String {
+        value.formatted()
+    }
+
+    static func dimensions(width: Int, height: Int) -> String {
+        let format = appLocalized("entry.dimensionsValue", fallback: "%d × %d")
+        return String(format: format, Int32(clamping: width), Int32(clamping: height))
+    }
+
+    static func imageTitle(width: Int, height: Int) -> String {
+        let format = appLocalized("entry.imageTitle", fallback: "Image (%d×%d)")
+        return String(format: format, Int32(clamping: width), Int32(clamping: height))
+    }
+
+    static func truncatedPreviewNotice(shown: Int, total: Int) -> String {
+        String(
+            format: appLocalized(
+                "entry.preview.truncated",
+                fallback: "Showing first %@ of %@ characters"
+            ),
+            count(shown),
+            count(total)
+        )
+    }
+
+    static func multiFileCount(_ fileCount: Int) -> String {
+        String(
+            format: appLocalized("entry.multiFileCount", fallback: "%@ files"),
+            count(fileCount)
+        )
+    }
+
+    static func multiFileMore(_ remainingCount: Int) -> String {
+        String(
+            format: appLocalized("entry.multiFileMore", fallback: "+%@ more"),
+            count(remainingCount)
+        )
+    }
+
+    static func copyColorFormatHelp(_ formatLabel: String) -> String {
+        String(
+            format: appLocalized("entry.color.copyFormat", fallback: "Copy %@"),
+            formatLabel
+        )
+    }
+
+    static func copiedValueBanner(_ value: String) -> String {
+        String(
+            format: appLocalized("history.action.copyDoneValue", fallback: "Copied: %@"),
+            value
+        )
+    }
+
     static func typeTitle(_ type: ClipboardItemType) -> String {
         switch type {
         case .text:
@@ -153,13 +206,13 @@ struct EntryInformationView: View {
             result.append(
                 InformationRow(
                     label: appLocalized("entry.characters", fallback: "Characters"),
-                    value: "\(characters)"
+                    value: HistoryFormatting.count(characters)
                 )
             )
             result.append(
                 InformationRow(
                     label: appLocalized("entry.words", fallback: "Words"),
-                    value: "\(item.wordCount)"
+                    value: HistoryFormatting.count(item.wordCount)
                 )
             )
         case .link:
@@ -188,11 +241,10 @@ struct EntryInformationView: View {
             )
         case .image:
             if let image = item.image {
-                let dimensionsFormat = appLocalized("entry.dimensionsValue", fallback: "%d × %d")
                 result.append(
                     InformationRow(
                         label: appLocalized("entry.dimensions", fallback: "Dimensions"),
-                        value: String(format: dimensionsFormat, image.width, image.height)
+                        value: HistoryFormatting.dimensions(width: image.width, height: image.height)
                     )
                 )
                 result.append(
@@ -207,7 +259,7 @@ struct EntryInformationView: View {
                 result.append(
                     InformationRow(
                         label: appLocalized("entry.files", fallback: "Files"),
-                        value: "\(item.files.count)"
+                        value: HistoryFormatting.count(item.files.count)
                     )
                 )
             }
@@ -247,7 +299,7 @@ struct EntryInformationView: View {
             result.append(
                 InformationRow(
                     label: appLocalized("entry.timesCopied", fallback: "Times copied"),
-                    value: "\(item.timesCopied)"
+                    value: HistoryFormatting.count(item.timesCopied)
                 )
             )
         }

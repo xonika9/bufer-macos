@@ -23,6 +23,7 @@
 "history.action.copyHint" = "Grant Accessibility in Settings so Return pastes directly.";
 "history.action.actions" = "Actions";
 "history.action.copyDone" = "Copied";
+"history.action.copyDoneValue" = "Copied: %@";
 "history.action.noTarget" = "No active app to paste into";
 
 /* Entry types */
@@ -50,13 +51,14 @@
 "entry.imagePreview" = "Image preview";
 "entry.pinned" = "Pinned";
 "entry.color.formats" = "Formats";
+"entry.color.copyFormat" = "Copy %@";
 "entry.file.path" = "Path";
 "entry.file.unavailable" = "File unavailable";
 "entry.richText.badge" = "Formatted text";
 "entry.richText.title" = "Formatted text";
 "entry.preview.truncated" = "Showing first %@ of %@ characters";
-"entry.multiFileCount" = "%d files";
-"entry.multiFileMore" = "+%d more";
+"entry.multiFileCount" = "%@ files";
+"entry.multiFileMore" = "+%@ more";
 "entry.imageTitle" = "Image (%d×%d)";
 "entry.files" = "Files";
 "entry.preview.unavailable" = "Preview unavailable";
