@@ -296,7 +296,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             }
         }
 
-        let writeSucceeded = fchmod(descriptor, 0o600) == 0 && Self.writeAll(data, to: descriptor)
+        let writeSucceeded = fchmod(descriptor, 0o600) == 0 && BuferConstants.writeAll(data, to: descriptor)
         let writeErrno = errno
         let closeResult = close(descriptor)
         let closeErrno = errno
@@ -324,26 +324,6 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
 
     func openSystemSettings() {
         SMAppService.openSystemSettingsLoginItems()
-    }
-
-    private static func writeAll(_ data: Data, to descriptor: Int32) -> Bool {
-        data.withUnsafeBytes { rawBuffer -> Bool in
-            guard let baseAddress = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
-                return rawBuffer.isEmpty
-            }
-            var offset = 0
-            while offset < rawBuffer.count {
-                let written = write(descriptor, baseAddress.advanced(by: offset), rawBuffer.count - offset)
-                if written > 0 {
-                    offset += written
-                } else if written == -1 && errno == EINTR {
-                    continue
-                } else {
-                    return false
-                }
-            }
-            return true
-        }
     }
 }
 

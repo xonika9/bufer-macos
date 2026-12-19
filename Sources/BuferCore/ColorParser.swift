@@ -140,53 +140,32 @@ public enum ColorParser {
     // MARK: - Functional syntax
 
     private static func parseRGBFunction(_ raw: String) -> ColorPayload? {
-        let lowered = raw.lowercased()
-        let isRGBA = lowered.hasPrefix("rgba(")
-        let openLength = isRGBA ? 5 : 4
-        guard lowered.hasSuffix(")"),
-              lowered.count > openLength + 1 else {
-            return nil
-        }
-        let start = raw.index(raw.startIndex, offsetBy: openLength)
-        let inner = raw[start..<raw.index(before: raw.endIndex)]
-        let tokens = splitArguments(String(inner))
-        let expectedCount = isRGBA ? 4 : 3
-        guard tokens.count == expectedCount else {
+        let isRGBA = raw.lowercased().hasPrefix("rgba(")
+        guard let tokens = parseFunctionArguments(
+            raw,
+            prefix: isRGBA ? "rgba(" : "rgb(",
+            expectedCount: isRGBA ? 4 : 3
+        ) else {
             return nil
         }
 
         guard let red = parseRGBChannel(tokens[0]),
               let green = parseRGBChannel(tokens[1]),
-              let blue = parseRGBChannel(tokens[2]) else {
+              let blue = parseRGBChannel(tokens[2]),
+              let alpha = parseOptionalAlpha(from: tokens, hasAlpha: isRGBA) else {
             return nil
-        }
-
-        let alpha: Double
-        if isRGBA {
-            guard let parsedAlpha = parseAlpha(tokens[3]) else {
-                return nil
-            }
-            alpha = parsedAlpha
-        } else {
-            alpha = 1
         }
 
         return ColorPayload(red: red, green: green, blue: blue, alpha: alpha, rawValue: raw)
     }
 
     private static func parseHSLFunction(_ raw: String) -> ColorPayload? {
-        let lowered = raw.lowercased()
-        let isHSLA = lowered.hasPrefix("hsla(")
-        let openLength = isHSLA ? 5 : 4
-        guard lowered.hasSuffix(")"),
-              lowered.count > openLength + 1 else {
-            return nil
-        }
-        let start = raw.index(raw.startIndex, offsetBy: openLength)
-        let inner = raw[start..<raw.index(before: raw.endIndex)]
-        let tokens = splitArguments(String(inner))
-        let expectedCount = isHSLA ? 4 : 3
-        guard tokens.count == expectedCount else {
+        let isHSLA = raw.lowercased().hasPrefix("hsla(")
+        guard let tokens = parseFunctionArguments(
+            raw,
+            prefix: isHSLA ? "hsla(" : "hsl(",
+            expectedCount: isHSLA ? 4 : 3
+        ) else {
             return nil
         }
 
@@ -194,21 +173,11 @@ public enum ColorParser {
         if hueToken.hasSuffix("deg") {
             hueToken = String(hueToken.dropLast(3))
         }
-        guard let rawHue = Double(hueToken), rawHue.isFinite else {
+        guard let rawHue = Double(hueToken), rawHue.isFinite,
+              let saturation = parsePercentage(tokens[1]),
+              let lightness = parsePercentage(tokens[2]),
+              let alpha = parseOptionalAlpha(from: tokens, hasAlpha: isHSLA) else {
             return nil
-        }
-        guard let saturation = parsePercentage(tokens[1]),
-              let lightness = parsePercentage(tokens[2]) else {
-            return nil
-        }
-        let alpha: Double
-        if isHSLA {
-            guard let parsedAlpha = parseAlpha(tokens[3]) else {
-                return nil
-            }
-            alpha = parsedAlpha
-        } else {
-            alpha = 1
         }
 
         let normalizedHue = ((rawHue.truncatingRemainder(dividingBy: 360)) + 360)
@@ -223,6 +192,31 @@ public enum ColorParser {
         )
     }
 
+    private static func parseFunctionArguments(
+        _ raw: String,
+        prefix: String,
+        expectedCount: Int
+    ) -> [String]? {
+        let openLength = prefix.count
+        guard raw.hasSuffix(")"), raw.count > openLength + 1 else {
+            return nil
+        }
+        let start = raw.index(raw.startIndex, offsetBy: openLength)
+        let inner = raw[start..<raw.index(before: raw.endIndex)]
+        let tokens = splitArguments(String(inner))
+        guard tokens.count == expectedCount else {
+            return nil
+        }
+        return tokens
+    }
+
+    private static func parseOptionalAlpha(from tokens: [String], hasAlpha: Bool) -> Double? {
+        guard hasAlpha else {
+            return 1
+        }
+        return parseAlpha(tokens[3])
+    }
+
     private static func splitArguments(_ inner: String) -> [String] {
         if inner.contains(",") {
             return inner.split(separator: ",", omittingEmptySubsequences: false)
@@ -235,10 +229,7 @@ public enum ColorParser {
     private static func parseRGBChannel(_ token: String) -> Double? {
         let trimmed = token.trimmingCharacters(in: .whitespaces)
         if trimmed.hasSuffix("%") {
-            guard let value = Double(trimmed.dropLast()), value.isFinite, (0...100).contains(value) else {
-                return nil
-            }
-            return value / 100
+            return parsePercentage(trimmed)
         }
         guard let value = Double(trimmed), value.isFinite, (0...255).contains(value) else {
             return nil
@@ -260,10 +251,7 @@ public enum ColorParser {
     private static func parseAlpha(_ token: String) -> Double? {
         let trimmed = token.trimmingCharacters(in: .whitespaces)
         if trimmed.hasSuffix("%") {
-            guard let value = Double(trimmed.dropLast()), value.isFinite, (0...100).contains(value) else {
-                return nil
-            }
-            return value / 100
+            return parsePercentage(trimmed)
         }
         guard let value = Double(trimmed), value.isFinite, (0...1).contains(value) else {
             return nil

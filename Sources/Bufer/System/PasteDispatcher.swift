@@ -165,12 +165,7 @@ final class SystemAccessibilityTrustChecker: AccessibilityTrustChecking {
 
 enum AccessibilitySettingsLink {
     static let urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    static let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-}
-
-@MainActor
-func openAccessibilitySettings(using workspace: NSWorkspace = .shared) {
-    workspace.open(AccessibilitySettingsLink.url)
+    static let url = URL(string: urlString)!
 }
 
 @MainActor
@@ -417,10 +412,6 @@ final class PasteDispatcher {
     @discardableResult
     func copy(item: ClipboardItem, target: TargetApplication? = nil) async -> PasteOutcome {
         await dispatch(item: item, plainTextOnly: false, mode: .copyOnly, target: target)
-    }
-
-    static func openAccessibilitySettings() {
-        NSWorkspace.shared.open(AccessibilitySettingsLink.url)
     }
 
     private func restoreFocus(to target: TargetApplication?) {

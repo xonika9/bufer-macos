@@ -37,24 +37,10 @@ public enum HistoryQuery {
         filter: ClipboardFilterType = .all,
         searchText: String = ""
     ) -> [ClipboardItem] {
-        let terms = searchText
-            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .map(String.init)
+        let terms = searchTerms(from: searchText)
 
         let filtered = items.filter { item in
-            guard filter.matches(item.type) else {
-                return false
-            }
-            guard !terms.isEmpty else {
-                return true
-            }
-            let haystack = searchableText(for: item)
-            return terms.allSatisfy { term in
-                haystack.range(
-                    of: term,
-                    options: [.caseInsensitive, .diacriticInsensitive]
-                ) != nil
-            }
+            filter.matches(item.type) && matches(item, terms: terms)
         }
 
         return filtered.sorted { lhs, rhs in
@@ -104,12 +90,6 @@ public enum HistoryQuery {
             guard let bucket = buckets[day] else {
                 continue
             }
-            let sortedBucket = bucket.sorted { lhs, rhs in
-                if lhs.lastCopiedAt != rhs.lastCopiedAt {
-                    return lhs.lastCopiedAt > rhs.lastCopiedAt
-                }
-                return lhs.id.uuidString < rhs.id.uuidString
-            }
             let kind: HistorySectionKind
             if day == todayStart {
                 kind = .today
@@ -118,16 +98,23 @@ public enum HistoryQuery {
             } else {
                 kind = .date(day)
             }
-            sections.append(HistorySection(kind: kind, items: sortedBucket))
+            sections.append(HistorySection(kind: kind, items: bucket))
         }
 
         return sections
     }
 
     public static func matchesSearch(_ item: ClipboardItem, searchText: String) -> Bool {
-        let terms = searchText
+        matches(item, terms: searchTerms(from: searchText))
+    }
+
+    private static func searchTerms(from searchText: String) -> [String] {
+        searchText
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
             .map(String.init)
+    }
+
+    private static func matches(_ item: ClipboardItem, terms: [String]) -> Bool {
         guard !terms.isEmpty else {
             return true
         }

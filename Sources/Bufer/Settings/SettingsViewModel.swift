@@ -234,15 +234,7 @@ final class SettingsViewModel {
     }
 
     func resetHotkeyToDefault() {
-        let state = hotkeyManager.resetToDefault()
-        hotkeyState = state
-        guard case let .registered(active) = state, active == .default else {
-            return
-        }
-        hotkey = .default
-        var updated = config
-        updated.hotkey = .default
-        _ = persist(updated)
+        updateHotkey(.default)
     }
 
     // MARK: - Permissions
@@ -316,18 +308,11 @@ final class SettingsViewModel {
         }
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = trimmedName.isEmpty ? identifier : trimmedName
-        var updated = config
-        updated.excludedApps.append(
+        var updatedApps = config.excludedApps
+        updatedApps.append(
             ExcludedApp(bundleIdentifier: identifier, displayName: resolvedName)
         )
-        updated.excludedApps = BuferConfig.normalizedExcludedApps(updated.excludedApps)
-        guard persist(updated) else {
-            return false
-        }
-        excludedApps = config.excludedApps
-        excludedAppErrorMessage = nil
-        monitor.config = config
-        return true
+        return applyExcludedApps(BuferConfig.normalizedExcludedApps(updatedApps))
     }
 
     func removeExcludedApp(bundleIdentifier: String) {
@@ -339,25 +324,24 @@ final class SettingsViewModel {
         guard remaining.count != excludedApps.count else {
             return
         }
-        var updated = config
-        updated.excludedApps = remaining
-        guard persist(updated) else {
-            return
-        }
-        excludedApps = config.excludedApps
-        excludedAppErrorMessage = nil
-        monitor.config = config
+        _ = applyExcludedApps(remaining)
     }
 
     func resetExcludedAppsToDefault() {
+        _ = applyExcludedApps(BuferConfig.defaultExcludedApps)
+    }
+
+    @discardableResult
+    private func applyExcludedApps(_ updatedApps: [ExcludedApp]) -> Bool {
         var updated = config
-        updated.excludedApps = BuferConfig.defaultExcludedApps
+        updated.excludedApps = updatedApps
         guard persist(updated) else {
-            return
+            return false
         }
         excludedApps = config.excludedApps
         excludedAppErrorMessage = nil
         monitor.config = config
+        return true
     }
 
     // MARK: - Appearance

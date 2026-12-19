@@ -85,12 +85,7 @@ public final class HistoryStore: @unchecked Sendable {
                 }
                 storedItems.insert(existing, at: 0)
                 let removed = pruneLocked(config: config, now: now)
-                do {
-                    try persistLocked()
-                } catch {
-                    storedItems = previousItems
-                    throw error
-                }
+                try persistOrRollbackLocked(previousItems: previousItems)
                 deleteBlobsLocked(for: removed)
                 return storedItems.first(where: { $0.id == existing.id }) ?? existing
             }
@@ -157,12 +152,7 @@ public final class HistoryStore: @unchecked Sendable {
 
                 storedItems.insert(newItem, at: 0)
                 let removed = pruneLocked(config: config, now: now)
-                do {
-                    try persistLocked()
-                } catch {
-                    storedItems = previousItems
-                    throw error
-                }
+                try persistOrRollbackLocked(previousItems: previousItems)
 
                 deleteBlobsLocked(for: removed)
 
@@ -200,12 +190,7 @@ public final class HistoryStore: @unchecked Sendable {
                 storedItems[index].pinnedAt = now
             }
             let updated = storedItems[index]
-            do {
-                try persistLocked()
-            } catch {
-                storedItems = previousItems
-                throw error
-            }
+            try persistOrRollbackLocked(previousItems: previousItems)
             return updated
         }
     }
@@ -218,12 +203,7 @@ public final class HistoryStore: @unchecked Sendable {
             }
             let previousItems = storedItems
             let removed = storedItems.remove(at: index)
-            do {
-                try persistLocked()
-            } catch {
-                storedItems = previousItems
-                throw error
-            }
+            try persistOrRollbackLocked(previousItems: previousItems)
             deleteBlobsLocked(for: [removed])
             return removed
         }
@@ -239,12 +219,7 @@ public final class HistoryStore: @unchecked Sendable {
                 return 0
             }
             storedItems.removeAll { !$0.isPinned }
-            do {
-                try persistLocked()
-            } catch {
-                storedItems = previousItems
-                throw error
-            }
+            try persistOrRollbackLocked(previousItems: previousItems)
             deleteBlobsLocked(for: removed)
             return removed.count
         }
@@ -262,12 +237,7 @@ public final class HistoryStore: @unchecked Sendable {
             guard !removed.isEmpty else {
                 return 0
             }
-            do {
-                try persistLocked()
-            } catch {
-                storedItems = previousItems
-                throw error
-            }
+            try persistOrRollbackLocked(previousItems: previousItems)
             deleteBlobsLocked(for: removed)
             return removed.count
         }
@@ -360,6 +330,15 @@ public final class HistoryStore: @unchecked Sendable {
         return !filename.hasPrefix(".")
     }
 
+    private func persistOrRollbackLocked(previousItems: [ClipboardItem]) throws {
+        do {
+            try persistLocked()
+        } catch {
+            storedItems = previousItems
+            throw error
+        }
+    }
+
     private func persistLocked() throws {
         let manifest = HistoryManifest(
             schemaVersion: Self.currentSchemaVersion,
@@ -372,34 +351,32 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     private func pruneLocked(config: BuferConfig, now: Date) -> [ClipboardItem] {
-        var removedIDs: [UUID] = []
+        var removedSet: Set<UUID> = []
 
         if let maxAge = config.retentionPeriod.maxAge {
             let cutoff = now.addingTimeInterval(-maxAge)
             for item in storedItems where !item.isPinned && item.lastCopiedAt < cutoff {
-                removedIDs.append(item.id)
+                removedSet.insert(item.id)
             }
         }
 
         let limit = config.historyLimit.rawValue
-        let unpinned = storedItems
-            .filter { !$0.isPinned }
-            .sorted { lhs, rhs in
+        let unpinned = storedItems.filter { !$0.isPinned }
+        if unpinned.count > limit {
+            let sortedUnpinned = unpinned.sorted { lhs, rhs in
                 if lhs.lastCopiedAt != rhs.lastCopiedAt {
                     return lhs.lastCopiedAt > rhs.lastCopiedAt
                 }
                 return lhs.id.uuidString < rhs.id.uuidString
             }
-        if unpinned.count > limit {
-            for item in unpinned.dropFirst(limit) {
-                removedIDs.append(item.id)
+            for item in sortedUnpinned.dropFirst(limit) {
+                removedSet.insert(item.id)
             }
         }
 
-        guard !removedIDs.isEmpty else {
+        guard !removedSet.isEmpty else {
             return []
         }
-        let removedSet = Set(removedIDs)
         let removed = storedItems.filter { removedSet.contains($0.id) }
         storedItems.removeAll { removedSet.contains($0.id) }
         return removed

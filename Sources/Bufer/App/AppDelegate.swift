@@ -113,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.clearHistoryConfirmation = clearHistoryConfirmation
 
         if let frontmost = workspace.frontmostApplication,
-           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+           frontmost.processIdentifier != ownProcessIdentifier {
             lastExternalApplication = frontmost
         }
 

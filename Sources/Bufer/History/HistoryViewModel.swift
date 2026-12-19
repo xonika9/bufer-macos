@@ -56,7 +56,7 @@ struct HistoryActionItem: Identifiable, Equatable {
 final class HistoryViewModel {
     var searchQuery: String = "" {
         didSet {
-            guard searchQuery != oldValue else {
+            guard !suppressesFilterReload, searchQuery != oldValue else {
                 return
             }
             reloadItems()
@@ -65,7 +65,7 @@ final class HistoryViewModel {
 
     var selectedFilter: ClipboardFilterType = .all {
         didSet {
-            guard selectedFilter != oldValue else {
+            guard !suppressesFilterReload, selectedFilter != oldValue else {
                 return
             }
             reloadItems()
@@ -96,6 +96,7 @@ final class HistoryViewModel {
     @ObservationIgnored private var thumbnailCache: [UUID: NSImage] = [:]
     @ObservationIgnored private var fullImageCache: [UUID: NSImage] = [:]
     @ObservationIgnored private var appIconCache: [String: NSImage] = [:]
+    @ObservationIgnored private var suppressesFilterReload = false
 
     init(
         store: HistoryStore,
@@ -129,7 +130,12 @@ final class HistoryViewModel {
         guard let selectedItemID else {
             return nil
         }
-        return flatItems.first(where: { $0.id == selectedItemID })
+        for section in sections {
+            if let match = section.items.first(where: { $0.id == selectedItemID }) {
+                return match
+            }
+        }
+        return nil
     }
 
     var primaryActionTitle: String {
@@ -271,7 +277,9 @@ final class HistoryViewModel {
     }
 
     func selectItem(_ id: UUID) {
-        guard flatItems.contains(where: { $0.id == id }) else {
+        guard sections.contains(where: { section in
+            section.items.contains(where: { $0.id == id })
+        }) else {
             return
         }
         selectedItemID = id
@@ -294,12 +302,14 @@ final class HistoryViewModel {
         isActionsMenuOpen = false
         isClearConfirmationPresented = false
         selectedActionIndex = 0
+        suppressesFilterReload = true
         if selectedFilter != .all {
             selectedFilter = .all
         }
         if !searchQuery.isEmpty {
             searchQuery = ""
         }
+        suppressesFilterReload = false
         selectedItemID = nil
         reloadItems()
         requestSearchFocus()

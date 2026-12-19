@@ -180,10 +180,7 @@ final class ClipboardMonitor {
         guard !isRunning else {
             return
         }
-        lastChangeCount = reader.changeCount
-        isPaused = false
-        installTimer()
-        isRunning = true
+        resume()
     }
 
     func stop() {
@@ -273,33 +270,36 @@ final class ClipboardMonitor {
         pollingTimer = timer
     }
 
-    private func handleDefaultAccessBehavior(at currentChangeCount: Int) {
+    private func readCaptureCandidate() -> (snapshot: PasteboardSnapshot?, hadItems: Bool) {
         let allItemTypes = reader.itemTypes()
         let flattenedTypes = allItemTypes.flatMap { $0 }
         let sourceApp = frontmostAppProvider.frontmostApp
 
-        if PrivacyFilter.containsBlockedPasteboardType(flattenedTypes) {
-            lastChangeCount = currentChangeCount
-            return
-        }
-        if PrivacyFilter.isExcludedApp(
-            bundleIdentifier: sourceApp?.bundleIdentifier,
+        if PrivacyFilter.shouldIgnore(
+            pasteboardTypes: flattenedTypes,
+            sourceApp: sourceApp,
             config: config
         ) {
-            lastChangeCount = currentChangeCount
+            return (nil, !allItemTypes.isEmpty)
+        }
+
+        return (reader.readSnapshot(sourceApp: sourceApp), !allItemTypes.isEmpty)
+    }
+
+    private func handleDefaultAccessBehavior(at currentChangeCount: Int) {
+        let candidate = readCaptureCandidate()
+        lastChangeCount = currentChangeCount
+        guard let snapshot = candidate.snapshot else {
             return
         }
 
-        let snapshot = reader.readSnapshot(sourceApp: sourceApp)
         if snapshot.hasReadablePayload {
             accessState = .allowed
-            lastChangeCount = currentChangeCount
             submitCapture(snapshot)
             return
         }
 
-        lastChangeCount = currentChangeCount
-        if !allItemTypes.isEmpty {
+        if candidate.hadItems {
             switch reader.accessBehavior {
             case .ask:
                 accessState = .requiresApproval
@@ -312,25 +312,9 @@ final class ClipboardMonitor {
     }
 
     private func captureIfAllowed(at currentChangeCount: Int) {
-        let allItemTypes = reader.itemTypes()
-        let flattenedTypes = allItemTypes.flatMap { $0 }
-        let sourceApp = frontmostAppProvider.frontmostApp
-
-        if PrivacyFilter.containsBlockedPasteboardType(flattenedTypes) {
-            lastChangeCount = currentChangeCount
-            return
-        }
-        if PrivacyFilter.isExcludedApp(
-            bundleIdentifier: sourceApp?.bundleIdentifier,
-            config: config
-        ) {
-            lastChangeCount = currentChangeCount
-            return
-        }
-
-        let snapshot = reader.readSnapshot(sourceApp: sourceApp)
+        let candidate = readCaptureCandidate()
         lastChangeCount = currentChangeCount
-        guard snapshot.hasReadablePayload else {
+        guard let snapshot = candidate.snapshot, snapshot.hasReadablePayload else {
             return
         }
         submitCapture(snapshot)
