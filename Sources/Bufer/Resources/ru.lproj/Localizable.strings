@@ -112,6 +112,7 @@
 "rename.placeholder" = "Своё название (оставьте пустым для сброса)";
 "editContent.title" = "Редактировать содержимое";
 "editContent.saveHint" = "⌘↵ — сохранить";
+"editContent.richTextNote" = "После сохранения форматирование будет удалено.";
 "action.save" = "Сохранить";
 "quickLook.close" = "Закрыть";
 "status.ocr.scanning" = "Распознаю текст…";
@@ -120,6 +121,10 @@
 "status.qr.none" = "QR-код на изображении не найден";
 "status.image.unavailable" = "Изображение недоступно";
 "status.image.saved" = "Изображение сохранено";
+"status.edit.tooLarge" = "Текст слишком большой для сохранения (максимум 2 МБ).";
+"status.entryRemoved" = "Запись уже удалена из истории.";
+"status.deleteRecent.removedOne" = "Удалена 1 запись";
+"status.deleteRecent.removedCount" = "Удалено записей: %d";
 
 /* Подтверждения */
 

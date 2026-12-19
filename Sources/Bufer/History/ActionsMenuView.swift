@@ -2,7 +2,7 @@ import AppKit
 import BuferCore
 import SwiftUI
 
-private struct ArmHoverOnMoveModifier: ViewModifier {
+struct ArmHoverOnMoveModifier: ViewModifier {
     @Binding var isArmed: Bool
     @State private var lastHoverPoint: CGPoint?
 
@@ -20,6 +20,11 @@ private struct ArmHoverOnMoveModifier: ViewModifier {
                         lastHoverPoint = location
                     }
                 case .ended:
+                    lastHoverPoint = nil
+                }
+            }
+            .onChange(of: isArmed) { _, armed in
+                if !armed {
                     lastHoverPoint = nil
                 }
             }
@@ -109,6 +114,7 @@ struct ActionsMenuView: View {
                     }
                 }
                 .onChange(of: model.actionKeyboardScrollToken) { _, _ in
+                    hoverArmed = false
                     proxy.scrollTo(model.selectedActionIndex)
                 }
                 .onChange(of: model.actionSearchQuery) { _, _ in
