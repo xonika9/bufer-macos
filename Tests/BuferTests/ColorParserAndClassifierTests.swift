@@ -55,6 +55,18 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(percent.red, 0.5, accuracy: 0.0001)
         XCTAssertEqual(percent.green, 1, accuracy: 0.0001)
         XCTAssertEqual(percent.blue, 0, accuracy: 0.0001)
+
+        let slashRGB = try XCTUnwrap(ColorParser.parse("rgb(255 128 0 / 50%)"))
+        XCTAssertEqual(slashRGB.red, 1, accuracy: 0.0001)
+        XCTAssertEqual(slashRGB.green, 128.0 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(slashRGB.blue, 0, accuracy: 0.0001)
+        XCTAssertEqual(slashRGB.alpha, 0.5, accuracy: 0.0001)
+
+        let slashRGBA = try XCTUnwrap(ColorParser.parse("rgba(10 20 30 / 0.25)"))
+        XCTAssertEqual(slashRGBA.red, 10.0 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(slashRGBA.green, 20.0 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(slashRGBA.blue, 30.0 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(slashRGBA.alpha, 0.25, accuracy: 0.0001)
     }
 
     func testParsesHSLAndHSLAFunctions() throws {
@@ -77,6 +89,67 @@ final class ColorParserAndClassifierTests: XCTestCase {
 
         let gray = try XCTUnwrap(ColorParser.parse("hsl(0, 0%, 50%)"))
         XCTAssertEqual(gray.rgbString, "rgb(128, 128, 128)")
+
+        let turnSlash = try XCTUnwrap(ColorParser.parse("hsl(0.5turn 100% 50% / 0.25)"))
+        XCTAssertEqual(turnSlash.red, 0, accuracy: 0.0001)
+        XCTAssertEqual(turnSlash.green, 1, accuracy: 0.0001)
+        XCTAssertEqual(turnSlash.blue, 1, accuracy: 0.0001)
+        XCTAssertEqual(turnSlash.alpha, 0.25, accuracy: 0.0001)
+
+        let gradHSL = try XCTUnwrap(ColorParser.parse("hsl(200grad, 100%, 50%)"))
+        XCTAssertEqual(gradHSL.hexString, "#00FFFF")
+
+        let radHSL = try XCTUnwrap(ColorParser.parse("hsla(3.141592653589793rad 100% 50% / 50%)"))
+        XCTAssertEqual(radHSL.red, 0, accuracy: 0.001)
+        XCTAssertEqual(radHSL.green, 1, accuracy: 0.001)
+        XCTAssertEqual(radHSL.blue, 1, accuracy: 0.001)
+        XCTAssertEqual(radHSL.alpha, 0.5, accuracy: 0.0001)
+    }
+
+    func testColorPayloadDecodeClampsOutOfRangeChannels() throws {
+        let json = """
+        {"red": 2.5, "green": -0.75, "blue": 0.5, "alpha": 99.0, "rawValue": "#custom"}
+        """
+        let decoded = try JSONDecoder().decode(ColorPayload.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.red, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(decoded.green, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(decoded.blue, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(decoded.alpha, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(decoded.rawValue, "#custom")
+        XCTAssertEqual(decoded.hexString, "#FF0080")
+        XCTAssertEqual(decoded.rgbString, "rgb(255, 0, 128)")
+
+        let negativeAlphaJSON = """
+        {"red": -10, "green": 0.25, "blue": 5, "alpha": -0.5, "rawValue": "#neg"}
+        """
+        let decodedNeg = try JSONDecoder().decode(ColorPayload.self, from: Data(negativeAlphaJSON.utf8))
+        XCTAssertEqual(decodedNeg.red, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(decodedNeg.green, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(decodedNeg.blue, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(decodedNeg.alpha, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(decodedNeg.hexString, "#0040FF00")
+    }
+
+    func testRGBToHSLClampsSaturationNearWhiteAndBlack() {
+        let nearWhite = ColorParser.rgbToHSL(red: 1.0, green: 1.0 - 2e-7, blue: 1.0 - 2e-7)
+        XCTAssertTrue(nearWhite.saturation.isFinite)
+        XCTAssertGreaterThanOrEqual(nearWhite.saturation, 0.0)
+        XCTAssertLessThanOrEqual(nearWhite.saturation, 1.0)
+        XCTAssertGreaterThanOrEqual(nearWhite.lightness, 0.0)
+        XCTAssertLessThanOrEqual(nearWhite.lightness, 1.0)
+        XCTAssertGreaterThanOrEqual(nearWhite.hue, 0.0)
+        XCTAssertLessThan(nearWhite.hue, 360.0)
+
+        let nearBlack = ColorParser.rgbToHSL(red: 2e-7, green: 0.0, blue: 0.0)
+        XCTAssertTrue(nearBlack.saturation.isFinite)
+        XCTAssertGreaterThanOrEqual(nearBlack.saturation, 0.0)
+        XCTAssertLessThanOrEqual(nearBlack.saturation, 1.0)
+        XCTAssertGreaterThanOrEqual(nearBlack.lightness, 0.0)
+        XCTAssertLessThanOrEqual(nearBlack.lightness, 1.0)
+
+        let outOfRange = ColorParser.rgbToHSL(red: 1.5, green: -0.2, blue: 0.5)
+        XCTAssertGreaterThanOrEqual(outOfRange.saturation, 0.0)
+        XCTAssertLessThanOrEqual(outOfRange.saturation, 1.0)
     }
 
     func testParsesAndFormatsOKLCH() throws {
@@ -139,7 +212,13 @@ final class ColorParserAndClassifierTests: XCTestCase {
             "oklch(120% 0.2 250)",
             "oklch(62.3% -0.1 250)",
             "oklch(62.3% 0.2 250 / 1.5)",
-            "oklch(62.3% 0.2 250 / 0.5 / 0.5)"
+            "oklch(62.3% 0.2 250 / 0.5 / 0.5)",
+            "rgb(255, 128, 0 / 50%)",
+            "rgb(255 128 0 / 1.5)",
+            "rgb(255 128 0 / 0.5 / 0.5)",
+            "rgb(255 128 0 / )",
+            "hsl(120, 100%, 50% / 0.5)",
+            "hsl(120 100% 50% / 150%)"
         ]
         for raw in invalid {
             XCTAssertNil(ColorParser.parse(raw), "Expected rejection for '\(raw)'")
@@ -209,13 +288,35 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let snapshot = PasteboardSnapshot(fileURLs: [first, second, first])
         let result = try XCTUnwrap(ContentClassifier.classify(snapshot))
         XCTAssertEqual(result.type, .file)
-        XCTAssertEqual(result.files.map(\.name), ["alpha.txt", "beta.pdf", "alpha.txt"])
-        XCTAssertEqual(result.files.map(\.byteSize), [4, 6, 4])
-        XCTAssertTrue(result.title.contains("alpha.txt"))
+        XCTAssertEqual(result.files.map(\.name), ["alpha.txt", "beta.pdf"])
+        XCTAssertEqual(result.files.map(\.byteSize), [4, 6])
+        XCTAssertEqual(result.title, "alpha.txt +1")
 
         let reordered = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(fileURLs: [second, first])))
         let originalPair = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(fileURLs: [first, second])))
         XCTAssertEqual(reordered.contentHash, originalPair.contentHash)
+        XCTAssertEqual(result.contentHash, originalPair.contentHash)
+    }
+
+    func testFileClassificationDeduplicatesStandardizedPathsAndCapsAt500() throws {
+        let directory = try makeTestDirectory()
+        defer { removeTestDirectory(directory) }
+
+        let dupA = directory.appendingPathComponent("same.txt")
+        let dupB = directory.appendingPathComponent(".").appendingPathComponent("same.txt")
+        let dupResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(fileURLs: [dupA, dupB])))
+        XCTAssertEqual(dupResult.type, .file)
+        XCTAssertEqual(dupResult.files.count, 1)
+        XCTAssertEqual(dupResult.title, "same.txt")
+
+        let manyURLs = (0..<650).map { index in
+            directory.appendingPathComponent("file-\(index).txt")
+        }
+        let cappedResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(fileURLs: manyURLs)))
+        XCTAssertEqual(cappedResult.type, .file)
+        XCTAssertEqual(cappedResult.files.count, ContentClassifier.maxFileEntries)
+        XCTAssertEqual(cappedResult.files.count, 500)
+        XCTAssertEqual(cappedResult.title, "file-0.txt +499")
     }
 
     func testImagePreferenceForPNGHashesExactPNGBytesAndGeneratesBoundedThumbnail() throws {
@@ -287,6 +388,43 @@ final class ColorParserAndClassifierTests: XCTestCase {
 
         let textWithURLInSentence = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: "see https://example.com now")))
         XCTAssertEqual(textWithURLInSentence.type, .text)
+
+        for invalidLink in [
+            "https://...",
+            "https://.",
+            "https://..",
+            "https://a..b",
+            "https://.example.com",
+            "mailto:not-an-email",
+            "mailto://alice@example.com",
+            "mailto:"
+        ] {
+            let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: invalidLink)))
+            XCTAssertEqual(result.type, .text, "Expected plain text for invalid link '\(invalidLink)'")
+            XCTAssertNil(result.urlString)
+        }
+
+        let longValidURL = "https://example.com/" + String(repeating: "a", count: 300)
+        let longLink = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: longValidURL)))
+        XCTAssertEqual(longLink.type, .link)
+        XCTAssertEqual(longLink.urlString, longValidURL)
+        XCTAssertEqual(longLink.title.count, 200)
+        XCTAssertTrue(longValidURL.hasPrefix(longLink.title))
+
+        let oversizedURL = "https://example.com/" + String(repeating: "x", count: ContentClassifier.maxLinkPayloadBytes)
+        let oversizedResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: oversizedURL)))
+        XCTAssertEqual(oversizedResult.type, .text)
+        XCTAssertNil(oversizedResult.urlString)
+        XCTAssertEqual(oversizedResult.title.count, 200)
+
+        let multiMBURL = "https://example.com/" + String(repeating: "z", count: BuferConstants.maxTextPayloadBytes)
+        XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(plainText: multiMBURL)))
+
+        let longValidMailto = "mailto:alice@example.com?body=" + String(repeating: "m", count: 400)
+        let longMailtoResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: longValidMailto)))
+        XCTAssertEqual(longMailtoResult.type, .link)
+        XCTAssertEqual(longMailtoResult.urlString, longValidMailto)
+        XCTAssertEqual(longMailtoResult.title.count, 200)
     }
 
     func testTextClassificationPreservesPlainTextRichTextAndMetrics() throws {
@@ -355,15 +493,74 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(result.wordCount, 0)
     }
 
-    func testHTMLOnlySnapshotHasEmptyTitleInsteadOfHardcodedRichText() throws {
-        let html = Data("<p>Hello</p>".utf8)
+    func testRTFOnlyExtractorHandlesSurrogatesCodepagesTypographyAndEdgeCases() throws {
+        // UTF-16 surrogate pair for 😀 (U+1F600 = 0xD83D 0xDE00 = -10179, -8704)
+        let emojiRTF = Data("{\\rtf1\\ansi\\uc1 Hi \\u-10179?\\u-8704?!}".utf8)
+        let emojiResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: emojiRTF)))
+        XCTAssertEqual(emojiResult.plainText, "Hi 😀!")
+        XCTAssertEqual(emojiResult.title, "Hi 😀!")
+
+        // Cyrillic CP1251 (\'cf\'f0\'e8\'e2\'e5\'f2 = Привет)
+        let cyrillicRTF = Data("{\\rtf1\\ansi\\ansicpg1251 \\'cf\\'f0\\'e8\\'e2\\'e5\\'f2, \\'ec\\'e8\\'f0!}".utf8)
+        let cyrillicResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: cyrillicRTF)))
+        XCTAssertEqual(cyrillicResult.plainText, "Привет, мир!")
+        XCTAssertEqual(cyrillicResult.title, "Привет, мир!")
+
+        // CP1252 default smart quotes (\'93 / \'94) and typography controls
+        let typographyRTF = Data(
+            "{\\rtf1\\ansi \\'93Hi\\'94\\emdash a\\endash b \\lquote c\\rquote  \\ldblquote d\\rdblquote \\bullet item}".utf8
+        )
+        let typographyResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: typographyRTF)))
+        XCTAssertEqual(typographyResult.plainText, "\u{201C}Hi\u{201D}\u{2014}a\u{2013}b \u{2018}c\u{2019} \u{201C}d\u{201D}\u{2022}item")
+
+        // \ucN fallback skipping and group restoration
+        let ucRTF = Data("{\\rtf1\\ansi\\uc2 {\\uc0 \\u1040}B\\u1041\\'3f\\'3fC}".utf8)
+        let ucResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: ucRTF)))
+        XCTAssertEqual(ucResult.plainText, "АBБC")
+
+        // Skipped destinations ({\fonttbl ...}, {\*\generator ...})
+        let skippedRTF = Data(
+            "{\\rtf1\\ansi{\\fonttbl{\\f0 Helvetica;}}{\\*\\generator Secret;}Visible text}".utf8
+        )
+        let skippedResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: skippedRTF)))
+        XCTAssertEqual(skippedResult.plainText, "Visible text")
+        XCTAssertEqual(skippedResult.title, "Visible text")
+
+        // Truncated EOF escapes should not crash or leak half-escape nibbles
+        for truncated in [
+            "{\\rtf1\\ansi Safe\\'",
+            "{\\rtf1\\ansi Safe\\'a",
+            "{\\rtf1\\ansi Safe\\",
+            "{\\rtf1\\ansi Safe\\u-10179"
+        ] {
+            let result = try XCTUnwrap(
+                ContentClassifier.classify(PasteboardSnapshot(rtfData: Data(truncated.utf8)))
+            )
+            XCTAssertEqual(result.plainText, "Safe", "Unexpected output for truncated RTF: \(truncated)")
+        }
+    }
+
+    func testHTMLOnlySnapshotExtractsSearchablePlainTextAndTitle() throws {
+        let html = Data(
+            "<html><head><style>body{color:red}</style><title>Hidden</title></head><body><!--StartFragment--><p>Hello &amp; <b>world</b> &#x1F600;</p><p>Second line</p><script>alert(1)</script><!--EndFragment--></body></html>".utf8
+        )
         let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: html)))
         XCTAssertEqual(result.type, .text)
-        XCTAssertNil(result.plainText)
-        XCTAssertEqual(result.title, "")
-        XCTAssertEqual(result.characterCount, 0)
-        XCTAssertEqual(result.wordCount, 0)
+        XCTAssertEqual(result.plainText, "Hello & world 😀\nSecond line")
+        XCTAssertEqual(result.title, "Hello & world 😀")
+        XCTAssertEqual(result.characterCount, result.plainText?.count)
+        XCTAssertEqual(result.wordCount, 6)
         XCTAssertEqual(result.contentHash, testSHA256Hex(html))
+
+        // Tag-only/comment-only HTML with no visible text still keeps empty title and nil plainText
+        let markupOnlyHTML = Data("<div><!-- comment --><img src=\"icon.png\"></div>".utf8)
+        let emptyResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: markupOnlyHTML)))
+        XCTAssertEqual(emptyResult.type, .text)
+        XCTAssertNil(emptyResult.plainText)
+        XCTAssertEqual(emptyResult.title, "")
+        XCTAssertEqual(emptyResult.characterCount, 0)
+        XCTAssertEqual(emptyResult.wordCount, 0)
+        XCTAssertEqual(emptyResult.contentHash, testSHA256Hex(markupOnlyHTML))
     }
 
     func testColorClassificationStoresPayloadAndPlainText() throws {
@@ -389,13 +586,26 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(plain.plainText, "alice.smith+dev@sub.example.com")
         XCTAssertEqual(plain.urlString, "mailto:alice.smith+dev@sub.example.com")
 
+        let idnEmail = try XCTUnwrap(
+            ContentClassifier.classify(PasteboardSnapshot(plainText: "user@example.xn--p1ai"))
+        )
+        XCTAssertEqual(idnEmail.type, .email)
+        XCTAssertEqual(idnEmail.title, "user@example.xn--p1ai")
+        XCTAssertEqual(idnEmail.urlString, "mailto:user@example.xn--p1ai")
+        XCTAssertTrue(ContentClassifier.isValidEmailAddress("user@example.XN--P1AI"))
+        XCTAssertTrue(ContentClassifier.isValidEmailAddress("user@example.xn--vermgensberatung-pwb"))
+
         for nonEmail in [
             "user@localhost",
             "@example.com",
             "user@",
             "user..name@example.com",
             "user@-example.com",
-            "hello user@example.com"
+            "hello user@example.com",
+            "user@example.xn--",
+            "user@example.xn--a",
+            "user@example.xn---a",
+            "user@example.xn--a-"
         ] {
             let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: nonEmail)))
             XCTAssertEqual(result.type, .text, "Expected plain text for '\(nonEmail)'")
