@@ -5,29 +5,71 @@ set -euo pipefail
 repo_root=${0:A:h:h}
 cd "$repo_root"
 
+fail() {
+  print -u2 "$1"
+  exit 1
+}
+
+require_command() {
+  local tool=$1
+  command -v "$tool" >/dev/null 2>&1 || fail "Required tool is missing: $tool"
+}
+
+for tool in swift python3 ditto lipo strip codesign plutil; do
+  require_command "$tool"
+done
+
+info_plist_path="$repo_root/Sources/Bufer/Resources/Bufer-Info.plist"
+dist_dir="$repo_root/dist"
+app_path="$dist_dir/Bufer.app"
+
+if [[ -L "$dist_dir" ]]; then
+  fail "Refusing to package into symlinked dist directory: $dist_dir"
+fi
+if [[ -e "$dist_dir" && ! -d "$dist_dir" ]]; then
+  fail "Refusing to package into non-directory dist path: $dist_dir"
+fi
+if [[ -L "$app_path" ]]; then
+  fail "Refusing to replace symlinked application bundle: $app_path"
+fi
+if [[ -e "$app_path" && ! -d "$app_path" ]]; then
+  fail "Refusing to replace non-directory application path: $app_path"
+fi
+
+staging_root=
+backup_root=
+backup_app=
+swapped=0
+
+cleanup() {
+  if [[ -n "$staging_root" && -e "$staging_root" ]]; then
+    rm -rf "$staging_root"
+  fi
+  if (( ! swapped )) && [[ -n "$backup_app" && -e "$backup_app" && ! -e "$app_path" ]]; then
+    mv "$backup_app" "$app_path" || true
+  fi
+  if [[ -n "$backup_root" && -e "$backup_root" ]]; then
+    if (( swapped )) || [[ -z "$backup_app" || ! -e "$backup_app" ]]; then
+      rm -rf "$backup_root"
+    fi
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 swift build -c release
 bin_path=$(swift build -c release --show-bin-path)
 executable_path="$bin_path/Bufer"
 sparkle_framework_path="$bin_path/Sparkle.framework"
-info_plist_path="$repo_root/Sources/Bufer/Resources/Bufer-Info.plist"
-app_path="$repo_root/dist/Bufer.app"
-staging_root=$(mktemp -d "${TMPDIR:-/tmp}/bufer-package.XXXXXX")
+
+[[ -x "$executable_path" ]] || fail "Release executable is missing: $executable_path"
+[[ -d "$sparkle_framework_path" ]] || fail "Sparkle.framework is missing: $sparkle_framework_path"
+
+install -d "$dist_dir"
+staging_root=$(mktemp -d "$dist_dir/.package-staging.XXXXXX")
 staging_app="$staging_root/Bufer.app"
 staged_sparkle="$staging_app/Contents/Frameworks/Sparkle.framework"
-
-cleanup() {
-  rm -rf "$staging_root"
-}
-trap cleanup EXIT
-
-[[ -x "$executable_path" ]] || {
-  print -u2 "Release executable is missing: $executable_path"
-  exit 1
-}
-[[ -d "$sparkle_framework_path" ]] || {
-  print -u2 "Sparkle.framework is missing: $sparkle_framework_path"
-  exit 1
-}
 
 install -d "$staging_app/Contents/MacOS" "$staging_app/Contents/Resources" \
   "$staging_app/Contents/Frameworks"
@@ -197,20 +239,52 @@ sparkle_autoupdate="$staged_sparkle/Versions/B/Autoupdate"
   exit 1
 }
 sign_identity=${BUFER_SIGN_IDENTITY:--}
-codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_xpc_downloader"
-codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_xpc_installer"
-codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_updater"
-codesign --force --sign "$sign_identity" --timestamp=none --options runtime "$sparkle_autoupdate"
-codesign --force --sign "$sign_identity" --timestamp=none "$staged_sparkle"
+if [[ "$sign_identity" == "-" ]]; then
+  helper_sign_flags=(--force --sign "$sign_identity" --timestamp=none --options runtime)
+  outer_sign_flags=(--force --sign "$sign_identity" --timestamp=none)
+else
+  helper_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
+  outer_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
+fi
 
-codesign --force --sign "$sign_identity" --timestamp=none "$staging_app"
+codesign "${helper_sign_flags[@]}" "$sparkle_xpc_downloader"
+codesign "${helper_sign_flags[@]}" "$sparkle_xpc_installer"
+codesign "${helper_sign_flags[@]}" "$sparkle_updater"
+codesign "${helper_sign_flags[@]}" "$sparkle_autoupdate"
+codesign "${outer_sign_flags[@]}" "$staged_sparkle"
+
+codesign "${outer_sign_flags[@]}" "$staging_app"
 codesign --verify --deep --strict --verbose=2 "$staging_app"
 
 plutil -lint "$staging_app/Contents/Info.plist"
 BUFER_SMOKE_STATIC_ONLY=1 "$repo_root/scripts/smoke-test-app.sh" "$staging_app"
 
-install -d "$repo_root/dist"
-rm -rf "$app_path"
-mv "$staging_app" "$app_path"
+if [[ -L "$app_path" ]]; then
+  fail "Refusing to replace symlinked application bundle: $app_path"
+fi
+if [[ -e "$app_path" && ! -d "$app_path" ]]; then
+  fail "Refusing to replace non-directory application path: $app_path"
+fi
+
+if [[ -e "$app_path" ]]; then
+  backup_root=$(mktemp -d "$dist_dir/.package-backup.XXXXXX")
+  backup_app="$backup_root/Bufer.app"
+  mv "$app_path" "$backup_app"
+  if ! mv "$staging_app" "$app_path"; then
+    mv "$backup_app" "$app_path" \
+      || fail "Failed to replace $app_path and could not restore previous bundle from $backup_app"
+    backup_app=
+    fail "Failed to replace $app_path; restored previous bundle"
+  fi
+  swapped=1
+  rm -rf "$backup_root"
+  backup_root=
+  backup_app=
+else
+  mv "$staging_app" "$app_path"
+  swapped=1
+fi
+rm -rf "$staging_root"
+staging_root=
 
 print "Packaged $app_path"

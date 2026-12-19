@@ -61,8 +61,10 @@ ROOT_SCRIPTS = (
 
 def host_plist_values(version=HOST_VERSION):
     return {
+        "CFBundleDevelopmentRegion": "ru",
         "CFBundleIdentifier": "dev.gotacat.Bufer",
         "CFBundleDisplayName": "Bufer",
+        "CFBundleName": "Bufer",
         "CFBundleExecutable": "Bufer",
         "CFBundleIconFile": "Bufer.icns",
         "CFBundlePackageType": "APPL",
@@ -791,6 +793,45 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, trailing_body + "\n")
 
+    def test_extract_release_notes_handles_crlf_changelog(self):
+        def run_extract():
+            return subprocess.run(
+                [
+                    "/bin/zsh", "-c",
+                    "source scripts/release-metadata.sh; extract_release_notes",
+                ],
+                cwd=self.root, text=True, capture_output=True, timeout=20,
+            )
+
+        heading = f"## {HOST_VERSION} — {RELEASE_DATE}"
+        crlf_changelog = (
+            f"## Unreleased\r\n\r\n- Draft.\r\n\r\n"
+            f"{heading}\r\n\r\n### Главное\r\n\r\n- CRLF note.\r\n\r\n"
+            f"## 26.11.21.1 — 2026-11-21\r\n\r\n- Older.\r\n"
+        )
+        (self.root / "CHANGELOG.md").write_bytes(crlf_changelog.encode("utf-8"))
+        result = run_extract()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("\r", result.stdout)
+        self.assertIn("- CRLF note.", result.stdout)
+        self.assertNotIn("Draft.", result.stdout)
+        self.assertNotIn("Older.", result.stdout)
+
+        empty_crlf = f"{heading}\r\n\r\n### Главное\r\n\r\n## 26.11.21.1 — 2026-11-21\r\n\r\n- Older.\r\n"
+        (self.root / "CHANGELOG.md").write_bytes(empty_crlf.encode("utf-8"))
+        rejected = run_extract()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("empty", rejected.stderr)
+
+    def test_release_metadata_rejects_missing_info_plist(self):
+        self.info_plist.unlink()
+        result = subprocess.run(
+            ["/bin/zsh", "-c", "source scripts/release-metadata.sh"],
+            cwd=self.root, text=True, capture_output=True, timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Host Info.plist is missing", result.stderr)
+
     def test_next_version_continues_todays_sequence(self):
         git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -1335,6 +1376,105 @@ exec /bin/mv "$@"
             (self.root / "dist/release" / self.dmg_name).read_text(), TEST_MESSAGE
         )
 
+    def test_make_dmg_refuses_symlinked_dmg_and_retries_transient_resource_busy(self):
+        self.install_dist_app()
+        hdiutil_marker = self.root / "hdiutil-ran"
+        fake_bin = self.prepare_staged_build_stubs(hdiutil_marker=hdiutil_marker)
+        env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+
+        with self.subTest("symlinked dmg path"):
+            release_dir = self.root / "dist/release"
+            release_dir.mkdir(parents=True, exist_ok=True)
+            victim = self.root / "victim.dmg"
+            victim.write_text("victim-contents\n")
+            symlink_dmg = release_dir / self.dmg_name
+            symlink_dmg.symlink_to(victim)
+            result = self.run_script("make-dmg.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlinked disk image", result.stderr)
+            self.assertFalse(hdiutil_marker.exists())
+            self.assertTrue(symlink_dmg.is_symlink())
+            self.assertEqual(victim.read_text(), "victim-contents\n")
+            symlink_dmg.unlink()
+
+        with self.subTest("symlinked release dir"):
+            victim_dir = self.root / "victim-release-dir"
+            victim_dir.mkdir()
+            symlink_dir = self.root / "symlink-release-dir"
+            symlink_dir.symlink_to(victim_dir)
+            result = self.run_script(
+                "make-dmg.sh",
+                env=dict(env, BUFER_RELEASE_DIR=str(symlink_dir) + "/"),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlinked release directory", result.stderr)
+            self.assertFalse(hdiutil_marker.exists())
+
+        with self.subTest("transient resource busy succeeds on retry"):
+            attempts_file = self.root / "hdiutil-attempts.txt"
+            retry_bin = self.root / "retry-hdiutil-bin"
+            retry_bin.mkdir()
+            self.write_executable(
+                retry_bin / "hdiutil",
+                f'''#!/bin/zsh
+if [[ "$1" == "create" ]]; then
+  count=0
+  [[ -f "{attempts_file}" ]] && count=$(<"{attempts_file}")
+  count=$(( count + 1 ))
+  print -r -- "$count" > "{attempts_file}"
+  if (( count < 3 )); then
+    print -r -- "partial" > "${{@: -1}}"
+    print -u2 "hdiutil: create failed - Resource busy"
+    exit 1
+  fi
+  printf '%s' '{TEST_MESSAGE}' > "${{@: -1}}"
+  exit 0
+fi
+if [[ "$1" == "verify" ]]; then
+  [[ -f "${{@: -1}}" ]]
+  exit $?
+fi
+exit 1
+''',
+            )
+            retry_env = dict(
+                os.environ,
+                PATH=str(retry_bin) + os.pathsep + os.environ["PATH"],
+            )
+            result = self.run_script("make-dmg.sh", env=retry_env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(attempts_file.read_text().strip(), "3")
+            self.assertEqual(
+                (self.root / "dist/release" / self.dmg_name).read_text(), TEST_MESSAGE
+            )
+
+        with self.subTest("persistent resource busy stops after 3 attempts"):
+            attempts_file = self.root / "hdiutil-busy-forever.txt"
+            busy_bin = self.root / "busy-hdiutil-bin"
+            busy_bin.mkdir()
+            self.write_executable(
+                busy_bin / "hdiutil",
+                f'''#!/bin/zsh
+if [[ "$1" == "create" ]]; then
+  count=0
+  [[ -f "{attempts_file}" ]] && count=$(<"{attempts_file}")
+  count=$(( count + 1 ))
+  print -r -- "$count" > "{attempts_file}"
+  print -u2 "hdiutil: create failed - Resource busy"
+  exit 1
+fi
+exit 1
+''',
+            )
+            busy_env = dict(
+                os.environ,
+                PATH=str(busy_bin) + os.pathsep + os.environ["PATH"],
+            )
+            result = self.run_script("make-dmg.sh", env=busy_env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(attempts_file.read_text().strip(), "3")
+            self.assertIn("Resource busy", result.stderr)
+
     def test_verify_release_artifacts_require_notes_flag_preserves_downloaded_mode(self):
         staged = self.root / "staged release"
         self.make_artifacts(staged)
@@ -1878,6 +2018,34 @@ exec /bin/mv "$@"
                 self.assertIn("CFBundleDisplayName", result.stderr)
                 self.assertIn(expected, result.stderr)
 
+    def test_bundle_rejects_wrong_or_missing_localized_bundle_name(self):
+        for language in ("ru", "en"):
+            source = (
+                self.root / f"Sources/Bufer/Resources/{language}.lproj/InfoPlist.strings"
+            )
+            original = source.read_bytes()
+            for case, content in (
+                (
+                    "wrong",
+                    '"CFBundleDisplayName" = "Bufer";\n'
+                    '"CFBundleName" = "Wrong";\n',
+                ),
+                (
+                    "missing",
+                    '"CFBundleDisplayName" = "Bufer";\n',
+                ),
+            ):
+                with self.subTest(language=language, case=case):
+                    source.write_text(content)
+                    try:
+                        app = self.new_bundle(f"bundlename-{language}-{case}")
+                        result = self.run_static_smoke(app)
+                    finally:
+                        source.write_bytes(original)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"Host {language}.lproj/InfoPlist.strings", result.stderr)
+                    self.assertIn("CFBundleName", result.stderr)
+
     def test_bundle_rejects_mutated_sparkle_fields(self):
         cases = (
             ("feed-insecure", {"SUFeedURL": "http://insecure.invalid/appcast.xml"},
@@ -1966,6 +2134,10 @@ exec /bin/mv "$@"
              ("CFBundleIdentifier",)),
             ("display-name", {"CFBundleDisplayName": "Other"},
              ("CFBundleDisplayName",)),
+            ("bundle-name", {"CFBundleName": "Other"},
+             ("CFBundleName",)),
+            ("development-region", {"CFBundleDevelopmentRegion": "en"},
+             ("CFBundleDevelopmentRegion",)),
             ("executable", {"CFBundleExecutable": "OtherExecutable"},
              ("CFBundleExecutable", "Bufer")),
             ("package-type", {"CFBundlePackageType": "BNDL"},
@@ -2342,6 +2514,169 @@ exit 0
                 self.assertIn("Sparkle helper is missing", result.stderr)
                 self.assertIn(name, result.stderr)
 
+    def test_package_app_refuses_symlinked_dist_and_app_and_restores_on_swap_failure(self):
+        _, _, fake_bin = self.prepare_package_fixture()
+        swift_marker = self.root / "swift-ran"
+        swift_original = (fake_bin / "swift").read_text()
+        self.write_executable(
+            fake_bin / "swift",
+            swift_original.replace("#!/bin/sh\n", f"#!/bin/sh\ntouch '{swift_marker}'\n", 1),
+        )
+        env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+
+        with self.subTest("symlinked dist/Bufer.app"):
+            victim = self.root / "victim-app"
+            victim.mkdir()
+            victim_file = victim / "keep.txt"
+            victim_file.write_text("victim\n")
+            dist_dir = self.root / "dist"
+            dist_dir.mkdir(exist_ok=True)
+            symlink_app = dist_dir / "Bufer.app"
+            symlink_app.symlink_to(victim)
+            result = self.run_script("package-app.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlinked application bundle", result.stderr)
+            self.assertFalse(swift_marker.exists())
+            self.assertTrue(symlink_app.is_symlink())
+            self.assertEqual(victim_file.read_text(), "victim\n")
+            symlink_app.unlink()
+
+        with self.subTest("symlinked dist directory"):
+            dist_dir = self.root / "dist"
+            shutil.rmtree(dist_dir)
+            victim_dist = self.root / "victim-dist"
+            victim_dist.mkdir()
+            dist_dir.symlink_to(victim_dist)
+            result = self.run_script("package-app.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlinked dist directory", result.stderr)
+            self.assertFalse(swift_marker.exists())
+            self.assertTrue(dist_dir.is_symlink())
+            dist_dir.unlink()
+
+        with self.subTest("missing required tool checked upfront"):
+            minimal_bin = self.root / "minimal-package-bin"
+            minimal_bin.mkdir()
+            for tool in ("swift", "python3", "ditto", "strip", "codesign", "plutil"):
+                resolved = shutil.which(tool, path=env["PATH"])
+                if resolved:
+                    os.symlink(resolved, minimal_bin / tool)
+            result = self.run_script(
+                "package-app.sh",
+                env=dict(os.environ, PATH=str(minimal_bin)),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Required tool is missing: lipo", result.stderr)
+            self.assertFalse(swift_marker.exists())
+
+        with self.subTest("atomic swap restores previous bundle on mv failure"):
+            dist_app = self.install_dist_app()
+            sentinel = dist_app / "Contents/Resources/sentinel.txt"
+            sentinel.write_text("previous-bundle\n")
+            swap_bin = self.root / "package-swap-fail-bin"
+            swap_bin.mkdir()
+            self.write_executable(
+                swap_bin / "mv",
+                '''#!/bin/zsh
+if [[ "$1" == *".package-staging."* && "$2" == *"/dist/Bufer.app" ]]; then
+  exit 1
+fi
+exec /bin/mv "$@"
+''',
+            )
+            swap_env = dict(
+                os.environ,
+                PATH=str(swap_bin) + os.pathsep + str(fake_bin) + os.pathsep + os.environ["PATH"],
+            )
+            result = self.run_script("package-app.sh", env=swap_env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("restored previous bundle", result.stderr)
+            self.assertEqual(sentinel.read_text(), "previous-bundle\n")
+            leftovers = [
+                entry.name for entry in (self.root / "dist").iterdir()
+                if entry.name.startswith((".package-staging.", ".package-backup."))
+            ]
+            self.assertEqual(leftovers, [])
+
+    def test_package_app_selects_codesign_flags_for_adhoc_vs_developer_id(self):
+        import json
+
+        _, _, fake_bin = self.prepare_package_fixture()
+        log_file = self.root / "codesign-calls.jsonl"
+        self.write_executable(
+            fake_bin / "codesign",
+            f'''#!/usr/bin/env python3
+import json
+import sys
+
+args = sys.argv[1:]
+with open({str(log_file)!r}, "a") as handle:
+    handle.write(json.dumps(args) + "\\n")
+if "-dv" in args:
+    sys.stderr.write("CodeDirectory v=20500 size=518 flags=0x10002(adhoc,runtime) hashes=5+7 location=embedded\\n")
+sys.exit(0)
+''',
+        )
+        base_env = dict(
+            os.environ,
+            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
+        )
+
+        expected_targets = [
+            "Downloader.xpc",
+            "Installer.xpc",
+            "Updater.app",
+            "Autoupdate",
+            "Sparkle.framework",
+            "Bufer.app",
+        ]
+
+        dev_id = "Developer ID Application: Example Corp (TEAM123456)"
+        for label, identity in (("adhoc-default", None), ("adhoc-explicit", "-"), ("developer-id", dev_id)):
+            with self.subTest(mode=label):
+                log_file.unlink(missing_ok=True)
+                run_env = dict(base_env)
+                if identity is None:
+                    run_env.pop("BUFER_SIGN_IDENTITY", None)
+                else:
+                    run_env["BUFER_SIGN_IDENTITY"] = identity
+                result = self.run_script("package-app.sh", env=run_env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+                calls = [json.loads(line) for line in log_file.read_text().splitlines()]
+                sign_calls = [args for args in calls if "--sign" in args]
+                verify_calls = [args for args in calls if "--verify" in args]
+                self.assertEqual(len(sign_calls), 6)
+                self.assertGreaterEqual(len(verify_calls), 1)
+                self.assertEqual(
+                    [Path(args[-1]).name for args in sign_calls],
+                    expected_targets,
+                )
+
+                expected_identity = "-" if identity is None else identity
+                for index, args in enumerate(sign_calls):
+                    self.assertNotIn("--deep", args)
+                    self.assertIn("--force", args)
+                    sign_idx = args.index("--sign")
+                    self.assertEqual(args[sign_idx + 1], expected_identity)
+                    if expected_identity == "-":
+                        self.assertIn("--timestamp=none", args)
+                        self.assertNotIn("--timestamp", args)
+                        if index < 4:
+                            self.assertIn("--options", args)
+                            self.assertEqual(args[args.index("--options") + 1], "runtime")
+                        else:
+                            self.assertNotIn("--options", args)
+                    else:
+                        self.assertIn("--timestamp", args)
+                        self.assertNotIn("--timestamp=none", args)
+                        self.assertIn("--options", args)
+                        self.assertEqual(args[args.index("--options") + 1], "runtime")
+
+                for args in verify_calls:
+                    self.assertIn("--deep", args)
+                    self.assertIn("--strict", args)
+
     def test_run_with_timeout_reports_diagnostic_and_kills_process_group(self):
         marker = self.root / "timeout-child.pid"
         inner = f"sleep 30 & echo $! > {shlex.quote(str(marker))}; wait"
@@ -2423,6 +2758,57 @@ exit 0
             except ProcessLookupError:
                 pass
             self.fail(f"Descendant child {child_pid} survived SIGTERM to run_with_timeout")
+
+    def test_run_with_timeout_sighup_kills_descendant_process_group_and_requires_python3(self):
+        marker = self.root / "sighup-child.pid"
+        inner = f"sleep 30 & echo $! > {shlex.quote(str(marker))}; wait"
+        script = (
+            "source scripts/release-metadata.sh; "
+            f'run_with_timeout 30 "fixture_sighup" /bin/zsh -c {shlex.quote(inner)}'
+        )
+        wrapper = subprocess.Popen(
+            ["/bin/zsh", "-c", script],
+            cwd=self.root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (not marker.exists() or not marker.read_text().strip()):
+            time.sleep(0.05)
+        self.assertTrue(marker.exists() and marker.read_text().strip(), "Child PID marker not written")
+        child_pid = int(marker.read_text().strip())
+
+        os.killpg(wrapper.pid, signal.SIGHUP)
+        wrapper.wait(timeout=5)
+
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.fail(f"Descendant child {child_pid} survived SIGHUP to run_with_timeout")
+
+        empty_bin = self.root / "empty-bin"
+        empty_bin.mkdir()
+        missing_python = subprocess.run(
+            [
+                "/bin/zsh", "-c",
+                'source scripts/release-metadata.sh; run_with_timeout 5 "fixture_no_py" /bin/sh -c "exit 0"',
+            ],
+            cwd=self.root,
+            env=dict(os.environ, PATH=str(empty_bin)),
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertNotEqual(missing_python.returncode, 0)
+        self.assertIn("Required tool is missing: python3", missing_python.stderr)
 
     def test_build_release_artifacts_times_out_when_generate_appcast_stalls(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -2817,8 +3203,12 @@ count = int(launches.read_text()) if launches.exists() else 0
 count += 1
 launches.write_text(str(count))
 (state / "data_dir.txt").write_text(str(data_dir))
-log("launch {} {} disable_updater={}".format(
-    count, scenario, os.environ.get("BUFER_DISABLE_UPDATER", "")))
+log("launch {} {} disable_updater={} disable_link_previews={}".format(
+    count,
+    scenario,
+    os.environ.get("BUFER_DISABLE_UPDATER", ""),
+    os.environ.get("BUFER_DISABLE_LINK_PREVIEWS", ""),
+))
 if count == 1:
     (state / "primary.pid").write_text("{}\n".format(os.getpid()))
 elif count == 2:
@@ -2975,9 +3365,9 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Smoke test passed: {self.app.resolve()}", result.stdout)
         events = (self.state / "events.log").read_text()
-        self.assertIn("launch 1 normal disable_updater=1", events)
+        self.assertIn("launch 1 normal disable_updater=1 disable_link_previews=1", events)
         self.assertIn("primary_claimed", events)
-        self.assertIn("launch 2 normal disable_updater=1", events)
+        self.assertIn("launch 2 normal disable_updater=1 disable_link_previews=1", events)
         self.assertIn("secondary_exit", events)
         data_dir = Path((self.state / "data_dir.txt").read_text().strip())
         self.assertTrue(data_dir.resolve().is_relative_to(self.tmpdir.resolve()))
@@ -3066,12 +3456,44 @@ exit 0
         self.assertFalse((self.state / "events.log").exists())
 
     def test_primary_exit_is_detected(self):
+        started = time.monotonic()
         result = self.run_smoke("primary_exit")
+        elapsed = time.monotonic() - started
         self.assertNotEqual(result.returncode, 0)
+        self.assertLess(elapsed, 2.0)
         self.assertIn("Application exited during smoke test", result.stderr)
         events = (self.state / "events.log").read_text()
         self.assertIn("primary_exit", events)
         self.assertNotIn("launch 2", events)
+
+    def test_smoke_test_rejects_symlinked_data_dir_and_lock(self):
+        with self.subTest("symlinked BUFER_SMOKE_DATA_DIR"):
+            victim_dir = self.root / "victim-smoke-data"
+            victim_dir.mkdir(mode=0o700)
+            symlink_dir = self.root / "symlink-smoke-data"
+            symlink_dir.symlink_to(victim_dir)
+            for candidate in (str(symlink_dir), str(symlink_dir) + "/"):
+                result = self.run_smoke(
+                    "normal", extra_env={"BUFER_SMOKE_DATA_DIR": candidate}
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("symlinked BUFER_SMOKE_DATA_DIR", result.stderr)
+                self.assertFalse((self.state / "events.log").exists())
+
+        with self.subTest("symlinked session lock"):
+            real_dir = self.root / "real-smoke-data"
+            real_dir.mkdir(mode=0o700)
+            victim_lock = self.root / "victim.lock"
+            victim_lock.write_text("do-not-touch\n")
+            lock_link = real_dir / "dev.gotacat.Bufer.instance.lock"
+            lock_link.symlink_to(victim_lock)
+            result = self.run_smoke(
+                "normal", extra_env={"BUFER_SMOKE_DATA_DIR": str(real_dir)}
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlinked session lock", result.stderr)
+            self.assertFalse((self.state / "events.log").exists())
+            self.assertEqual(victim_lock.read_text(), "do-not-touch\n")
 
     def test_hung_second_instance_times_out_and_cleans_up_owned_processes(self):
         started = time.monotonic()

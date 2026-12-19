@@ -11,6 +11,10 @@ fail() {
   exit 1
 }
 
+[[ -x "$plist_buddy" ]] || fail "Required tool is missing: $plist_buddy"
+[[ -f "$info_plist_path" && ! -L "$info_plist_path" ]] \
+  || fail "Host Info.plist is missing: $info_plist_path"
+
 display_version=$("$plist_buddy" -c "Print :CFBundleShortVersionString" "$info_plist_path")
 canonical_version=$("$plist_buddy" -c "Print :CFBundleVersion" "$info_plist_path")
 release_tag="v$canonical_version"
@@ -64,6 +68,7 @@ run_with_timeout() {
     print -u2 "Timed out operation requires a command for $label"
     return 1
   }
+  require_command python3
   python3 - "$seconds" "$label" "$@" <<'PY'
 import os
 import signal
@@ -100,11 +105,14 @@ def terminate_group():
     except subprocess.TimeoutExpired:
         pass
 
-def handle_sigterm(_signum, _frame):
+def handle_signal(signum, _frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     terminate_group()
-    sys.exit(143)
+    sys.exit(128 + signum)
 
-signal.signal(signal.SIGTERM, handle_sigterm)
+signal.signal(signal.SIGTERM, handle_signal)
+signal.signal(signal.SIGHUP, handle_signal)
 
 try:
     status = process.wait(timeout=seconds)
@@ -265,6 +273,7 @@ extract_release_notes() {
   notes=$(awk -v version="$canonical_version" -v heading="$heading" '
     BEGIN { prefix = "## " version }
     {
+      sub(/\r$/, "")
       lines[NR] = $0
       if (substr($0, 1, length(prefix)) == prefix &&
           (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) == " ")) {
