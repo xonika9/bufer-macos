@@ -852,6 +852,190 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testThumbnailAndFaviconCachesRespectCountCostBoundsAndPrune() throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+
+        var images: [ClipboardItem] = []
+        var links: [ClipboardItem] = []
+        let faviconPNG = makeTestPNG(width: 64, height: 64)
+        for index in 0..<5 {
+            let image = try recordImage(
+                width: 64,
+                height: 64 - index * 2,
+                source: nil,
+                at: date(14, index),
+                in: store
+            )
+            images.append(image)
+
+            let link = try recordLink(
+                "https://example.com/item-\(index)",
+                source: nil,
+                at: date(13, index),
+                in: store
+            )
+            let updatedLink = try XCTUnwrap(
+                try store.updateLinkMetadata(
+                    id: link.id,
+                    pageTitle: "Page \(index)",
+                    previewImageData: nil,
+                    faviconData: faviconPNG,
+                    fetchedAt: date(13, index)
+                )
+            )
+            links.append(updatedLink)
+        }
+
+        // Count limits bound both thumbnailCache and linkFaviconCache.
+        let countBounded = HistoryMediaCache(
+            store: store,
+            thumbnailCountLimit: 3,
+            thumbnailTotalCostLimit: 8 * 1024 * 1024,
+            linkFaviconCountLimit: 2,
+            linkFaviconTotalCostLimit: 2 * 1024 * 1024
+        )
+        for image in images {
+            XCTAssertNotNil(countBounded.thumbnailImage(for: image))
+        }
+        XCTAssertGreaterThan(countBounded.cachedThumbnailCount, 0)
+        XCTAssertLessThanOrEqual(countBounded.cachedThumbnailCount, 3)
+
+        for link in links {
+            XCTAssertNotNil(countBounded.linkFavicon(for: link))
+        }
+        XCTAssertGreaterThan(countBounded.cachedFaviconCount, 0)
+        XCTAssertLessThanOrEqual(countBounded.cachedFaviconCount, 2)
+
+        // Cost limits bound both caches (each 64x56..64x64 image costs 14_336..16_384 bytes).
+        let costBounded = HistoryMediaCache(
+            store: store,
+            thumbnailCountLimit: 100,
+            thumbnailTotalCostLimit: 20_000,
+            linkFaviconCountLimit: 100,
+            linkFaviconTotalCostLimit: 36_000
+        )
+        for image in images {
+            XCTAssertNotNil(costBounded.thumbnailImage(for: image))
+        }
+        XCTAssertGreaterThan(costBounded.cachedThumbnailCount, 0)
+        XCTAssertLessThanOrEqual(costBounded.cachedThumbnailCount, 1)
+
+        for link in links {
+            XCTAssertNotNil(costBounded.linkFavicon(for: link))
+        }
+        XCTAssertGreaterThan(costBounded.cachedFaviconCount, 0)
+        XCTAssertLessThanOrEqual(costBounded.cachedFaviconCount, 2)
+
+        // prune(keeping:), invalidateLinkMetadata(for:), and clearAll() remove evicted/deleted IDs.
+        let cache = HistoryMediaCache(store: store)
+        let keptThumb = try XCTUnwrap(cache.thumbnailImage(for: images[0]))
+        XCTAssertNotNil(cache.thumbnailImage(for: images[1]))
+        let keptFavicon = try XCTUnwrap(cache.linkFavicon(for: links[0]))
+        XCTAssertNotNil(cache.linkFavicon(for: links[1]))
+        XCTAssertEqual(cache.cachedThumbnailCount, 2)
+        XCTAssertEqual(cache.cachedFaviconCount, 2)
+
+        cache.invalidateLinkMetadata(for: links[1].id)
+        XCTAssertEqual(cache.cachedFaviconCount, 1)
+        XCTAssertNotNil(cache.linkFavicon(for: links[1]))
+        XCTAssertEqual(cache.cachedFaviconCount, 2)
+
+        cache.prune(keeping: [images[0], links[0]])
+        XCTAssertEqual(cache.cachedThumbnailCount, 1)
+        XCTAssertEqual(cache.cachedFaviconCount, 1)
+        XCTAssertTrue(cache.thumbnailImage(for: images[0]) === keptThumb)
+        XCTAssertTrue(cache.linkFavicon(for: links[0]) === keptFavicon)
+
+        cache.clearAll()
+        XCTAssertEqual(cache.cachedThumbnailCount, 0)
+        XCTAssertEqual(cache.cachedFaviconCount, 0)
+    }
+
+    @MainActor
+    func testMissingThumbnailFallsBackToDownsampledImageAndRejectsPixelBombs() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+
+        let largePNG = makeTestPNG(width: 400, height: 200)
+        XCTAssertEqual(HistoryMediaCache.decodedByteCost(from: largePNG), 400 * 200 * 4)
+
+        let largeItem = try record(
+            PasteboardSnapshot(
+                imageData: largePNG,
+                imageIsPNG: true,
+                pasteboardTypes: ["public.png"]
+            ),
+            at: date(14, 0),
+            in: harness.store
+        )
+        let smallItem = try recordImage(width: 24, height: 16, source: nil, at: date(13, 55), in: harness.store)
+        let bombItem = try recordImage(width: 30, height: 30, source: nil, at: date(13, 50), in: harness.store)
+        viewModel.reloadItems()
+
+        // Remove .thumb.png for all three items so thumbnailImage(for:) exercises the full-blob fallback.
+        for item in [largeItem, smallItem, bombItem] {
+            let thumbName = try XCTUnwrap(item.image?.thumbnailFilename)
+            try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(thumbName))
+            XCTAssertNil(harness.store.readThumbnailData(for: item))
+        }
+
+        let downsampled = try XCTUnwrap(viewModel.thumbnailImage(for: largeItem))
+        XCTAssertLessThanOrEqual(downsampled.size.width, CGFloat(HistoryMediaCache.fallbackThumbnailMaxPixelSize))
+        XCTAssertLessThanOrEqual(downsampled.size.height, CGFloat(HistoryMediaCache.fallbackThumbnailMaxPixelSize))
+        XCTAssertEqual(downsampled.size.width, 64)
+        XCTAssertEqual(downsampled.size.height, 32)
+        if let rep = downsampled.representations.first {
+            XCTAssertLessThanOrEqual(rep.pixelsWide, HistoryMediaCache.fallbackThumbnailMaxPixelSize)
+            XCTAssertLessThanOrEqual(rep.pixelsHigh, HistoryMediaCache.fallbackThumbnailMaxPixelSize)
+        }
+        XCTAssertTrue(viewModel.thumbnailImage(for: largeItem) === downsampled)
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
+
+        let smallFallback = try XCTUnwrap(viewModel.thumbnailImage(for: smallItem))
+        XCTAssertEqual(smallFallback.size.width, 24)
+        XCTAssertEqual(smallFallback.size.height, 16)
+
+        // Replace bombItem's full blob with a header-patched PNG claiming 20_000 x 20_000 pixels.
+        let bombBlobName = try XCTUnwrap(bombItem.image?.blobFilename)
+        let bombPNG = makePixelBombHeaderPNG(width: 20_000, height: 20_000)
+        try BuferPrivateStorage.writeAtomically(
+            bombPNG,
+            to: blobsDirectory.appendingPathComponent(bombBlobName)
+        )
+        XCTAssertNil(viewModel.thumbnailImage(for: bombItem))
+    }
+
+    private func makePixelBombHeaderPNG(width: UInt32, height: UInt32) -> Data {
+        var bytes = [UInt8](makeTestPNG(width: 1, height: 1))
+        // PNG signature (8) + IHDR length (4) + "IHDR" (4) = offset 16 for width, 20 for height, 29 for CRC.
+        var bigWidth = width.bigEndian
+        var bigHeight = height.bigEndian
+        withUnsafeBytes(of: &bigWidth) { bytes.replaceSubrange(16..<20, with: $0) }
+        withUnsafeBytes(of: &bigHeight) { bytes.replaceSubrange(20..<24, with: $0) }
+        var crc = pngCRC32(bytes[12..<29]).bigEndian
+        withUnsafeBytes(of: &crc) { bytes.replaceSubrange(29..<33, with: $0) }
+        return Data(bytes)
+    }
+
+    private func pngCRC32<S: Collection>(_ slice: S) -> UInt32 where S.Element == UInt8 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in slice {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >>= 1
+                }
+            }
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+
+    @MainActor
     func testPreviewDisplayTextCapsLongTextAndKeepsShortText() {
         let short = "short"
         let shortResult = EntryPreviewView.previewDisplayText(for: short)
