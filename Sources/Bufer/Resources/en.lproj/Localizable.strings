@@ -169,6 +169,7 @@
 "settings.excluded.addPanelTitle" = "Choose an Application";
 "settings.excluded.addPanelPrompt" = "Add";
 "settings.excluded.duplicate" = "This application is already in the list.";
+"settings.excluded.missingBundleIdentifier" = "Couldn't read a bundle identifier for this application.";
 
 "settings.permissions.section" = "Permissions";
 "settings.accessibility.title" = "Accessibility";
@@ -199,6 +200,8 @@
 "settings.storage.retention.forever" = "Forever";
 "settings.storage.footer" = "Pinned entries are never removed. Images are saved up to 25 MB.";
 "settings.storage.imageLimitNote" = "Images are limited to 25 MB each.";
+"settings.storage.degradedTitle" = "History Storage Unavailable";
+"settings.storage.degradedDetail" = "Couldn't read or write the history file. Existing data was preserved and new changes aren't being saved.";
 
 "settings.appearance.section" = "Appearance";
 "settings.appearance.system" = "System";
@@ -282,5 +285,7 @@
 "update.installed.version" = "Version %@ is installed";
 "update.installed.versionWithBuild" = "Version %@ (%@) is installed";
 "status.storageError" = "Couldn't update history on disk.";
-"settings.config.corruptError" = "Settings file couldn't be read. Tracking is paused until you change or save settings.";
+"settings.config.corruptError" = "Settings file was corrupted and backed up. Tracking and link previews are paused until you restore defaults or save settings.";
+"settings.config.unreadableError" = "Settings folder or file couldn't be read. Tracking and link previews are paused until permissions are fixed.";
+"settings.config.restoreDefaults" = "Restore Defaults";
 "settings.history.clearError" = "Couldn't clear history.";

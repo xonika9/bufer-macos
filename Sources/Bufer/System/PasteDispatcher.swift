@@ -239,6 +239,11 @@ enum AccessibilitySettingsLink {
     static let url = URL(string: urlString)!
 }
 
+enum PasteboardSettingsLink {
+    private static let urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard"
+    static let url = URL(string: urlString)!
+}
+
 @MainActor
 final class TargetApplication {
     let processIdentifier: pid_t

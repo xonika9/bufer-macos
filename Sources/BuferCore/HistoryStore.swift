@@ -114,6 +114,10 @@ public final class HistoryStore: @unchecked Sendable {
         lock.withLock { storedItems.count }
     }
 
+    public var unpinnedItemCount: Int {
+        lock.withLock { storedItems.count(where: { !$0.isPinned }) }
+    }
+
     public func currentClearGeneration() -> UInt64 {
         lock.withLock { clearGeneration }
     }

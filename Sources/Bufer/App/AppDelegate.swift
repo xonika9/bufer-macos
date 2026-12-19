@@ -2,6 +2,7 @@ import AppKit
 import BuferCore
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 protocol UpdaterStarting: UpdateChecking {
@@ -52,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let clearHistoryConfirmation: (@MainActor () -> Bool)?
     private let shutdownFlushTimeout: Duration
     private let previewDirectoryURL: URL
+    private let excludedAppPicker: (@MainActor () -> URL?)?
 
     private var workspaceActivationObserver: (any NSObjectProtocol)?
     private var lastExternalApplication: NSRunningApplication?
@@ -135,7 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
         shutdownFlushTimeout: Duration = AppDelegate.defaultShutdownFlushTimeout,
-        previewDirectoryURL: URL? = nil
+        previewDirectoryURL: URL? = nil,
+        excludedAppPicker: (@MainActor () -> URL?)? = nil
     ) {
         self.configStore = configStore
         self.historyStore = historyStore
@@ -156,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let resolvedPreviewDirectoryURL = previewDirectoryURL
             ?? SystemImageAnnotator.defaultPreviewDirectoryURL()
         self.previewDirectoryURL = resolvedPreviewDirectoryURL
+        self.excludedAppPicker = excludedAppPicker
 
         if let frontmost = workspace.frontmostApplication,
            frontmost.processIdentifier != ownProcessIdentifier {
@@ -396,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         clipboardMonitor.onItemsChanged = { [weak self] in
             guard let self, !self.isTerminating else { return }
             self.historyViewModel.reloadItems()
+            self.settings.refreshHistoryStatus()
         }
         settings.onHistoryCleared = { [weak self] in
             guard let self else { return }
@@ -457,6 +462,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let controller = NSHostingController(
             rootView: SettingsView(
                 model: settings,
+                onAddExcludedApp: { [weak self] in
+                    _ = self?.presentExcludedAppPicker()
+                },
                 onQuit: { [weak self] in
                     self?.quit()
                 }
@@ -464,6 +472,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         controller.view.appearance = settings.appearance.nsAppearance
         popover.contentViewController = controller
+    }
+
+    @discardableResult
+    func presentExcludedAppPicker() -> Bool {
+        popover.behavior = .applicationDefined
+        defer {
+            popover.behavior = .transient
+            if popover.isShown {
+                popover.contentViewController?.view.window?.makeKey()
+            }
+        }
+
+        let selectedURL: URL?
+        if let excludedAppPicker {
+            selectedURL = excludedAppPicker()
+        } else {
+            selectedURL = Self.runExcludedAppOpenPanel()
+        }
+        guard let selectedURL else {
+            return false
+        }
+        return settings.addExcludedApp(at: selectedURL)
+    }
+
+    private static func runExcludedAppOpenPanel() -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = appLocalized("settings.excluded.addPanelTitle", fallback: "Choose an Application")
+        panel.prompt = appLocalized("settings.excluded.addPanelPrompt", fallback: "Add")
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if FileManager.default.fileExists(atPath: "/Applications") {
+            panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        }
+        guard panel.runModal() == .OK else {
+            return nil
+        }
+        return panel.url
     }
 
     func applyAppearance(_ mode: AppearanceMode) {
@@ -511,8 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverWillShow(_ notification: Notification) {
         _ = notification
-        settings.refreshPermissions()
-        settings.refreshLoginItemStatus()
+        settings.refreshStatus()
     }
 
     func quit() {
@@ -776,6 +822,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         guard confirmed else { return }
         _ = settings.clearUnpinnedHistory()
+        if settings.configErrorMessage != nil {
+            showSettings()
+        }
     }
 
     @objc func contextQuit() {
@@ -784,6 +833,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func makeClearHistoryAlert() -> NSAlert {
         let alert = NSAlert()
+        alert.alertStyle = .warning
         alert.messageText = appLocalized(
             "menuBar.clearHistory.title",
             fallback: "Clear all unpinned entries?"
@@ -792,10 +842,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             "menuBar.clearHistory.message",
             fallback: "Pinned entries stay safe."
         )
-        alert.addButton(withTitle: appLocalized(
+        let clearButton = alert.addButton(withTitle: appLocalized(
             "menuBar.clearHistory.confirm",
             fallback: "Clear"
         ))
+        clearButton.hasDestructiveAction = true
         alert.addButton(withTitle: appLocalized(
             "menuBar.clearHistory.cancel",
             fallback: "Cancel"
@@ -863,6 +914,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if removed > 0 {
             historyViewModel.reloadItems()
+            settings.refreshHistoryStatus()
         }
         return removed
     }

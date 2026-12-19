@@ -16,7 +16,10 @@ final class SettingsViewModel {
     private(set) var loginItemErrorMessage: String?
     private(set) var excludedAppErrorMessage: String?
     private(set) var configErrorMessage: String?
+    private(set) var configLoadStatus: BuferConfigStore.LoadStatus
     private(set) var hasUnreadableConfig: Bool
+    private(set) var hasDegradedHistoryStorage: Bool
+    private(set) var unpinnedItemCount: Int
 
     var isTrackingPaused: Bool { config.isTrackingPaused }
     var historyLimit: HistoryLimitOption { config.historyLimit }
@@ -40,6 +43,7 @@ final class SettingsViewModel {
     @ObservationIgnored private let accessibilityChecker: any AccessibilityTrustChecking
     @ObservationIgnored private let urlOpener: any URLOpening
     @ObservationIgnored private let loginItem: LoginItemController
+    @ObservationIgnored private var appIconCache: [String: NSImage?] = [:]
 
     init(
         configStore: BuferConfigStore,
@@ -64,7 +68,10 @@ final class SettingsViewModel {
         let loadResult = initialConfigLoadResult ?? configStore.loadWithStatus()
         let loadedConfig = loadResult.config
         config = loadedConfig
+        configLoadStatus = loadResult.status
         hasUnreadableConfig = loadResult.isDegraded
+        hasDegradedHistoryStorage = historyStore.isStorageDegraded
+        unpinnedItemCount = historyStore.unpinnedItemCount
         pasteboardAccessState = monitor.accessState
         hotkey = loadedConfig.hotkey
         hotkeyState = hotkeyManager.state
@@ -72,12 +79,7 @@ final class SettingsViewModel {
         loginItemStatus = loginItem.status
         loginItemErrorMessage = nil
         excludedAppErrorMessage = nil
-        configErrorMessage = loadResult.isDegraded
-            ? appLocalized(
-                "settings.config.corruptError",
-                fallback: "Settings file couldn't be read. Tracking is paused until you change or save settings."
-            )
-            : nil
+        configErrorMessage = Self.configLoadErrorMessage(for: loadResult.status)
 
         monitor.config = loadedConfig
         if loadedConfig.isTrackingPaused {
@@ -216,7 +218,14 @@ final class SettingsViewModel {
         updateHotkey(.default)
     }
 
-    // MARK: - Permissions
+    // MARK: - Permissions and status
+
+    func refreshStatus() {
+        refreshPermissions()
+        refreshLoginItemStatus()
+        refreshHistoryStatus()
+        appIconCache = appIconCache.filter { $0.value != nil }
+    }
 
     func refreshPermissions() {
         isAccessibilityGranted = accessibilityChecker.isTrusted
@@ -224,11 +233,60 @@ final class SettingsViewModel {
         pasteboardAccessState = monitor.accessState
     }
 
+    func refreshHistoryStatus() {
+        hasDegradedHistoryStorage = historyStore.isStorageDegraded
+        unpinnedItemCount = historyStore.unpinnedItemCount
+    }
+
     func openAccessibilitySettings() {
         if !accessibilityChecker.isTrusted {
             accessibilityChecker.requestTrustPrompt()
         }
         _ = urlOpener.open(AccessibilitySettingsLink.url)
+    }
+
+    func openPasteboardSettings() {
+        _ = urlOpener.open(PasteboardSettingsLink.url)
+    }
+
+    @discardableResult
+    func restoreDefaultConfig() -> Bool {
+        let previousTrackingPaused = config.isTrackingPaused
+        let previousAppearance = config.appearanceMode
+        let previousFetchLinkPreviews = config.fetchLinkPreviews
+        let previousHotkey = hotkey
+
+        let target = BuferConfig.default
+        guard persist(target) else {
+            return false
+        }
+
+        excludedAppErrorMessage = nil
+        monitor.config = config
+        if previousTrackingPaused != config.isTrackingPaused || monitor.isPaused {
+            if config.isTrackingPaused {
+                monitor.pause()
+            } else {
+                monitor.resume()
+            }
+        }
+        if previousTrackingPaused != config.isTrackingPaused {
+            onTrackingPausedChanged?(config.isTrackingPaused)
+        }
+        if previousAppearance != config.appearanceMode {
+            onAppearanceChanged?(config.appearanceMode)
+        }
+        if previousFetchLinkPreviews != config.fetchLinkPreviews {
+            onFetchLinkPreviewsChanged?(config.fetchLinkPreviews)
+        }
+        if previousHotkey != config.hotkey {
+            let state = hotkeyManager.register(config.hotkey)
+            hotkeyState = state
+            if case let .registered(active) = state {
+                hotkey = active
+            }
+        }
+        return true
     }
 
     // MARK: - History and storage
@@ -244,7 +302,10 @@ final class SettingsViewModel {
         }
         monitor.config = config
         if let removed = try? historyStore.applyRetention(config: config), removed > 0 {
+            refreshHistoryStatus()
             onHistoryCleared?()
+        } else {
+            refreshHistoryStatus()
         }
     }
 
@@ -259,7 +320,10 @@ final class SettingsViewModel {
         }
         monitor.config = config
         if let removed = try? historyStore.applyRetention(config: config), removed > 0 {
+            refreshHistoryStatus()
             onHistoryCleared?()
+        } else {
+            refreshHistoryStatus()
         }
     }
 
@@ -269,17 +333,65 @@ final class SettingsViewModel {
         do {
             removed = try historyStore.clearUnpinned()
         } catch {
+            refreshHistoryStatus()
             configErrorMessage = appLocalized(
                 "settings.history.clearError",
                 fallback: "Couldn't clear history."
             )
             return 0
         }
+        if !hasUnreadableConfig {
+            configErrorMessage = nil
+        }
+        refreshHistoryStatus()
         onHistoryCleared?()
         return removed
     }
 
     // MARK: - Excluded applications
+
+    @discardableResult
+    func addExcludedApp(at url: URL) -> Bool {
+        let bundle = Bundle(url: url)
+        let identifier = bundle?.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !identifier.isEmpty else {
+            excludedAppErrorMessage = appLocalized(
+                "settings.excluded.missingBundleIdentifier",
+                fallback: "Couldn't read a bundle identifier for this application."
+            )
+            return false
+        }
+        let rawDisplayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBundleName = (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName: String
+        if let rawDisplayName, !rawDisplayName.isEmpty {
+            displayName = rawDisplayName
+        } else if let rawBundleName, !rawBundleName.isEmpty {
+            displayName = rawBundleName
+        } else {
+            displayName = url.deletingPathExtension().lastPathComponent
+        }
+        return addExcludedApp(bundleIdentifier: identifier, displayName: displayName)
+    }
+
+    func appIcon(for bundleIdentifier: String) -> NSImage? {
+        let key = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else {
+            return nil
+        }
+        if let cached = appIconCache[key] {
+            return cached
+        }
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            appIconCache.updateValue(nil, forKey: key)
+            return nil
+        }
+        let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+        appIconCache[key] = icon
+        return icon
+    }
 
     @discardableResult
     func addExcludedApp(bundleIdentifier: String, displayName: String) -> Bool {
@@ -328,6 +440,8 @@ final class SettingsViewModel {
             return false
         }
         excludedAppErrorMessage = nil
+        let activeKeys = Set(config.excludedApps.map { $0.bundleIdentifier.lowercased() })
+        appIconCache = appIconCache.filter { activeKeys.contains($0.key) }
         monitor.config = config
         return true
     }
@@ -413,6 +527,7 @@ final class SettingsViewModel {
         do {
             try configStore.save(updated)
             config = updated.normalized()
+            configLoadStatus = .loaded
             hasUnreadableConfig = false
             configErrorMessage = nil
             return true
@@ -422,6 +537,23 @@ final class SettingsViewModel {
                 fallback: "Couldn't save settings."
             )
             return false
+        }
+    }
+
+    private static func configLoadErrorMessage(for status: BuferConfigStore.LoadStatus) -> String? {
+        switch status {
+        case .loaded, .missing:
+            return nil
+        case .corruptPreserved:
+            return appLocalized(
+                "settings.config.corruptError",
+                fallback: "Settings file was corrupted and backed up. Tracking and link previews are paused until you restore defaults or save settings."
+            )
+        case .unreadable:
+            return appLocalized(
+                "settings.config.unreadableError",
+                fallback: "Settings folder or file couldn't be read. Tracking and link previews are paused until permissions are fixed."
+            )
         }
     }
 
