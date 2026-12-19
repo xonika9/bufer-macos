@@ -112,11 +112,16 @@
 "rename.placeholder" = "Custom title (leave empty to reset)";
 "editContent.title" = "Edit Content";
 "editContent.saveHint" = "⌘↵ to save";
+"editContent.richTextNote" = "Saving converts formatted text to plain text.";
 "action.save" = "Save";
 "quickLook.close" = "Close";
 "status.ocr.noText" = "No text found in image";
 "status.qr.none" = "No QR code found in image";
 "status.image.saved" = "Image saved";
+"status.edit.tooLarge" = "Text is too large to save (2 MB max).";
+"status.entryRemoved" = "Entry is no longer in history.";
+"status.deleteRecent.removedOne" = "Removed 1 entry";
+"status.deleteRecent.removedCount" = "Removed %d entries";
 
 /* Confirmations */
 

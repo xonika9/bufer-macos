@@ -1556,6 +1556,328 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.cancelRename()
     }
 
+    @MainActor
+    func testDismissingEveryOverlayRestoresSearchFocus() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        _ = try recordText("Overlay focus target", source: nil, at: defaultNow.addingTimeInterval(-60), in: harness.store)
+        viewModel.reloadItems()
+
+        // .actionsMenu
+        viewModel.toggleActionsMenu()
+        XCTAssertEqual(viewModel.activeOverlay, .actionsMenu)
+        var focusBefore = viewModel.searchFocusRequestID
+        viewModel.toggleActionsMenu()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        // .filterMenu (toggle close, confirm, and direct select)
+        viewModel.toggleFilterMenu()
+        XCTAssertEqual(viewModel.activeOverlay, .filterMenu)
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.toggleFilterMenu()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        viewModel.toggleFilterMenu()
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.confirmFilterSelection()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        viewModel.toggleFilterMenu()
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.selectFilter(.all)
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        // .quickLook
+        viewModel.toggleQuickLook()
+        XCTAssertEqual(viewModel.activeOverlay, .quickLook)
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.toggleQuickLook()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        // .rename
+        viewModel.beginRename()
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.cancelRename()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        // .editContent
+        viewModel.beginEditContent()
+        XCTAssertEqual(viewModel.activeOverlay, .editContent)
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.cancelEditContent()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        // .deleteRecent
+        viewModel.requestDeleteRecent()
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.cancelDeleteRecent()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        // .clearConfirmation
+        viewModel.requestClearHistory()
+        XCTAssertEqual(viewModel.activeOverlay, .clearConfirmation)
+        focusBefore = viewModel.searchFocusRequestID
+        viewModel.cancelClearHistory()
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+
+        // Transitioning directly from .actionsMenu to .rename does not spuriously request search focus
+        viewModel.toggleActionsMenu()
+        let renameIndex = try XCTUnwrap(viewModel.filteredActions.firstIndex(where: { $0.kind == .rename }))
+        viewModel.selectedActionIndex = renameIndex
+        focusBefore = viewModel.searchFocusRequestID
+        let ranRename = await viewModel.performSelectedMenuAction()
+        XCTAssertTrue(ranRename)
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore)
+        viewModel.cancelRename()
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+    }
+
+    @MainActor
+    func testQuickLookAndActionsMenuResetWhenItemsDisappearOnReload() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let onlyItem = try recordText("Ephemeral entry", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(onlyItem.id)
+
+        viewModel.toggleQuickLook()
+        XCTAssertEqual(viewModel.activeOverlay, .quickLook)
+        let focusBeforeQuickLookEvict = viewModel.searchFocusRequestID
+
+        _ = try harness.store.delete(id: onlyItem.id)
+        viewModel.reloadItems()
+
+        XCTAssertNil(viewModel.selectedItem)
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertFalse(viewModel.isQuickLookPresented)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeQuickLookEvict + 1)
+
+        let secondItem = try recordText("Another ephemeral", source: nil, at: date(14, 5), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.toggleActionsMenu()
+        XCTAssertEqual(viewModel.activeOverlay, .actionsMenu)
+        let focusBeforeActionsEvict = viewModel.searchFocusRequestID
+
+        _ = try harness.store.delete(id: secondItem.id)
+        viewModel.reloadItems()
+
+        XCTAssertFalse(viewModel.hasAvailableActions)
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeActionsEvict + 1)
+    }
+
+    @MainActor
+    func testConfirmRenameAndEditPreserveOverlayAndDraftOnStorageErrorAndOversizedText() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let richItem = try record(
+            PasteboardSnapshot(
+                plainText: "Original rich text",
+                rtfData: Data("{\\rtf1\\ansi Original rich text}".utf8),
+                pasteboardTypes: ["public.utf8-plain-text", "public.rtf"]
+            ),
+            at: date(14, 0),
+            in: harness.store
+        )
+        viewModel.reloadItems()
+        viewModel.selectItem(richItem.id)
+
+        // Oversized edit (> 2 MB) keeps overlay open, preserves draft, and shows localized banner
+        viewModel.beginEditContent()
+        XCTAssertEqual(viewModel.activeOverlay, .editContent)
+        XCTAssertNotNil(viewModel.editingItem?.richText)
+        let oversizedDraft = String(repeating: "x", count: BuferConstants.maxTextPayloadBytes + 1)
+        viewModel.editDraft = oversizedDraft
+        let focusBeforeOversized = viewModel.searchFocusRequestID
+
+        XCTAssertFalse(viewModel.confirmEditContent())
+        XCTAssertEqual(viewModel.activeOverlay, .editContent)
+        XCTAssertEqual(viewModel.editDraft, oversizedDraft)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeOversized)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.edit.tooLarge", fallback: "Text is too large to save (2 MB max).")
+        )
+
+        // Simulate disk failure by replacing history.json with a directory so atomic rename fails with EISDIR
+        let historyURL = BuferConstants.historyFileURL(in: directory)
+        try FileManager.default.removeItem(at: historyURL)
+        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+
+        // Edit content storage error keeps overlay open and preserves draft
+        viewModel.editDraft = "Edited draft awaiting disk"
+        XCTAssertFalse(viewModel.confirmEditContent())
+        XCTAssertEqual(viewModel.activeOverlay, .editContent)
+        XCTAssertEqual(viewModel.editDraft, "Edited draft awaiting disk")
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+        )
+
+        // Restore disk writability and retry edit — pinned target still saves cleanly
+        try FileManager.default.removeItem(at: historyURL)
+        XCTAssertTrue(viewModel.confirmEditContent())
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.selectedItem?.plainText, "Edited draft awaiting disk")
+
+        // Rename storage error keeps overlay open and preserves draft
+        viewModel.beginRename()
+        viewModel.renameDraft = "Unsaved Title Draft"
+        try FileManager.default.removeItem(at: historyURL)
+        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+        let focusBeforeFailedRename = viewModel.searchFocusRequestID
+
+        XCTAssertFalse(viewModel.confirmRename())
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+        XCTAssertEqual(viewModel.renameDraft, "Unsaved Title Draft")
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeFailedRename)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+        )
+
+        // Restore disk writability and retry rename — succeeds on preserved target
+        try FileManager.default.removeItem(at: historyURL)
+        XCTAssertTrue(viewModel.confirmRename())
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.selectedItem?.customTitle, "Unsaved Title Draft")
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeFailedRename + 1)
+    }
+
+    @MainActor
+    func testEvictedRenameAndEditTargetsDismissOverlayWithBannerOnReload() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let first = try recordText("First target", source: nil, at: date(14, 0), in: harness.store)
+        let second = try recordText("Second target", source: nil, at: date(13, 0), in: harness.store)
+        let keeper = try recordText("Keeper", source: nil, at: date(12, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        // Evicting rename target dismisses overlay, sets banner, and restores focus
+        viewModel.selectItem(first.id)
+        viewModel.beginRename()
+        viewModel.renameDraft = "Draft for evicted item"
+        let focusBeforeRenameEvict = viewModel.searchFocusRequestID
+        _ = try harness.store.delete(id: first.id)
+        viewModel.reloadItems()
+
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeRenameEvict + 1)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history.")
+        )
+
+        // Evicting edit target dismisses overlay, sets banner, and restores focus
+        viewModel.clearStatusBanner()
+        viewModel.selectItem(second.id)
+        viewModel.beginEditContent()
+        viewModel.editDraft = "Draft edit for evicted item"
+        let focusBeforeEditEvict = viewModel.searchFocusRequestID
+        _ = try harness.store.delete(id: second.id)
+        viewModel.reloadItems()
+
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeEditEvict + 1)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history.")
+        )
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [keeper.id])
+    }
+
+    @MainActor
+    func testDeleteRecentKeyboardTokenDisabledWindowsAndCountBanner() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        // One item 20 minutes ago (0 in 5m/15m, 1 in 1h/24h), one item 2 hours ago (in 24h), one pinned 1 minute ago
+        let pinnedRecent = try recordText("Pinned recent", source: nil, at: defaultNow.addingTimeInterval(-60), in: harness.store)
+        _ = try harness.store.togglePin(id: pinnedRecent.id, now: defaultNow)
+        let twentyMinsAgo = try recordText("Twenty mins ago", source: nil, at: defaultNow.addingTimeInterval(-20 * 60), in: harness.store)
+        let twoHoursAgo = try recordText("Two hours ago", source: nil, at: defaultNow.addingTimeInterval(-2 * 3600), in: harness.store)
+        viewModel.reloadItems()
+
+        XCTAssertEqual(viewModel.countRecentEntries(in: .fiveMinutes), 0)
+        XCTAssertEqual(viewModel.countRecentEntries(in: .fifteenMinutes), 0)
+        XCTAssertEqual(viewModel.countRecentEntries(in: .oneHour), 1)
+        XCTAssertEqual(viewModel.countRecentEntries(in: .twentyFourHours), 2)
+
+        // Opening DeleteRecent selects the first non-empty window (.oneHour, index 2)
+        viewModel.requestDeleteRecent()
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
+
+        // Keyboard movement increments deleteRecentKeyboardScrollToken and stays within enabled windows
+        let tokenBefore = viewModel.deleteRecentKeyboardScrollToken
+        viewModel.moveDeleteRecentSelection(delta: -1)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
+        XCTAssertEqual(viewModel.deleteRecentKeyboardScrollToken, tokenBefore + 1)
+
+        viewModel.moveDeleteRecentSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 3)
+        XCTAssertEqual(viewModel.deleteRecentKeyboardScrollToken, tokenBefore + 2)
+
+        viewModel.moveDeleteRecentSelection(delta: -1)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
+        XCTAssertEqual(viewModel.deleteRecentKeyboardScrollToken, tokenBefore + 3)
+
+        // Confirming .oneHour removes 1 entry and sets singular banner
+        let removedOne = viewModel.confirmSelectedDeleteRecent()
+        XCTAssertEqual(removedOne, 1)
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.deleteRecent.removedOne", fallback: "Removed 1 entry")
+        )
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [pinnedRecent.id, twoHoursAgo.id])
+        _ = twentyMinsAgo
+
+        // Add another recent item so 24h removes 2 entries and sets plural count banner
+        _ = try recordText("Fresh entry", source: nil, at: defaultNow.addingTimeInterval(-30), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.clearStatusBanner()
+        viewModel.requestDeleteRecent()
+        let removedTwo = viewModel.confirmDeleteRecent(.twentyFourHours)
+        XCTAssertEqual(removedTwo, 2)
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            String(format: appLocalized("status.deleteRecent.removedCount", fallback: "Removed %d entries"), 2)
+        )
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [pinnedRecent.id])
+
+        // When only pinned items remain (all windows 0), confirmSelectedDeleteRecent is a no-op
+        viewModel.clearStatusBanner()
+        viewModel.requestDeleteRecent()
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+        XCTAssertEqual(viewModel.confirmSelectedDeleteRecent(), 0)
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+        XCTAssertNil(viewModel.statusBannerMessage)
+        viewModel.cancelDeleteRecent()
+        XCTAssertNil(viewModel.activeOverlay)
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(

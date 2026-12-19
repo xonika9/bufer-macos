@@ -57,24 +57,6 @@ struct ClipboardHistoryView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
             }
         }
-        .overlay(alignment: .bottom) {
-            if let message = model.statusBannerMessage {
-                Text(message)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(AppTheme.text)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .glassEffect(.regular, in: .capsule)
-                    .overlay(
-                        Capsule()
-                            .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
-                    )
-                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
-                    .padding(.bottom, 58)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    .accessibilityIdentifier("history.statusBanner")
-            }
-        }
         .overlay {
             if model.isQuickLookPresented, let item = model.selectedItem {
                 ZStack {
@@ -110,6 +92,10 @@ struct ClipboardHistoryView: View {
                 ZStack {
                     Color.black.opacity(0.18)
                         .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            model.cancelDeleteRecent()
+                        }
                     DeleteRecentOverlayView(model: model)
                 }
                 .accessibilityIdentifier("history.deleteRecentContainer")
@@ -120,9 +106,32 @@ struct ClipboardHistoryView: View {
                 ZStack {
                     Color.black.opacity(0.18)
                         .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            model.cancelClearHistory()
+                        }
                     ClearHistoryConfirmationView(model: model)
                 }
                 .accessibilityIdentifier("history.clearConfirmationOverlay")
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let message = model.statusBannerMessage {
+                Text(message)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular, in: .capsule)
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    .padding(.bottom, 58)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("history.statusBanner")
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: ClipboardPanelController.cornerRadius, style: .circular))

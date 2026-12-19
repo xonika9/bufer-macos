@@ -152,6 +152,22 @@ struct EditContentOverlayView: View {
             .focused($isFocused)
             .accessibilityIdentifier("history.editContentEditor")
 
+            if model.editingItem?.richText != nil {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11))
+                    Text(
+                        appLocalized(
+                            "editContent.richTextNote",
+                            fallback: "Saving converts formatted text to plain text."
+                        )
+                    )
+                    .font(.system(size: 11))
+                }
+                .foregroundStyle(AppTheme.textSoft)
+                .accessibilityIdentifier("history.editRichTextNote")
+            }
+
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
 
@@ -419,6 +435,7 @@ struct ClearHistoryConfirmationView: View {
 
 struct DeleteRecentOverlayView: View {
     let model: HistoryViewModel
+    @State private var hoverArmed = false
 
     var body: some View {
         let windows = RecentDeleteWindow.allCases
@@ -445,13 +462,14 @@ struct DeleteRecentOverlayView: View {
             VStack(spacing: 3) {
                 ForEach(Array(windows.enumerated()), id: \.element.id) { index, window in
                     let count = model.countRecentEntries(in: window)
+                    let isEnabled = count > 0
                     Button {
                         _ = model.confirmDeleteRecent(window)
                     } label: {
                         HStack(spacing: 10) {
                             Text(windowTitle(window))
                                 .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(count > 0 ? AppTheme.danger : AppTheme.textSoft)
+                                .foregroundStyle(isEnabled ? AppTheme.danger : AppTheme.textFaint)
                             Spacer(minLength: 8)
                             Text("\(count)")
                                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
@@ -465,14 +483,16 @@ struct DeleteRecentOverlayView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(index == model.selectedDeleteRecentIndex ? AppTheme.selectionFill : Color.clear)
+                                .fill(isEnabled && index == model.selectedDeleteRecentIndex ? AppTheme.selectionFill : Color.clear)
                         )
+                        .opacity(isEnabled ? 1 : 0.45)
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(!isEnabled)
                     .accessibilityIdentifier("history.deleteRecent.\(window.rawValue)")
                     .onHover { hovering in
-                        if hovering {
+                        if hovering && hoverArmed && isEnabled {
                             model.selectedDeleteRecentIndex = index
                         }
                     }
@@ -489,6 +509,10 @@ struct DeleteRecentOverlayView: View {
         .padding(16)
         .historyOverlayCard(width: 344)
         .accessibilityIdentifier("history.deleteRecentOverlay")
+        .modifier(ArmHoverOnMoveModifier(isArmed: $hoverArmed))
+        .onChange(of: model.deleteRecentKeyboardScrollToken) { _, _ in
+            hoverArmed = false
+        }
     }
 
     private func windowTitle(_ window: RecentDeleteWindow) -> String {
