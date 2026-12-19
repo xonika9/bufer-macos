@@ -514,6 +514,314 @@ final class PasteDispatcherTests: XCTestCase {
         let plain = loader.loadPlainTextPayload(for: recorded)
         XCTAssertEqual(plain, PasteboardPayload(plainText: "hello"))
     }
+
+    func testPasteKeyCodeResolverResolvesValidKeyCodeAndFallsBackToANSIV() {
+        let resolved = PasteKeyCodeResolver.resolveCurrentPasteKeyCode()
+        XCTAssertTrue((0...127).contains(resolved))
+
+        let fallback = CGKeyCode(HotkeyDescriptor.kVK_ANSI_V)
+        XCTAssertEqual(PasteKeyCodeResolver.resolveVirtualKeyCode(in: nil), fallback)
+        XCTAssertEqual(PasteKeyCodeResolver.resolveVirtualKeyCode(in: Data()), fallback)
+        XCTAssertEqual(
+            PasteKeyCodeResolver.resolveVirtualKeyCode(in: Data(repeating: 0, count: 64)),
+            fallback
+        )
+        XCTAssertEqual(
+            PasteKeyCodeResolver.resolveVirtualKeyCode(
+                for: "\u{FFFF}",
+                in: PasteKeyCodeResolver.currentASCIICapableLayoutData()
+            ),
+            fallback
+        )
+    }
+
+    func testPasteKeyCodeResolverCachesAndInvalidatesOnInputSourceChange() {
+        let notificationCenter = NotificationCenter()
+        var resolveCount = 0
+        var resolvedSequence: [CGKeyCode] = [0x2F, CGKeyCode(HotkeyDescriptor.kVK_ANSI_V)]
+        let resolver = PasteKeyCodeResolver(
+            notificationCenter: notificationCenter,
+            resolveKeyCode: {
+                resolveCount += 1
+                return resolvedSequence.removeFirst()
+            }
+        )
+
+        XCTAssertEqual(resolver.resolvedPasteKeyCode(), 0x2F)
+        XCTAssertEqual(resolver.resolvedPasteKeyCode(), 0x2F)
+        XCTAssertEqual(resolveCount, 1)
+
+        notificationCenter.post(
+            name: PasteKeyCodeResolver.inputSourceChangedNotificationName,
+            object: nil
+        )
+
+        XCTAssertEqual(resolver.resolvedPasteKeyCode(), CGKeyCode(HotkeyDescriptor.kVK_ANSI_V))
+        XCTAssertEqual(resolver.resolvedPasteKeyCode(), CGKeyCode(HotkeyDescriptor.kVK_ANSI_V))
+        XCTAssertEqual(resolveCount, 2)
+    }
+
+    func testSupersedingDispatchImmediatelyShortCircuitsActivationAndModifierWaitLoops() async {
+        let item = makeTextItem()
+
+        // Short-circuit activation wait loop on superseding dispatch.
+        let activationSystem = DispatcherSystem(activationPollAttempts: 20, modifierWaitAttempts: 20)
+        activationSystem.activator.defaultFrontmost = false
+        let firstActivationTask = Task { @MainActor in
+            await activationSystem.dispatcher.dispatch(
+                item: item,
+                plainTextOnly: false,
+                mode: .paste,
+                target: activationSystem.target
+            )
+        }
+        await Task.yield()
+        activationSystem.activator.defaultFrontmost = true
+        let secondActivationOutcome = await activationSystem.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: activationSystem.target
+        )
+        let firstActivationOutcome = await firstActivationTask.value
+
+        XCTAssertEqual(firstActivationOutcome, .cancelled)
+        XCTAssertEqual(secondActivationOutcome, .pasted)
+        XCTAssertEqual(activationSystem.poster.postCount, 1)
+        // 1 poll from superseded dispatch before sleeping + 2 checks from second dispatch.
+        XCTAssertEqual(activationSystem.activator.frontmostCallCount, 3)
+        XCTAssertEqual(activationSystem.sleeps.durations, [PasteDispatcher.activationPollInterval])
+
+        // Short-circuit modifier wait loop on superseding dispatch.
+        let modifierSystem = DispatcherSystem(activationPollAttempts: 20, modifierWaitAttempts: 40)
+        modifierSystem.modifiers.alwaysHeld = true
+        let firstModifierTask = Task { @MainActor in
+            await modifierSystem.dispatcher.dispatch(
+                item: item,
+                plainTextOnly: false,
+                mode: .paste,
+                target: modifierSystem.target
+            )
+        }
+        await Task.yield()
+        modifierSystem.modifiers.alwaysHeld = false
+        let secondModifierOutcome = await modifierSystem.dispatcher.dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: modifierSystem.target
+        )
+        let firstModifierOutcome = await firstModifierTask.value
+
+        XCTAssertEqual(firstModifierOutcome, .cancelled)
+        XCTAssertEqual(secondModifierOutcome, .pasted)
+        XCTAssertEqual(modifierSystem.poster.postCount, 1)
+        // 1 check from superseded dispatch before sleeping + 1 check from second dispatch.
+        XCTAssertEqual(modifierSystem.modifiers.checkCount, 2)
+        XCTAssertEqual(modifierSystem.sleeps.durations, [PasteDispatcher.modifierPollInterval])
+    }
+
+    func testCancelledTaskShortCircuitsWaitLoopsAndSkipsPosting() async {
+        let system = DispatcherSystem(activationPollAttempts: 20, modifierWaitAttempts: 40)
+        system.activator.defaultFrontmost = false
+        let item = makeTextItem()
+
+        let task = Task { @MainActor in
+            await system.dispatcher.dispatch(
+                item: item,
+                plainTextOnly: false,
+                mode: .paste,
+                target: system.target
+            )
+        }
+        await Task.yield()
+        task.cancel()
+        let outcome = await task.value
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(system.poster.postCount, 0)
+        XCTAssertEqual(system.activator.frontmostCallCount, 1)
+        XCTAssertEqual(system.sleeps.durations, [PasteDispatcher.activationPollInterval])
+    }
+
+    func testSupersedingDispatchDuringAsyncLoadPreventsStalePasteboardWrite() async {
+        let loader = TrackingAsyncPayloadLoaderStub()
+        let system = DispatcherSystem(payloadLoader: loader)
+        let firstItem = makeTextItem(plainText: "first")
+        let secondItem = makeTextItem(plainText: "second")
+
+        loader.suspendNextPayloadLoad = true
+        let firstTask = Task { @MainActor in
+            await system.dispatcher.paste(item: firstItem, target: system.target)
+        }
+        await Task.yield()
+
+        loader.payload = PasteboardPayload(plainText: "second")
+        let secondOutcome = await system.dispatcher.paste(item: secondItem, target: system.target)
+        loader.resumeSuspendedPayloadLoad(with: PasteboardPayload(plainText: "first"))
+        let firstOutcome = await firstTask.value
+
+        XCTAssertEqual(firstOutcome, .cancelled)
+        XCTAssertEqual(secondOutcome, .pasted)
+        XCTAssertEqual(system.writer.writtenPayloads, [PasteboardPayload(plainText: "second")])
+        XCTAssertEqual(system.poster.postCount, 1)
+    }
+
+    func testPastePNGLoadsOnlyPNGDataWithoutReadingRichText() async throws {
+        let png = makeTestPNG(width: 8, height: 8)
+        let trackingLoader = TrackingAsyncPayloadLoaderStub()
+        trackingLoader.payload = PasteboardPayload(
+            plainText: "should not be read",
+            rtfData: Data("{\\rtf1 unused}".utf8),
+            htmlData: Data("<b>unused</b>".utf8),
+            imagePNGData: png
+        )
+        trackingLoader.imagePNGData = png
+        let system = DispatcherSystem(payloadLoader: trackingLoader)
+
+        let outcome = await system.dispatcher.pastePNG(item: makeTextItem(), target: system.target)
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(trackingLoader.loadImagePNGDataAsyncCount, 1)
+        XCTAssertEqual(trackingLoader.loadPayloadCount, 0)
+        XCTAssertEqual(trackingLoader.loadPayloadAsyncCount, 0)
+        XCTAssertEqual(trackingLoader.loadPlainTextPayloadCount, 0)
+        XCTAssertEqual(system.writer.writtenPayloads, [PasteboardPayload(imagePNGData: png)])
+
+        // Verify HistoryStorePastePayloadLoader async loading and PNG-only reads against disk blobs.
+        let directory = try makeTestDirectory(prefix: "BuferAsyncPayloadLoader")
+        defer { removeTestDirectory(directory) }
+        let store = HistoryStore(directoryURL: directory)
+        let rtf = Data("{\\rtf1 rich}".utf8)
+        let html = Data("<b>rich</b>".utf8)
+        let richItem = try XCTUnwrap(
+            store.record(
+                snapshot: PasteboardSnapshot(plainText: "rich", rtfData: rtf, htmlData: html)
+            )
+        )
+        let imageItem = try XCTUnwrap(
+            store.record(
+                snapshot: PasteboardSnapshot(imageData: png, imageIsPNG: true)
+            )
+        )
+        let storeLoader = HistoryStorePastePayloadLoader(store: store)
+
+        let asyncRichPayload = await storeLoader.loadPayloadAsync(for: richItem)
+        XCTAssertEqual(asyncRichPayload.plainText, "rich")
+        XCTAssertEqual(asyncRichPayload.rtfData, rtf)
+        XCTAssertEqual(asyncRichPayload.htmlData, html)
+        XCTAssertNil(asyncRichPayload.imagePNGData)
+
+        let richItemPNG = await storeLoader.loadImagePNGDataAsync(for: richItem)
+        XCTAssertNil(richItemPNG)
+
+        let loadedPNG = await storeLoader.loadImagePNGDataAsync(for: imageItem)
+        XCTAssertEqual(loadedPNG, png)
+
+        let asyncImagePayload = await storeLoader.loadPayloadAsync(for: imageItem)
+        XCTAssertEqual(asyncImagePayload.imagePNGData, png)
+        XCTAssertNil(asyncImagePayload.rtfData)
+        XCTAssertNil(asyncImagePayload.htmlData)
+    }
+
+    func testPostActivationSettleDelayRunsOnNonFrontmostTransitionAndGuardsBeforePosting() async {
+        XCTAssertEqual(PasteDispatcher.postActivationSettleDelay, .milliseconds(25))
+        let item = makeTextItem()
+
+        // Non-frontmost -> frontmost transition triggers settle sleep and posts.
+        let happySystem = DispatcherSystem(
+            activationPollAttempts: 4,
+            postActivationSettleDelay: .milliseconds(30)
+        )
+        happySystem.activator.frontmostResponses = [false, true, true]
+        let happyOutcome = await happySystem.dispatcher.paste(item: item, target: happySystem.target)
+
+        XCTAssertEqual(happyOutcome, .pasted)
+        XCTAssertEqual(happySystem.poster.postCount, 1)
+        XCTAssertEqual(happySystem.activator.frontmostCallCount, 3)
+        XCTAssertEqual(
+            happySystem.sleeps.durations,
+            [PasteDispatcher.activationPollInterval, .milliseconds(30)]
+        )
+
+        // Losing focus during settle sleep cancels before posting.
+        let focusLostSystem = DispatcherSystem(
+            activationPollAttempts: 4,
+            postActivationSettleDelay: .milliseconds(30)
+        )
+        focusLostSystem.activator.frontmostResponses = [false, true, false]
+        let focusLostOutcome = await focusLostSystem.dispatcher.paste(
+            item: item,
+            target: focusLostSystem.target
+        )
+
+        XCTAssertEqual(focusLostOutcome, .cancelled)
+        XCTAssertEqual(focusLostSystem.poster.postCount, 0)
+        XCTAssertEqual(
+            focusLostSystem.sleeps.durations,
+            [PasteDispatcher.activationPollInterval, .milliseconds(30)]
+        )
+
+        // External pasteboard change during settle sleep cancels before posting.
+        let pasteboardChangedSystem = DispatcherSystem(
+            activationPollAttempts: 4,
+            postActivationSettleDelay: .milliseconds(30)
+        )
+        pasteboardChangedSystem.activator.frontmostResponses = [false, true, true]
+        pasteboardChangedSystem.onSleep = { [writer = pasteboardChangedSystem.writer] duration in
+            if duration == .milliseconds(30) {
+                writer.changeCount += 1
+            }
+        }
+        let pasteboardChangedOutcome = await pasteboardChangedSystem.dispatcher.paste(
+            item: item,
+            target: pasteboardChangedSystem.target
+        )
+
+        XCTAssertEqual(pasteboardChangedOutcome, .cancelled)
+        XCTAssertEqual(pasteboardChangedSystem.poster.postCount, 0)
+        XCTAssertEqual(
+            pasteboardChangedSystem.sleeps.durations,
+            [PasteDispatcher.activationPollInterval, .milliseconds(30)]
+        )
+
+        // Accessibility trust revoked during settle sleep cancels before posting.
+        let trustRevokedSystem = DispatcherSystem(
+            activationPollAttempts: 4,
+            postActivationSettleDelay: .milliseconds(30)
+        )
+        trustRevokedSystem.activator.frontmostResponses = [false, true, true]
+        trustRevokedSystem.onSleep = { [trust = trustRevokedSystem.trust] duration in
+            if duration == .milliseconds(30) {
+                trust.trusted = false
+            }
+        }
+        let trustRevokedOutcome = await trustRevokedSystem.dispatcher.paste(
+            item: item,
+            target: trustRevokedSystem.target
+        )
+
+        XCTAssertEqual(trustRevokedOutcome, .cancelled)
+        XCTAssertEqual(trustRevokedSystem.poster.postCount, 0)
+    }
+
+    func testDefaultModifierWaitAttemptsSucceedsAfterTwentyFivePolls() async {
+        XCTAssertEqual(PasteDispatcher.modifierWaitAttempts, 40)
+
+        let system = DispatcherSystem(modifierWaitAttempts: PasteDispatcher.modifierWaitAttempts)
+        system.modifiers.heldChecksRemaining = 25
+        let item = makeTextItem()
+
+        let outcome = await system.dispatcher.paste(item: item, target: system.target)
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(system.poster.postCount, 1)
+        XCTAssertEqual(system.modifiers.checkCount, 26)
+        XCTAssertEqual(
+            system.sleeps.durations,
+            Array(repeating: PasteDispatcher.modifierPollInterval, count: 25)
+        )
+    }
 }
 
 @MainActor
@@ -531,13 +839,22 @@ private final class DispatcherSystem {
         bundleIdentifier: "com.example.App",
         localizedName: "Example"
     )
+    var onSleep: (@MainActor (Duration) -> Void)? {
+        get { recorder.onSleep }
+        set { recorder.onSleep = newValue }
+    }
     let dispatcher: PasteDispatcher
 
-    init(activationPollAttempts: Int = 3, modifierWaitAttempts: Int = 3) {
+    init(
+        payloadLoader: (any PastePayloadLoading)? = nil,
+        activationPollAttempts: Int = 3,
+        postActivationSettleDelay: Duration = PasteDispatcher.postActivationSettleDelay,
+        modifierWaitAttempts: Int = 3
+    ) {
         let recorder = self.recorder
         let trust = self.trust
         let writer = self.writer
-        let loader = self.loader
+        let resolvedLoader = payloadLoader ?? self.loader
         let activator = self.activator
         let modifiers = self.modifiers
         let poster = self.poster
@@ -549,7 +866,7 @@ private final class DispatcherSystem {
         dispatcher = PasteDispatcher(
             trustChecker: trust,
             pasteboard: writer,
-            payloadLoader: loader,
+            payloadLoader: resolvedLoader,
             activator: activator,
             modifierChecker: modifiers,
             eventPoster: poster,
@@ -566,9 +883,13 @@ private final class DispatcherSystem {
             },
             sleep: { duration in
                 sleeps.record(duration)
+                await MainActor.run {
+                    recorder.onSleep?(duration)
+                }
                 await Task.yield()
             },
             activationPollAttempts: activationPollAttempts,
+            postActivationSettleDelay: postActivationSettleDelay,
             modifierWaitAttempts: modifierWaitAttempts
         )
     }
@@ -580,6 +901,7 @@ private final class DispatchRecorder {
     var closedCount = 0
     var reopenedCount = 0
     var suppressedCounts: [Int] = []
+    var onSleep: (@MainActor (Duration) -> Void)?
 }
 
 @MainActor
@@ -608,6 +930,51 @@ private final class PayloadLoaderStub: PastePayloadLoading {
     func loadPayload(for item: ClipboardItem) -> PasteboardPayload {
         loadedItems.append(item)
         return payload
+    }
+}
+
+@MainActor
+private final class TrackingAsyncPayloadLoaderStub: PastePayloadLoading {
+    var payload = PasteboardPayload(plainText: "hello")
+    var imagePNGData: Data?
+    var suspendNextPayloadLoad = false
+    private var payloadContinuation: CheckedContinuation<PasteboardPayload, Never>?
+
+    private(set) var loadPayloadCount = 0
+    private(set) var loadPlainTextPayloadCount = 0
+    private(set) var loadPayloadAsyncCount = 0
+    private(set) var loadImagePNGDataAsyncCount = 0
+
+    func loadPayload(for item: ClipboardItem) -> PasteboardPayload {
+        loadPayloadCount += 1
+        return payload
+    }
+
+    func loadPlainTextPayload(for item: ClipboardItem) -> PasteboardPayload {
+        loadPlainTextPayloadCount += 1
+        return payload.plainTextOnlyVariant()
+    }
+
+    func loadPayloadAsync(for item: ClipboardItem) async -> PasteboardPayload {
+        loadPayloadAsyncCount += 1
+        if suspendNextPayloadLoad {
+            suspendNextPayloadLoad = false
+            return await withCheckedContinuation { continuation in
+                payloadContinuation = continuation
+            }
+        }
+        return payload
+    }
+
+    func loadImagePNGDataAsync(for item: ClipboardItem) async -> Data? {
+        loadImagePNGDataAsyncCount += 1
+        return imagePNGData
+    }
+
+    func resumeSuspendedPayloadLoad(with payload: PasteboardPayload) {
+        let continuation = payloadContinuation
+        payloadContinuation = nil
+        continuation?.resume(returning: payload)
     }
 }
 
