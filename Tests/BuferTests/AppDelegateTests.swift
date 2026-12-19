@@ -361,6 +361,136 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(context.terminationRecorder.replies, [true])
     }
 
+    func testApplicationShouldTerminateBoundsHangingFlushAndCancelsBackgroundWork() async throws {
+        let captureStarted = DispatchSemaphore(value: 0)
+        let releaseCapture = DispatchSemaphore(value: 0)
+        var didReleaseCapture = false
+        defer {
+            if !didReleaseCapture {
+                releaseCapture.signal()
+            }
+        }
+
+        let linkFetcher = AppDelegateSuspendingLinkMetadataFetcher()
+        let imageExtractor = AppDelegateSuspendingImageTextExtractor()
+        var config = BuferConfig.default
+        config.fetchLinkPreviews = true
+
+        let context = try makeContext(
+            initialConfig: config,
+            environment: [AppDelegate.disableUpdaterEnvironmentKey: "1"],
+            recordCapture: { _, _, _ in
+                captureStarted.signal()
+                _ = releaseCapture.wait(timeout: .now() + .seconds(5))
+            },
+            linkMetadataFetcher: linkFetcher,
+            imageTextExtractor: imageExtractor,
+            shutdownFlushTimeout: .milliseconds(80)
+        )
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+        let app = NSApplication.shared
+
+        _ = try context.historyStore.record(
+            snapshot: PasteboardSnapshot(
+                plainText: "https://example.com/shutdown-test",
+                urlString: "https://example.com/shutdown-test"
+            ),
+            config: config,
+            now: Date()
+        )
+        let imageItem = try XCTUnwrap(
+            try context.historyStore.record(
+                snapshot: PasteboardSnapshot(imageData: makeTestPNG(), imageIsPNG: true),
+                config: config,
+                now: Date().addingTimeInterval(1)
+            )
+        )
+
+        delegate.applicationDidFinishLaunching(
+            Notification(name: NSApplication.didFinishLaunchingNotification)
+        )
+        XCTAssertNotNil(delegate.maintenanceTimer)
+        let initialMaintenanceTask = delegate.maintenanceTask
+        XCTAssertNotNil(initialMaintenanceTask)
+
+        delegate.historyViewModel.reloadItems()
+        delegate.historyViewModel.selectItem(imageItem.id)
+        delegate.historyViewModel.startCopyTextFromImageTask()
+        delegate.historyViewModel.showStatusBanner("Working")
+        XCTAssertEqual(delegate.historyViewModel.statusBannerMessage, "Working")
+
+        let linkStarted = await linkFetcher.waitUntilStarted(timeout: .seconds(2))
+        XCTAssertTrue(linkStarted)
+        let extractionStarted = await imageExtractor.waitUntilStarted(timeout: .seconds(2))
+        XCTAssertTrue(extractionStarted)
+
+        context.reader.changeCount = 1
+        context.reader.snapshot = PasteboardSnapshot(plainText: "hanging-shutdown-capture")
+        delegate.clipboardMonitor.pollOnce()
+        XCTAssertEqual(captureStarted.wait(timeout: .now() + .seconds(2)), .success)
+
+        let start = ContinuousClock.now
+        let firstReply = delegate.applicationShouldTerminate(app)
+        let secondReply = delegate.applicationShouldTerminate(app)
+        XCTAssertEqual(firstReply, .terminateLater)
+        XCTAssertEqual(secondReply, .terminateLater)
+        XCTAssertTrue(delegate.isTerminating)
+        XCTAssertNil(delegate.maintenanceTimer)
+        XCTAssertNil(delegate.maintenanceTask)
+        XCTAssertTrue(initialMaintenanceTask?.isCancelled ?? false)
+        XCTAssertNil(delegate.historyViewModel.statusBannerMessage)
+
+        await delegate.terminationTask?.value
+        let elapsed = ContinuousClock.now - start
+
+        XCTAssertLessThan(elapsed, .seconds(2), "Shutdown flush must be bounded by shutdownFlushTimeout")
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+
+        let linkCancelled = await linkFetcher.waitUntilCancelled(timeout: .seconds(2))
+        XCTAssertTrue(linkCancelled)
+        let extractionCancelled = await imageExtractor.waitUntilCancelled(timeout: .seconds(2))
+        XCTAssertTrue(extractionCancelled)
+
+        // Release the blocked capture after timeout and verify no duplicate reply is sent.
+        didReleaseCapture = true
+        releaseCapture.signal()
+        await delegate.clipboardMonitor.flushPendingCaptures()
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+        XCTAssertEqual(delegate.applicationShouldTerminate(app), .terminateLater)
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+    }
+
+    func testRunMaintenanceRespectsCancellationWithoutModifyingHistory() async throws {
+        var config = BuferConfig.default
+        config.retentionPeriod = .sevenDays
+        let context = try makeContext(
+            initialConfig: config,
+            environment: [AppDelegate.disableUpdaterEnvironmentKey: "1"]
+        )
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        let oldDate = Date().addingTimeInterval(-30 * 24 * 60 * 60)
+        let oldItem = try XCTUnwrap(
+            try context.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "expired-before-cancel"),
+                config: .default,
+                now: oldDate
+            )
+        )
+
+        let cancelledTask = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await delegate.runMaintenance()
+        }
+        let removed = await cancelledTask.value
+
+        XCTAssertEqual(removed, 0)
+        XCTAssertTrue(context.historyStore.items.contains(where: { $0.id == oldItem.id }))
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 0)
+    }
+
     func testMonitorAndHistoryClearCallbacksReloadHistoryViewModel() throws {
         let context = try makeContext()
         defer { cleanUp(context) }
@@ -638,7 +768,11 @@ final class AppDelegateTests: XCTestCase {
 
     private func makeContext(
         initialConfig: BuferConfig = .default,
-        environment: [String: String] = [:]
+        environment: [String: String] = [:],
+        recordCapture: (@Sendable (PasteboardSnapshot, BuferConfig, UInt64) -> Void)? = nil,
+        linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
+        imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
+        shutdownFlushTimeout: Duration = AppDelegate.defaultShutdownFlushTimeout
     ) throws -> AppDelegateTestContext {
         _ = NSApplication.shared
         let directory = try makeTestDirectory(prefix: "BuferAppDelegateTests")
@@ -656,7 +790,8 @@ final class AppDelegateTests: XCTestCase {
             reader: reader,
             frontmostAppProvider: provider,
             store: historyStore,
-            config: initialConfig
+            config: initialConfig,
+            recordCapture: recordCapture
         )
         let registrar = AppDelegateHotkeyRegistrar()
         let hotkeyManager = HotkeyManager(
@@ -707,7 +842,10 @@ final class AppDelegateTests: XCTestCase {
             },
             clearHistoryConfirmation: { [confirmationBox] in
                 confirmationBox.confirm()
-            }
+            },
+            linkMetadataFetcher: linkMetadataFetcher,
+            imageTextExtractor: imageTextExtractor,
+            shutdownFlushTimeout: shutdownFlushTimeout
         )
 
         return AppDelegateTestContext(
@@ -931,5 +1069,93 @@ private final class AppDelegateActivationChannel: InstanceActivationChannel, @un
     func trigger() {
         let currentHandler = lock.withLock { handler }
         currentHandler?()
+    }
+}
+
+private final class AppDelegateSuspendingLinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = false
+    private var cancelled = false
+
+    func fetchMetadata(for urlString: String) async -> LinkMetadataResult? {
+        _ = urlString
+        lock.withLock { started = true }
+        do {
+            try await Task.sleep(for: .seconds(30))
+        } catch {
+            lock.withLock { cancelled = true }
+        }
+        if Task.isCancelled {
+            lock.withLock { cancelled = true }
+        }
+        return nil
+    }
+
+    func waitUntilStarted(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if lock.withLock({ started }) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return lock.withLock { started }
+    }
+
+    func waitUntilCancelled(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if lock.withLock({ cancelled }) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return lock.withLock { cancelled }
+    }
+}
+
+private final class AppDelegateSuspendingImageTextExtractor: ImageTextExtracting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = false
+    private var cancelled = false
+
+    func extractText(from imageData: Data) async -> String? {
+        _ = imageData
+        lock.withLock { started = true }
+        do {
+            try await Task.sleep(for: .seconds(30))
+        } catch {
+            lock.withLock { cancelled = true }
+        }
+        if Task.isCancelled {
+            lock.withLock { cancelled = true }
+        }
+        return nil
+    }
+
+    func extractQRCode(from imageData: Data) async -> String? {
+        await extractText(from: imageData)
+    }
+
+    func waitUntilStarted(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if lock.withLock({ started }) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return lock.withLock { started }
+    }
+
+    func waitUntilCancelled(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if lock.withLock({ cancelled }) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return lock.withLock { cancelled }
     }
 }

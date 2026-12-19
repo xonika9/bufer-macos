@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     static let disableLinkPreviewsEnvironmentKey = "BUFER_DISABLE_LINK_PREVIEWS"
     static let maintenanceInterval: TimeInterval = 6 * 60 * 60
     static let maintenanceTolerance: TimeInterval = 10 * 60
+    static let defaultShutdownFlushTimeout: Duration = .milliseconds(2500)
 
     let configStore: BuferConfigStore
     let historyStore: HistoryStore
@@ -49,12 +50,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let scheduleUpdater: (@escaping @MainActor () -> Void) -> Task<Void, Never>
     private let replyToTermination: @MainActor (NSApplication, Bool) -> Void
     private let clearHistoryConfirmation: (@MainActor () -> Bool)?
+    private let shutdownFlushTimeout: Duration
 
     private var workspaceActivationObserver: (any NSObjectProtocol)?
     private var lastExternalApplication: NSRunningApplication?
     private var updater: (any UpdaterStarting)?
     private var updaterStartup: Task<Void, Never>?
     private var updaterStartupID: UUID?
+    private var hasRepliedToTermination = false
     private(set) var isTerminating = false
     private(set) var terminationTask: Task<Void, Never>?
     private(set) var maintenanceTimer: Timer?
@@ -99,7 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         replyToTermination: @escaping @MainActor (NSApplication, Bool) -> Void = { sender, allowed in
             sender.reply(toApplicationShouldTerminate: allowed)
         },
-        clearHistoryConfirmation: (@MainActor () -> Bool)? = nil
+        clearHistoryConfirmation: (@MainActor () -> Bool)? = nil,
+        linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
+        imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
+        shutdownFlushTimeout: Duration = AppDelegate.defaultShutdownFlushTimeout
     ) {
         self.configStore = configStore
         self.historyStore = historyStore
@@ -116,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.scheduleUpdater = scheduleUpdater
         self.replyToTermination = replyToTermination
         self.clearHistoryConfirmation = clearHistoryConfirmation
+        self.shutdownFlushTimeout = shutdownFlushTimeout
 
         if let frontmost = workspace.frontmostApplication,
            frontmost.processIdentifier != ownProcessIdentifier {
@@ -142,16 +149,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             loginItem: loginItem,
             updates: updates
         )
-        let linkMetadataFetcher: (any LinkMetadataFetching)? = environment[Self.disableLinkPreviewsEnvironmentKey] == "1"
-            ? nil
-            : LinkMetadataFetcher()
+        let resolvedLinkMetadataFetcher: (any LinkMetadataFetching)?
+        if let linkMetadataFetcher {
+            resolvedLinkMetadataFetcher = linkMetadataFetcher
+        } else if environment[Self.disableLinkPreviewsEnvironmentKey] == "1" {
+            resolvedLinkMetadataFetcher = nil
+        } else {
+            resolvedLinkMetadataFetcher = LinkMetadataFetcher()
+        }
         let panelController = ClipboardPanelController(
             store: historyStore,
             appearance: settings.appearance,
             initialPanelOrigin: settings.config.panelOrigin,
             accessibilityChecker: accessibilityChecker,
             urlOpener: urlOpener,
-            linkMetadataFetcher: linkMetadataFetcher,
+            imageTextExtractor: imageTextExtractor,
+            linkMetadataFetcher: resolvedLinkMetadataFetcher,
             pasteDispatcher: dispatcher,
             configProvider: { settings.config },
             onPanelOriginChanged: { [weak settings] origin in
@@ -201,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         maintenanceTimer = nil
         maintenanceTask?.cancel()
         maintenanceTask = nil
+        historyViewModel.cancelBackgroundWork()
         clipboardMonitor.stop()
         hotkeyManager.removeEventHandler()
         if popover.isShown {
@@ -224,6 +238,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
         cancelUpdaterStartup()
+        maintenanceTimer?.invalidate()
+        maintenanceTimer = nil
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
+        historyViewModel.cancelBackgroundWork()
         clipboardMonitor.stop()
         hotkeyManager.unregister()
         if popover.isShown {
@@ -236,13 +255,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let monitor = clipboardMonitor
         let store = historyStore
+        let timeout = shutdownFlushTimeout
         let reply = replyToTermination
-        terminationTask = Task { @MainActor in
-            await monitor.flushPendingCaptures()
+        terminationTask = Task { @MainActor [weak self] in
+            await Self.awaitWithTimeout(timeout) {
+                await monitor.flushPendingCaptures()
+            }
             _ = try? store.flush()
-            reply(sender, true)
+            if let self {
+                self.deliverTerminationReplyOnce(sender: sender, reply: reply)
+            } else {
+                reply(sender, true)
+            }
         }
         return .terminateLater
+    }
+
+    private func deliverTerminationReplyOnce(
+        sender: NSApplication,
+        reply: @MainActor (NSApplication, Bool) -> Void
+    ) {
+        guard !hasRepliedToTermination else { return }
+        hasRepliedToTermination = true
+        reply(sender, true)
+    }
+
+    /// Races an uninterruptible async operation against `timeout` without waiting for a
+    /// wedged child task to exit (unlike `withTaskGroup`, which waits for every child).
+    private static func awaitWithTimeout(
+        _ timeout: Duration,
+        operation: @escaping @MainActor () async -> Void
+    ) async {
+        guard timeout > .zero else { return }
+        await withCheckedContinuation { continuation in
+            let gate = ShutdownTimeoutGate(continuation: continuation)
+            gate.operationTask = Task { @MainActor in
+                await operation()
+                gate.finish()
+            }
+            gate.timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                gate.finish()
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -301,7 +356,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func wireCallbacks() {
         clipboardMonitor.onItemsChanged = { [weak self] in
-            self?.historyViewModel.reloadItems()
+            guard let self, !self.isTerminating else { return }
+            self.historyViewModel.reloadItems()
         }
         settings.onHistoryCleared = { [weak self] in
             self?.historyViewModel.reloadItems()
@@ -731,7 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func runMaintenanceInBackground() {
         maintenanceTask?.cancel()
         let task = Task { @MainActor [weak self] in
-            guard let self, !self.isTerminating else { return }
+            guard let self, !self.isTerminating, !Task.isCancelled else { return }
             _ = await self.runMaintenance()
         }
         maintenanceTask = task
@@ -739,16 +795,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @discardableResult
     func runMaintenance() async -> Int {
-        guard !settings.hasUnreadableConfig else {
+        guard !isTerminating, !Task.isCancelled, !settings.hasUnreadableConfig else {
             return 0
         }
         let store = historyStore
         let config = settings.config
-        let removed = await Task.detached(priority: .utility) { () -> Int in
+        let work = Task.detached(priority: .utility) { () -> Int in
+            guard !Task.isCancelled else {
+                return 0
+            }
             let pruned = (try? store.applyRetention(config: config)) ?? 0
+            guard !Task.isCancelled else {
+                return pruned
+            }
             _ = store.cleanupOrphanBlobs()
             return pruned
-        }.value
+        }
+        let removed = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+        guard !isTerminating, !Task.isCancelled else {
+            return removed
+        }
         if removed > 0 {
             historyViewModel.reloadItems()
         }
@@ -846,5 +916,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return false
         }
         return true
+    }
+}
+
+@MainActor
+private final class ShutdownTimeoutGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    var operationTask: Task<Void, Never>?
+    var timeoutTask: Task<Void, Never>?
+
+    init(continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func finish() {
+        guard let continuation else { return }
+        self.continuation = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        operationTask?.cancel()
+        operationTask = nil
+        continuation.resume()
     }
 }
