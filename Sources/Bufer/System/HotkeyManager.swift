@@ -60,6 +60,10 @@ final class CarbonHotkeyRegistrar: HotkeyRegistrar {
 
     init() {}
 
+    isolated deinit {
+        removeEventHandler()
+    }
+
     func installEventHandler(onPress: @escaping @Sendable (UInt32) -> Void) -> OSStatus {
         if eventHandlerRef != nil {
             return noErr
@@ -137,15 +141,21 @@ final class HotkeyManager {
         case failed(HotkeyDescriptor, OSStatus)
     }
 
+    static let wakeRetryDelay: Duration = .milliseconds(500)
+
     private static let hotKeyExistsStatus = OSStatus(-9878)
     private static let hotKeyDisallowedStatus = OSStatus(-9868)
 
     private let registrar: any HotkeyRegistrar
     private let notificationCenter: NotificationCenter
+    private let wakeRetryDelay: Duration
     private var nextID: UInt32 = 1
     private var activeRegistration: (descriptor: HotkeyDescriptor, id: UInt32)?
+    private var desiredDescriptor: HotkeyDescriptor?
     private var handlerInstalled = false
     private var wakeObserver: (any NSObjectProtocol)?
+    private var wakeRetryTask: Task<Void, Never>?
+    private var wakeRetryGeneration: UInt64 = 0
 
     private(set) var state: RegistrationState = .unregistered
     var onTrigger: (() -> Void)?
@@ -154,10 +164,12 @@ final class HotkeyManager {
     init(
         registrar: any HotkeyRegistrar = CarbonHotkeyRegistrar(),
         notificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        wakeNotificationName: Notification.Name = NSWorkspace.didWakeNotification
+        wakeNotificationName: Notification.Name = NSWorkspace.didWakeNotification,
+        wakeRetryDelay: Duration = HotkeyManager.wakeRetryDelay
     ) {
         self.registrar = registrar
         self.notificationCenter = notificationCenter
+        self.wakeRetryDelay = wakeRetryDelay
         wakeObserver = notificationCenter.addObserver(
             forName: wakeNotificationName,
             object: nil,
@@ -170,6 +182,7 @@ final class HotkeyManager {
     }
 
     isolated deinit {
+        wakeRetryTask?.cancel()
         if let wakeObserver {
             notificationCenter.removeObserver(wakeObserver)
         }
@@ -181,7 +194,9 @@ final class HotkeyManager {
 
     @discardableResult
     func register(_ descriptor: HotkeyDescriptor) -> RegistrationState {
+        cancelWakeRetry()
         if activeRegistration?.descriptor == descriptor {
+            desiredDescriptor = descriptor
             updateState(.registered(descriptor))
             return state
         }
@@ -192,6 +207,9 @@ final class HotkeyManager {
                 }
             }
             guard installStatus == noErr else {
+                if activeRegistration == nil && desiredDescriptor == nil {
+                    desiredDescriptor = descriptor
+                }
                 updateState(.failed(descriptor, installStatus))
                 return state
             }
@@ -201,6 +219,9 @@ final class HotkeyManager {
         let newID = makeNextID()
         let status = registrar.registerHotKey(descriptor: descriptor, id: newID)
         guard status == noErr else {
+            if activeRegistration == nil && desiredDescriptor == nil {
+                desiredDescriptor = descriptor
+            }
             let failureState = mapFailure(status, descriptor: descriptor)
             updateState(failureState)
             return state
@@ -210,11 +231,14 @@ final class HotkeyManager {
             registrar.unregisterHotKey(id: previous.id)
         }
         activeRegistration = (descriptor, newID)
+        desiredDescriptor = descriptor
         updateState(.registered(descriptor))
         return state
     }
 
     func unregister() {
+        cancelWakeRetry()
+        desiredDescriptor = nil
         if let active = activeRegistration {
             registrar.unregisterHotKey(id: active.id)
             activeRegistration = nil
@@ -242,23 +266,80 @@ final class HotkeyManager {
     }
 
     func handleWake() {
-        guard let active = activeRegistration else {
+        reregisterOnWake(allowRetry: true)
+    }
+
+    private func reregisterOnWake(allowRetry: Bool) {
+        cancelWakeRetry()
+        guard let descriptor = activeRegistration?.descriptor ?? desiredDescriptor else {
             return
         }
-        let descriptor = active.descriptor
-        registrar.unregisterHotKey(id: active.id)
-        activeRegistration = nil
+        if let active = activeRegistration {
+            registrar.unregisterHotKey(id: active.id)
+            activeRegistration = nil
+        }
+        if !handlerInstalled {
+            let installStatus = registrar.installEventHandler { [weak self] id in
+                Task { @MainActor [weak self] in
+                    self?.handleHotKeyPressed(id: id)
+                }
+            }
+            guard installStatus == noErr else {
+                updateState(.failed(descriptor, installStatus))
+                if allowRetry {
+                    scheduleWakeRetry(for: descriptor)
+                }
+                return
+            }
+            handlerInstalled = true
+        }
         let newID = makeNextID()
         let status = registrar.registerHotKey(descriptor: descriptor, id: newID)
         guard status == noErr else {
             updateState(mapFailure(status, descriptor: descriptor))
+            if allowRetry && isTransientWakeFailure(status) {
+                scheduleWakeRetry(for: descriptor)
+            }
             return
         }
         activeRegistration = (descriptor, newID)
+        desiredDescriptor = descriptor
 
         if shouldRestoreRegisteredState(for: descriptor) {
             updateState(.registered(descriptor))
         }
+    }
+
+    private func isTransientWakeFailure(_ status: OSStatus) -> Bool {
+        status != Self.hotKeyExistsStatus && status != Self.hotKeyDisallowedStatus
+    }
+
+    private func scheduleWakeRetry(for descriptor: HotkeyDescriptor) {
+        cancelWakeRetry()
+        let generation = wakeRetryGeneration
+        let delay = wakeRetryDelay
+        wakeRetryTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.wakeRetryGeneration == generation,
+                  self.activeRegistration == nil,
+                  self.desiredDescriptor == descriptor else {
+                return
+            }
+            self.wakeRetryTask = nil
+            self.reregisterOnWake(allowRetry: false)
+        }
+    }
+
+    private func cancelWakeRetry() {
+        wakeRetryGeneration &+= 1
+        wakeRetryTask?.cancel()
+        wakeRetryTask = nil
     }
 
     private func shouldRestoreRegisteredState(for descriptor: HotkeyDescriptor) -> Bool {

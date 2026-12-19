@@ -613,6 +613,112 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         }))
     }
 
+    @MainActor
+    func testUpdateHotkeyRollsBackWhenPersistenceFails() throws {
+        let directory = try makeDirectory()
+        let blockerURL = directory.appendingPathComponent("blocker", isDirectory: false)
+        try Data("not a directory".utf8).write(to: blockerURL)
+        let invalidStore = BuferConfigStore(
+            fileURL: blockerURL.appendingPathComponent("config.json", isDirectory: false)
+        )
+        let sut = try makeSUT(directory: directory, configStore: invalidStore)
+        defer { sut.monitor.stop() }
+
+        XCTAssertEqual(sut.model.hotkey, .default)
+        XCTAssertEqual(sut.hotkeyManager.activeDescriptor, .default)
+        XCTAssertEqual(sut.model.hotkeyState, .registered(.default))
+
+        let custom = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x00,
+                carbonModifiers: HotkeyDescriptor.commandKey | HotkeyDescriptor.shiftKey
+            )
+        )
+        sut.model.updateHotkey(custom)
+
+        XCTAssertEqual(sut.model.hotkey, .default)
+        XCTAssertEqual(sut.model.config.hotkey, .default)
+        XCTAssertEqual(sut.hotkeyManager.activeDescriptor, .default)
+        XCTAssertEqual(sut.model.hotkeyState, .registered(.default))
+        XCTAssertEqual(sut.registrar.registerRequests, [.default, custom, .default])
+        XCTAssertNotNil(sut.model.configErrorMessage)
+    }
+
+    @MainActor
+    func testIsRecordingShortcutSuppressesGlobalHotkeyTrigger() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let historyStore = HistoryStore(
+            directoryURL: directory.appendingPathComponent("history", isDirectory: true)
+        )
+        let configStore = BuferConfigStore(
+            fileURL: directory.appendingPathComponent("config/config.json", isDirectory: false)
+        )
+        try configStore.save(.default)
+
+        let monitor = ClipboardMonitor(
+            reader: TestPasteboardReader(),
+            frontmostAppProvider: TestFrontmostAppProvider(),
+            store: historyStore,
+            config: .default
+        )
+        let registrar = SettingsHotkeyRegistrar()
+        let hotkeyManager = HotkeyManager(
+            registrar: registrar,
+            notificationCenter: NotificationCenter(),
+            wakeNotificationName: Notification.Name("BuferSettingsTests.recordingWake")
+        )
+        let delegate = AppDelegate(
+            configStore: configStore,
+            historyStore: historyStore,
+            clipboardMonitor: monitor,
+            hotkeyManager: hotkeyManager,
+            updates: UpdateViewModel(installedVersion: "26.12.19.1", canonicalVersion: "26.12.19.1"),
+            accessibilityChecker: TestAccessibilityTrustChecker(),
+            urlOpener: TestURLOpener(),
+            loginItem: LoginItemController(service: SettingsLoginItemServiceStub()),
+            environment: [
+                AppDelegate.disableUpdaterEnvironmentKey: "1",
+                AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
+            ],
+            makeUpdater: { _ in SettingsNoOpUpdater() }
+        )
+        defer {
+            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        }
+
+        let activeID = try XCTUnwrap(registrar.activeIDs.last)
+        delegate.popover.animates = false
+        let anchorWindow = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 160, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        anchorWindow.isReleasedWhenClosed = false
+        let anchorView = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 120))
+        anchorWindow.contentView = anchorView
+        anchorWindow.orderFront(nil)
+        defer { anchorWindow.close() }
+
+        delegate.showSettings()
+        delegate.popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
+        XCTAssertTrue(delegate.popover.isShown)
+        XCTAssertFalse(delegate.panelController.isVisible)
+
+        delegate.settings.setRecordingShortcut(true)
+        XCTAssertTrue(delegate.settings.isRecordingShortcut)
+        delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
+        XCTAssertTrue(delegate.popover.isShown)
+        XCTAssertFalse(delegate.panelController.isVisible)
+
+        delegate.settings.setRecordingShortcut(false)
+        XCTAssertFalse(delegate.settings.isRecordingShortcut)
+        delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
+        XCTAssertFalse(delegate.popover.isShown)
+        XCTAssertTrue(delegate.panelController.isVisible)
+    }
+
     // MARK: - Navigation
 
     @MainActor
@@ -862,4 +968,11 @@ private final class SettingsUpdateCheckerStub: UpdateChecking {
     func checkForUpdates() {
         checkCount += 1
     }
+}
+
+@MainActor
+private final class SettingsNoOpUpdater: UpdaterStarting {
+    var canCheckForUpdates = false
+    func start() throws {}
+    func checkForUpdates() {}
 }

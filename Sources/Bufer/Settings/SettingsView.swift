@@ -217,7 +217,8 @@ struct SettingsView: View {
                             hotkey: model.hotkey,
                             registrationState: model.hotkeyState,
                             onShortcutRecorded: { model.updateHotkey($0) },
-                            onReset: { model.resetHotkeyToDefault() }
+                            onReset: { model.resetHotkeyToDefault() },
+                            onRecordingChanged: { model.setRecordingShortcut($0) }
                         )
                     }
 

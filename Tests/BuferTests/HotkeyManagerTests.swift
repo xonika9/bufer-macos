@@ -1,3 +1,4 @@
+import AppKit
 import BuferCore
 import Carbon
 import Foundation
@@ -10,12 +11,14 @@ final class HotkeyManagerTests: XCTestCase {
 
     private func makeManager(
         registrar: HotkeyRegistrarSpy,
-        center: NotificationCenter = NotificationCenter()
+        center: NotificationCenter = NotificationCenter(),
+        wakeRetryDelay: Duration = .milliseconds(10)
     ) -> HotkeyManager {
         HotkeyManager(
             registrar: registrar,
             notificationCenter: center,
-            wakeNotificationName: wakeName
+            wakeNotificationName: wakeName,
+            wakeRetryDelay: wakeRetryDelay
         )
     }
 
@@ -239,6 +242,286 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(manager.state, .unregistered)
         XCTAssertNil(manager.activeDescriptor)
         XCTAssertTrue(spy.activeIDs.isEmpty)
+
+        manager.handleWake()
+        XCTAssertEqual(manager.state, .unregistered)
+        XCTAssertNil(manager.activeDescriptor)
+        XCTAssertEqual(spy.registerRequests.count, 1)
+    }
+
+    func testWakeTransientFailureRecoversOnDelayedRetry() async throws {
+        let spy = HotkeyRegistrarSpy()
+        let manager = makeManager(registrar: spy, wakeRetryDelay: .milliseconds(10))
+        manager.register(.default)
+
+        let recovered = expectation(description: "recovered after transient wake failure")
+        manager.onStateChange = { state in
+            if state == .registered(.default) {
+                recovered.fulfill()
+            }
+        }
+
+        spy.registerStatuses = [OSStatus(-50), noErr]
+        manager.handleWake()
+        XCTAssertEqual(manager.state, .failed(.default, OSStatus(-50)))
+        XCTAssertNil(manager.activeDescriptor)
+
+        await fulfillment(of: [recovered], timeout: 1)
+        XCTAssertEqual(manager.state, .registered(.default))
+        XCTAssertEqual(manager.activeDescriptor, .default)
+        XCTAssertEqual(spy.registerRequests.count, 3)
+        XCTAssertEqual(spy.activeIDs.count, 1)
+    }
+
+    func testWakeTransientFailureRetriesOnceThenRecoversOnNextWake() async throws {
+        let spy = HotkeyRegistrarSpy()
+        let manager = makeManager(registrar: spy, wakeRetryDelay: .milliseconds(10))
+        manager.register(.default)
+
+        var failureStates = 0
+        let retryFailed = expectation(description: "single delayed retry also failed")
+        manager.onStateChange = { state in
+            if state == .failed(.default, OSStatus(-50)) {
+                failureStates += 1
+                if failureStates == 2 {
+                    retryFailed.fulfill()
+                }
+            }
+        }
+
+        spy.registerStatuses = [OSStatus(-50), OSStatus(-50), noErr]
+        manager.handleWake()
+        await fulfillment(of: [retryFailed], timeout: 1)
+
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(spy.registerRequests.count, 3)
+        XCTAssertEqual(manager.state, .failed(.default, OSStatus(-50)))
+        XCTAssertNil(manager.activeDescriptor)
+
+        manager.handleWake()
+        XCTAssertEqual(manager.state, .registered(.default))
+        XCTAssertEqual(manager.activeDescriptor, .default)
+        XCTAssertEqual(spy.registerRequests.count, 4)
+        XCTAssertEqual(spy.activeIDs.count, 1)
+    }
+
+    func testWakeConflictDoesNotAutoRetryAndRecoversOnNextWake() async throws {
+        let spy = HotkeyRegistrarSpy()
+        let manager = makeManager(registrar: spy, wakeRetryDelay: .milliseconds(10))
+        manager.register(.default)
+
+        spy.registerStatuses = [OSStatus(-9878), noErr]
+        manager.handleWake()
+        XCTAssertEqual(manager.state, .conflict(.default))
+        XCTAssertNil(manager.activeDescriptor)
+
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(spy.registerRequests.count, 2)
+        XCTAssertEqual(manager.state, .conflict(.default))
+        XCTAssertNil(manager.activeDescriptor)
+
+        manager.handleWake()
+        XCTAssertEqual(manager.state, .registered(.default))
+        XCTAssertEqual(manager.activeDescriptor, .default)
+        XCTAssertEqual(spy.registerRequests.count, 3)
+        XCTAssertEqual(spy.activeIDs.count, 1)
+    }
+
+    func testHotkeyDescriptorDisplayNamesIncludeFunctionNavigationAndKeypadKeys() throws {
+        let expectedKeys: [(UInt32, String)] = [
+            // Function keys F1-F20
+            (0x7A, "F1"), (0x78, "F2"), (0x63, "F3"), (0x76, "F4"),
+            (0x60, "F5"), (0x61, "F6"), (0x62, "F7"), (0x64, "F8"),
+            (0x65, "F9"), (0x6D, "F10"), (0x67, "F11"), (0x6F, "F12"),
+            (0x69, "F13"), (0x6B, "F14"), (0x71, "F15"), (0x6A, "F16"),
+            (0x40, "F17"), (0x4F, "F18"), (0x50, "F19"), (0x5A, "F20"),
+            // Navigation & editing
+            (0x73, "Home"), (0x77, "End"), (0x74, "Page Up"),
+            (0x79, "Page Down"), (0x75, "⌦"), (0x72, "Help"),
+            // Keypad
+            (0x52, "Keypad 0"), (0x53, "Keypad 1"), (0x54, "Keypad 2"),
+            (0x55, "Keypad 3"), (0x56, "Keypad 4"), (0x57, "Keypad 5"),
+            (0x58, "Keypad 6"), (0x59, "Keypad 7"), (0x5B, "Keypad 8"),
+            (0x5C, "Keypad 9"), (0x41, "Keypad ."), (0x43, "Keypad *"),
+            (0x45, "Keypad +"), (0x47, "Keypad Clear"), (0x4B, "Keypad /"),
+            (0x4C, "Keypad Enter"), (0x4E, "Keypad -"), (0x51, "Keypad ="),
+            // Existing names preserved
+            (0x31, "Space"), (0x39, "Caps Lock")
+        ]
+
+        for (keyCode, expectedName) in expectedKeys {
+            let descriptor = try XCTUnwrap(
+                HotkeyDescriptor(keyCode: keyCode, carbonModifiers: HotkeyDescriptor.commandKey)
+            )
+            XCTAssertEqual(descriptor.keyDisplayName, expectedName, "Unexpected name for keyCode \(keyCode)")
+            XCTAssertEqual(descriptor.displayString, "⌘\(expectedName)")
+        }
+    }
+
+    func testShortcutRecorderResultRulesForQuitRepeatsAndEscape() throws {
+        func makeKeyEvent(
+            keyCode: UInt16,
+            modifiers: NSEvent.ModifierFlags,
+            isARepeat: Bool = false
+        ) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: "",
+                    charactersIgnoringModifiers: "",
+                    isARepeat: isARepeat,
+                    keyCode: keyCode
+                )
+            )
+        }
+
+        // ⌘Q is rejected (with or without Caps Lock), while extra modifiers are allowed.
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(for: try makeKeyEvent(keyCode: 0x0C, modifiers: [.command])),
+            .rejectReserved
+        )
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(for: try makeKeyEvent(keyCode: 0x0C, modifiers: [.command, .capsLock])),
+            .rejectReserved
+        )
+        let optionCommandQ = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x0C,
+                carbonModifiers: HotkeyDescriptor.commandKey | HotkeyDescriptor.optionKey
+            )
+        )
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(for: try makeKeyEvent(keyCode: 0x0C, modifiers: [.command, .option])),
+            .record(optionCommandQ)
+        )
+
+        // Key repeats are ignored.
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(for: try makeKeyEvent(keyCode: 0x09, modifiers: [.option], isARepeat: true)),
+            .ignore
+        )
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(
+                for: try makeKeyEvent(keyCode: ShortcutRecorderView.escapeKeyCode, modifiers: [], isARepeat: true)
+            ),
+            .ignore
+        )
+
+        // Bare Esc cancels (including when Caps Lock is active), ⌥⎋ records, ⇧⎋ rejects.
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(
+                for: try makeKeyEvent(keyCode: ShortcutRecorderView.escapeKeyCode, modifiers: [])
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(
+                for: try makeKeyEvent(keyCode: ShortcutRecorderView.escapeKeyCode, modifiers: [.capsLock])
+            ),
+            .cancel
+        )
+        let optionEscape = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: UInt32(ShortcutRecorderView.escapeKeyCode),
+                carbonModifiers: HotkeyDescriptor.optionKey
+            )
+        )
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(
+                for: try makeKeyEvent(keyCode: ShortcutRecorderView.escapeKeyCode, modifiers: [.option])
+            ),
+            .record(optionEscape)
+        )
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(
+                for: try makeKeyEvent(keyCode: ShortcutRecorderView.escapeKeyCode, modifiers: [.shift])
+            ),
+            .reject
+        )
+    }
+
+    func testShortcutRecordingSessionRemovesMonitorsOnDeinitAndCancelsOnCloseOrClick() throws {
+        let center = NotificationCenter()
+        var installedHandlers: [String: (NSEvent) -> NSEvent?] = [:]
+        var removedTokens: [String] = []
+        var nextToken = 0
+
+        let addMonitor: ShortcutRecordingSession.AddMonitor = { _, handler in
+            nextToken += 1
+            let token = "monitor-\(nextToken)"
+            installedHandlers[token] = handler
+            return token
+        }
+        let removeMonitor: ShortcutRecordingSession.RemoveMonitor = { token in
+            if let key = token as? String {
+                removedTokens.append(key)
+                installedHandlers.removeValue(forKey: key)
+            }
+        }
+
+        // 1. Deinit removes active monitors and notifies recording stopped.
+        var recordingChanges: [Bool] = []
+        do {
+            let session = ShortcutRecordingSession(
+                notificationCenter: center,
+                addLocalMonitor: addMonitor,
+                removeMonitor: removeMonitor
+            )
+            session.start(
+                onShortcutRecorded: { _ in },
+                onRecordingChanged: { recordingChanges.append($0) }
+            )
+            XCTAssertTrue(session.isRecording)
+            XCTAssertEqual(installedHandlers.count, 2)
+            XCTAssertEqual(recordingChanges, [true])
+        }
+        XCTAssertTrue(installedHandlers.isEmpty)
+        XCTAssertEqual(removedTokens.count, 2)
+        XCTAssertEqual(recordingChanges, [true, false])
+
+        // 2. Popover close, window resign-key, and outside click each cancel recording.
+        let session = ShortcutRecordingSession(
+            notificationCenter: center,
+            addLocalMonitor: addMonitor,
+            removeMonitor: removeMonitor
+        )
+        session.start(onShortcutRecorded: { _ in })
+        XCTAssertTrue(session.isRecording)
+        center.post(name: NSPopover.willCloseNotification, object: nil)
+        XCTAssertFalse(session.isRecording)
+        XCTAssertTrue(installedHandlers.isEmpty)
+
+        session.start(onShortcutRecorded: { _ in })
+        XCTAssertTrue(session.isRecording)
+        center.post(name: NSWindow.didResignKeyNotification, object: nil)
+        XCTAssertFalse(session.isRecording)
+        XCTAssertTrue(installedHandlers.isEmpty)
+
+        session.start(onShortcutRecorded: { _ in })
+        XCTAssertTrue(session.isRecording)
+        let mouseEvent = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+        let mouseMonitorToken = try XCTUnwrap(installedHandlers.keys.sorted().last)
+        let returnedEvent = installedHandlers[mouseMonitorToken]?(mouseEvent)
+        XCTAssertNotNil(returnedEvent)
+        XCTAssertFalse(session.isRecording)
+        XCTAssertTrue(installedHandlers.isEmpty)
     }
 }
 
@@ -262,6 +545,19 @@ final class CarbonHotkeyLiveSmokeTests: XCTestCase {
             registrar.unregisterHotKey(id: 4_242_424)
         }
         registrar.removeEventHandler()
+    }
+
+    func testRegistrarDeinitCleansUpWithoutExplicitRemoveEventHandler() {
+        do {
+            let registrar = CarbonHotkeyRegistrar()
+            XCTAssertEqual(registrar.installEventHandler { _ in }, noErr)
+            let status = registrar.registerHotKey(descriptor: .default, id: 4_242_425)
+            XCTAssertTrue([noErr, OSStatus(-9878), OSStatus(-9868)].contains(status))
+        }
+
+        let secondRegistrar = CarbonHotkeyRegistrar()
+        XCTAssertEqual(secondRegistrar.installEventHandler { _ in }, noErr)
+        secondRegistrar.removeEventHandler()
     }
 }
 
