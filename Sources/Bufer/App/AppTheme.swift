@@ -83,10 +83,15 @@ enum AppTheme {
 
     // MARK: - Clipboard History panel tokens
 
-    /// Subtle wash layered over native glass material.
+    /// Subtle wash layered over native HUD glass material.
     static let glassTint = adaptive(
-        light: srgb(0.985, 0.985, 0.988, 0.56),
+        light: srgb(1.0, 1.0, 1.0, 0.24),
         dark: srgb(1.0, 1.0, 1.0, 0.04)
+    )
+    /// Crisp inner specular highlight along the floating panel perimeter.
+    static let panelRim = adaptive(
+        light: srgb(1.0, 1.0, 1.0, 0.55),
+        dark: srgb(1.0, 1.0, 1.0, 0.14)
     )
     /// Neutral rounded selection pill for the history list.
     static let selectionFill = adaptive(

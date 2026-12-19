@@ -7,17 +7,17 @@ struct HistoryKeycapView: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10, weight: .medium, design: .rounded))
+            .font(.system(size: 11, weight: .medium, design: .rounded))
             .foregroundStyle(AppTheme.textSoft)
             .lineLimit(1)
-            .frame(minWidth: 18, minHeight: 18)
+            .frame(minWidth: 20, minHeight: 20)
             .padding(.horizontal, 4)
             .background(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(AppTheme.raised.opacity(0.9))
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                    .fill(AppTheme.text.opacity(0.05))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                     .stroke(AppTheme.hairline, lineWidth: 1)
             )
     }

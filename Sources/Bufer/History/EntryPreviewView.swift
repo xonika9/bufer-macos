@@ -143,15 +143,15 @@ struct EntryPreviewView: View {
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
+                .scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
                 .frame(
                     maxWidth: image.size.width > 0 ? image.size.width : .infinity,
                     maxHeight: image.size.height > 0 ? image.size.height : .infinity
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                 .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.top, 4)
                 .padding(.bottom, 8)
                 .accessibilityLabel(Text(item.linkMetadata?.pageTitle ?? item.displayTitle))
         }
@@ -254,15 +254,15 @@ struct EntryPreviewView: View {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
                     .frame(
                         maxWidth: image.size.width > 0 ? image.size.width : .infinity,
                         maxHeight: image.size.height > 0 ? image.size.height : .infinity
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
                     .accessibilityLabel(Text(appLocalized("entry.imagePreview", fallback: "Image preview")))
             } else {
                 VStack(spacing: 8) {

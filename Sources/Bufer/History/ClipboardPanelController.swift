@@ -226,7 +226,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         panel.contentView = effect
         panel.setContentSize(Self.panelSize)
 
-        effect.material = .underWindowBackground
+        effect.material = .hudWindow
         effect.blendingMode = .behindWindow
         effect.state = .active
         effect.maskImage = Self.makeCornerMaskImage(cornerRadius: Self.cornerRadius)

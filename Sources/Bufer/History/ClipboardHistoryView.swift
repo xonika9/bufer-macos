@@ -25,6 +25,7 @@ struct ClipboardHistoryView: View {
 
     @FocusState private var isSearchFocused: Bool
     @State private var isAppPillHovering = false
+    @State private var isFilterHovering = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -113,6 +114,11 @@ struct ClipboardHistoryView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: ClipboardPanelController.cornerRadius, style: .circular))
+        .overlay(
+            RoundedRectangle(cornerRadius: ClipboardPanelController.cornerRadius, style: .circular)
+                .strokeBorder(AppTheme.panelRim, lineWidth: 1)
+                .allowsHitTesting(false)
+        )
         .animation(.easeOut(duration: 0.12), value: model.isActionsMenuOpen)
         .animation(.easeOut(duration: 0.12), value: model.isFilterMenuOpen)
         .animation(.easeOut(duration: 0.12), value: model.isQuickLookPresented)
@@ -132,9 +138,9 @@ struct ClipboardHistoryView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(AppTheme.textFaint)
 
                 ZStack(alignment: .leading) {
@@ -142,7 +148,7 @@ struct ClipboardHistoryView: View {
                         Text(
                             appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…")
                         )
-                        .font(.system(size: 16, weight: .regular))
+                        .font(.system(size: 17, weight: .regular))
                         .foregroundStyle(AppTheme.textFaint)
                         .lineLimit(1)
                         .allowsHitTesting(false)
@@ -157,7 +163,7 @@ struct ClipboardHistoryView: View {
                         )
                     )
                     .textFieldStyle(.plain)
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(AppTheme.text)
                     .focused($isSearchFocused)
                     .accessibilityIdentifier("history.searchField")
@@ -186,7 +192,7 @@ struct ClipboardHistoryView: View {
             filterButton
         }
         .padding(.horizontal, 16)
-        .frame(height: 52)
+        .frame(height: 54)
         .background(WindowDragArea())
     }
 
@@ -196,28 +202,27 @@ struct ClipboardHistoryView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "list.bullet")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                 Text(filterTitle(model.selectedFilter))
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .regular))
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(AppTheme.textFaint)
             }
             .foregroundStyle(AppTheme.textSoft)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .frame(height: 28)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppTheme.surface.opacity(0.65))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isFilterHovering || model.isFilterMenuOpen ? AppTheme.hoverTint : Color.clear)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(AppTheme.hairline, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
+        .onHover { hovering in
+            isFilterHovering = hovering
+        }
         .help("\(filterTitle(model.selectedFilter)) (⌘P)")
         .accessibilityIdentifier("history.typeFilter")
         .accessibilityLabel(Text(filterTitle(model.selectedFilter)))
@@ -268,24 +273,14 @@ struct ClipboardHistoryView: View {
                 .frame(width: 290)
 
             Rectangle()
-                .fill(AppTheme.hairline)
+                .fill(AppTheme.hairline.opacity(0.65))
                 .frame(width: 1)
+                .padding(.top, 4)
+                .padding(.bottom, 54)
 
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .black, location: 0.0),
-                    .init(color: .black, location: 0.85),
-                    .init(color: .black.opacity(0.24), location: 0.95),
-                    .init(color: .clear, location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
     }
 
     private var entryList: some View {
@@ -297,9 +292,23 @@ struct ClipboardHistoryView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.top, 8)
-                .padding(.bottom, 58)
+                .padding(.top, 10)
+                .padding(.bottom, 68)
             }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.035),
+                        .init(color: .black, location: 0.78),
+                        .init(color: .black.opacity(0.32), location: 0.88),
+                        .init(color: .black.opacity(0.06), location: 0.94),
+                        .init(color: .clear, location: 0.985)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .accessibilityIdentifier("history.list")
             .onChange(of: model.selectedItemID) { _, newID in
                 guard let newID else {
@@ -316,11 +325,11 @@ struct ClipboardHistoryView: View {
         let offset = offsetBefore(section)
         return VStack(alignment: .leading, spacing: 2) {
             Text(HistoryFormatting.sectionTitle(for: section.kind))
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(AppTheme.textFaint)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
                 .padding(.top, 6)
-                .padding(.bottom, 3)
+                .padding(.bottom, 4)
 
             ForEach(Array(section.items.enumerated()), id: \.element.id) { localIndex, item in
                 let index = offset + localIndex
@@ -369,7 +378,20 @@ struct ClipboardHistoryView: View {
                     EntryInformationView(item: item, model: model)
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: 204)
+                .frame(height: 216)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black, location: 0.58),
+                            .init(color: .black.opacity(0.28), location: 0.76),
+                            .init(color: .black.opacity(0.05), location: 0.88),
+                            .init(color: .clear, location: 0.96)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
             } else {
                 Spacer(minLength: 0)
             }
@@ -392,20 +414,20 @@ struct ClipboardHistoryView: View {
             model.openSettings()
         } label: {
             HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                     .fill(AppTheme.appBadge)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 20, height: 20)
                     .overlay(
                         Image(systemName: "clipboard")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(Color.white)
                     )
 
                 Text(appLocalized("settings.appName", fallback: "Bufer"))
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(AppTheme.text)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 11)
             .frame(height: 36)
             .glassEffect(.regular, in: .capsule)
             .overlay(
@@ -429,20 +451,21 @@ struct ClipboardHistoryView: View {
     }
 
     private var primaryActionsPill: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             Button {
                 Task { @MainActor in
                     _ = await model.performPrimaryAction()
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     Text(model.primaryActionTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(AppTheme.text)
                         .lineLimit(1)
                     HistoryKeycapView(text: "↵")
                 }
-                .padding(.horizontal, 10)
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
                 .frame(height: 36)
                 .contentShape(Rectangle())
             }
@@ -452,24 +475,20 @@ struct ClipboardHistoryView: View {
             .accessibilityIdentifier("history.primaryAction")
             .accessibilityLabel(Text(model.primaryActionTitle))
 
-            Rectangle()
-                .fill(AppTheme.hairline)
-                .frame(width: 1, height: 18)
-                .padding(.horizontal, 2)
-
             Button {
                 model.toggleActionsMenu()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Text(appLocalized("history.action.actions", fallback: "Actions"))
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 12.5, weight: .regular))
                         .foregroundStyle(AppTheme.textSoft)
                     HStack(spacing: 3) {
                         HistoryKeycapView(text: "⌘")
                         HistoryKeycapView(text: "K")
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.leading, 6)
+                .padding(.trailing, 10)
                 .frame(height: 36)
                 .contentShape(Rectangle())
             }

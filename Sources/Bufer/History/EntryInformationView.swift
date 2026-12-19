@@ -61,32 +61,33 @@ struct EntryInformationView: View {
     let model: HistoryViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(appLocalized("entry.information", fallback: "Information"))
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(AppTheme.textSoft)
+                .padding(.horizontal, 8)
 
-            VStack(spacing: 1.5) {
+            VStack(spacing: 2) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                     informationRow(row, isStriped: index % 2 == 0)
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 58)
+        .padding(.top, 4)
+        .padding(.bottom, 68)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("history.information")
     }
 
     private func informationRow(_ row: InformationRow, isStriped: Bool) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             Text(row.label)
-                .font(.system(size: 11))
+                .font(.system(size: 12.5, weight: .regular))
                 .foregroundStyle(AppTheme.textSoft)
                 .lineLimit(1)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 10)
 
             if let icon = row.icon {
                 Image(nsImage: icon)
@@ -97,7 +98,7 @@ struct EntryInformationView: View {
             }
 
             Text(row.value)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(row.isError ? AppTheme.danger : AppTheme.text)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(row.lineLimit)
@@ -106,7 +107,7 @@ struct EntryInformationView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 5.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)

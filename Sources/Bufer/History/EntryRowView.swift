@@ -15,12 +15,12 @@ struct EntryRowView: View {
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 leadingVisual
                     .frame(width: 20, height: 20)
 
                 Text(rowTitle)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -28,19 +28,19 @@ struct EntryRowView: View {
 
                 if item.isPinned {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(AppTheme.textFaint)
                         .help(appLocalized("actions.unpin", fallback: "Unpin"))
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(height: 36)
+            .padding(.horizontal, 10)
+            .frame(height: 38)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(backgroundColor)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in
@@ -77,13 +77,9 @@ struct EntryRowView: View {
         switch item.type {
         case .text:
             Image(systemName: "doc.text")
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 14.5, weight: .regular))
                 .foregroundStyle(AppTheme.textSoft)
                 .frame(width: 20, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(AppTheme.surface.opacity(0.85))
-                )
         case .link:
             if let favicon {
                 Image(nsImage: favicon)
@@ -94,23 +90,15 @@ struct EntryRowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             } else {
                 Image(systemName: "link")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textSoft)
                     .frame(width: 20, height: 20)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(AppTheme.accentSoft.opacity(0.85))
-                    )
             }
         case .email:
             Image(systemName: "envelope")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(AppTheme.accent)
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(AppTheme.textSoft)
                 .frame(width: 20, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(AppTheme.accentSoft.opacity(0.85))
-                )
         case .image:
             if let thumbnail {
                 Image(nsImage: thumbnail)
