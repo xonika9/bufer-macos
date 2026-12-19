@@ -1,0 +1,198 @@
+import Foundation
+
+public enum AppearanceMode: String, Codable, CaseIterable, Sendable, Equatable {
+    case system
+    case light
+    case dark
+}
+
+public enum HistoryLimitOption: Int, Codable, CaseIterable, Sendable, Equatable {
+    case items100 = 100
+    case items200 = 200
+    case items500 = 500
+    case items1000 = 1000
+
+    public static let defaultValue: HistoryLimitOption = .items500
+}
+
+public enum RetentionPeriodOption: String, Codable, CaseIterable, Sendable, Equatable {
+    case sevenDays
+    case thirtyDays
+    case ninetyDays
+    case forever
+
+    public static let defaultValue: RetentionPeriodOption = .thirtyDays
+
+    /// Maximum age for unpinned items, or `nil` when history never expires by age.
+    public var maxAge: TimeInterval? {
+        switch self {
+        case .sevenDays:
+            return 7 * 24 * 60 * 60
+        case .thirtyDays:
+            return 30 * 24 * 60 * 60
+        case .ninetyDays:
+            return 90 * 24 * 60 * 60
+        case .forever:
+            return nil
+        }
+    }
+}
+
+public struct ExcludedApp: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var bundleIdentifier: String
+    public var displayName: String
+
+    public var id: String {
+        bundleIdentifier.lowercased()
+    }
+
+    public init(bundleIdentifier: String, displayName: String) {
+        self.bundleIdentifier = bundleIdentifier
+        self.displayName = displayName
+    }
+}
+
+public struct BuferConfig: Codable, Sendable, Equatable {
+    public static let currentSchemaVersion = 1
+
+    public static let defaultExcludedApps: [ExcludedApp] = [
+        ExcludedApp(bundleIdentifier: "com.apple.Passwords", displayName: "Passwords"),
+        ExcludedApp(bundleIdentifier: "com.apple.keychainaccess", displayName: "Keychain Access"),
+        ExcludedApp(bundleIdentifier: "com.1password.1password", displayName: "1Password"),
+        ExcludedApp(bundleIdentifier: "com.agilebits.onepassword7", displayName: "1Password 7"),
+        ExcludedApp(bundleIdentifier: "com.bitwarden.desktop", displayName: "Bitwarden"),
+        ExcludedApp(bundleIdentifier: "org.keepassxc.keepassxc", displayName: "KeePassXC"),
+        ExcludedApp(bundleIdentifier: "me.proton.pass.electron", displayName: "Proton Pass"),
+        ExcludedApp(bundleIdentifier: "in.sinew.Enpass-Desktop", displayName: "Enpass"),
+        ExcludedApp(bundleIdentifier: "com.dashlane.Dashlane", displayName: "Dashlane"),
+        ExcludedApp(bundleIdentifier: "com.lastpass.LastPass", displayName: "LastPass")
+    ]
+
+    public var schemaVersion: Int
+    public var isTrackingPaused: Bool
+    public var hotkey: HotkeyDescriptor
+    public var historyLimit: HistoryLimitOption
+    public var retentionPeriod: RetentionPeriodOption
+    public var excludedApps: [ExcludedApp]
+    public var appearanceMode: AppearanceMode
+
+    public static let `default` = BuferConfig(
+        schemaVersion: currentSchemaVersion,
+        isTrackingPaused: false,
+        hotkey: .default,
+        historyLimit: .defaultValue,
+        retentionPeriod: .defaultValue,
+        excludedApps: defaultExcludedApps,
+        appearanceMode: .system
+    )
+
+    public init(
+        schemaVersion: Int = BuferConfig.currentSchemaVersion,
+        isTrackingPaused: Bool = false,
+        hotkey: HotkeyDescriptor = .default,
+        historyLimit: HistoryLimitOption = .defaultValue,
+        retentionPeriod: RetentionPeriodOption = .defaultValue,
+        excludedApps: [ExcludedApp] = BuferConfig.defaultExcludedApps,
+        appearanceMode: AppearanceMode = .system
+    ) {
+        self.schemaVersion = schemaVersion
+        self.isTrackingPaused = isTrackingPaused
+        self.hotkey = hotkey
+        self.historyLimit = historyLimit
+        self.retentionPeriod = retentionPeriod
+        self.excludedApps = excludedApps
+        self.appearanceMode = appearanceMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case isTrackingPaused
+        case hotkey
+        case historyLimit
+        case retentionPeriod
+        case excludedApps
+        case appearanceMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = (try? container.decode(Int.self, forKey: .schemaVersion)) ?? Self.currentSchemaVersion
+        self.isTrackingPaused = (try? container.decode(Bool.self, forKey: .isTrackingPaused)) ?? false
+        self.hotkey = (try? container.decode(HotkeyDescriptor.self, forKey: .hotkey)) ?? .default
+        self.historyLimit = (try? container.decode(HistoryLimitOption.self, forKey: .historyLimit)) ?? .defaultValue
+        self.retentionPeriod = (try? container.decode(RetentionPeriodOption.self, forKey: .retentionPeriod)) ?? .defaultValue
+        let decodedExcludedApps = try? container.decode([ExcludedApp].self, forKey: .excludedApps)
+        self.excludedApps = Self.normalizedExcludedApps(decodedExcludedApps ?? Self.defaultExcludedApps)
+        self.appearanceMode = (try? container.decode(AppearanceMode.self, forKey: .appearanceMode)) ?? .system
+    }
+
+    public func normalized() -> BuferConfig {
+        var copy = self
+        copy.schemaVersion = Self.currentSchemaVersion
+        copy.excludedApps = Self.normalizedExcludedApps(excludedApps)
+        return copy
+    }
+
+    public static func normalizedExcludedApps(_ apps: [ExcludedApp]) -> [ExcludedApp] {
+        var result: [ExcludedApp] = []
+        var seen: Set<String> = []
+        for app in apps {
+            let identifier = app.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !identifier.isEmpty else {
+                continue
+            }
+            let key = identifier.lowercased()
+            guard !seen.contains(key) else {
+                continue
+            }
+            seen.insert(key)
+            let name = app.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(
+                ExcludedApp(
+                    bundleIdentifier: identifier,
+                    displayName: name.isEmpty ? identifier : name
+                )
+            )
+        }
+        return result
+    }
+}
+
+public final class BuferConfigStore: @unchecked Sendable {
+    private let fileURL: URL
+    private let fileManager: FileManager
+    private let lock = NSLock()
+
+    public init(
+        fileURL: URL = BuferConstants.configFileURL(),
+        fileManager: FileManager = .default
+    ) {
+        self.fileURL = fileURL
+        self.fileManager = fileManager
+    }
+
+    /// Loads the persisted config, returning `.default` when missing or unreadable.
+    public func load() -> BuferConfig {
+        lock.withLock {
+            if let data = BuferPrivateStorage.readRegularFileIfExists(
+                at: fileURL,
+                maxBytes: BuferConstants.maxConfigBytes
+            ),
+               let decoded = try? JSONDecoder().decode(BuferConfig.self, from: data) {
+                return decoded.normalized()
+            }
+            return .default
+        }
+    }
+
+    /// Persists the config atomically with `0o600` file permissions.
+    public func save(_ config: BuferConfig) throws {
+        try lock.withLock {
+            let normalized = config.normalized()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(normalized)
+            try BuferPrivateStorage.writeAtomically(data, to: fileURL, fileManager: fileManager)
+        }
+    }
+}

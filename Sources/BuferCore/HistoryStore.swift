@@ -1,0 +1,461 @@
+import Foundation
+
+private struct HistoryManifest: Codable {
+    var schemaVersion: Int
+    var items: [ClipboardItem]
+}
+
+public final class HistoryStore: @unchecked Sendable {
+    public static let currentSchemaVersion = 1
+
+    private let directoryURL: URL
+    private let blobsDirectoryURL: URL
+    private let historyFileURL: URL
+    private let fileManager: FileManager
+    private let lock = NSLock()
+    private var storedItems: [ClipboardItem]
+
+    public init(
+        directoryURL: URL = BuferConstants.supportDirectoryURL(),
+        fileManager: FileManager = .default
+    ) {
+        self.directoryURL = directoryURL
+        self.blobsDirectoryURL = directoryURL.appendingPathComponent("blobs", isDirectory: true)
+        self.historyFileURL = directoryURL.appendingPathComponent("history.json", isDirectory: false)
+        self.fileManager = fileManager
+        if let descriptor = try? BuferConstants.openOrCreatePrivateDirectory(
+            at: directoryURL,
+            fileManager: fileManager
+        ) {
+            close(descriptor)
+        }
+        if let descriptor = try? BuferConstants.openOrCreatePrivateDirectory(
+            at: blobsDirectoryURL,
+            fileManager: fileManager
+        ) {
+            close(descriptor)
+        }
+        self.storedItems = Self.loadItems(from: historyFileURL)
+    }
+
+    public var items: [ClipboardItem] {
+        lock.withLock { storedItems }
+    }
+
+    public var itemCount: Int {
+        lock.withLock { storedItems.count }
+    }
+
+    @discardableResult
+    public func flush() throws -> Int {
+        try lock.withLock {
+            try persistLocked()
+            return storedItems.count
+        }
+    }
+
+    // MARK: - Recording
+
+    /// Records a pasteboard snapshot, deduplicating by content hash.
+    /// Returns the stored item, or `nil` when the snapshot is not classifiable or an image exceeds 25 MB.
+    @discardableResult
+    public func record(
+        snapshot: PasteboardSnapshot,
+        config: BuferConfig = .default,
+        now: Date = Date()
+    ) throws -> ClipboardItem? {
+        guard let classified = ContentClassifier.classify(snapshot) else {
+            return nil
+        }
+        if let image = classified.image, image.byteSize > BuferConstants.maxImagePayloadBytes {
+            return nil
+        }
+
+        return try lock.withLock {
+            let previousItems = storedItems
+
+            if let index = storedItems.firstIndex(where: {
+                $0.contentHash == classified.contentHash && $0.type == classified.type
+            }) {
+                var existing = storedItems.remove(at: index)
+                existing.timesCopied += 1
+                existing.lastCopiedAt = now
+                if let newSource = classified.sourceApp {
+                    existing.sourceApp = newSource
+                }
+                storedItems.insert(existing, at: 0)
+                let removed = pruneLocked(config: config, now: now)
+                do {
+                    try persistLocked()
+                } catch {
+                    storedItems = previousItems
+                    throw error
+                }
+                deleteBlobsLocked(for: removed)
+                return storedItems.first(where: { $0.id == existing.id }) ?? existing
+            }
+
+            let itemID = UUID()
+            var newlyWrittenBlobs: [String] = []
+
+            do {
+                var imageMetadata: ImageMetadata?
+                if let classifiedImage = classified.image {
+                    let blobFilename = "\(itemID.uuidString).png"
+                    let thumbnailFilename = "\(itemID.uuidString).thumb.png"
+                    try writeBlobLocked(classifiedImage.pngData, named: blobFilename, written: &newlyWrittenBlobs)
+                    try writeBlobLocked(classifiedImage.thumbnailData, named: thumbnailFilename, written: &newlyWrittenBlobs)
+                    imageMetadata = ImageMetadata(
+                        width: classifiedImage.width,
+                        height: classifiedImage.height,
+                        byteSize: classifiedImage.byteSize,
+                        blobFilename: blobFilename,
+                        thumbnailFilename: thumbnailFilename
+                    )
+                }
+
+                var richTextReference: RichTextPayloadReference?
+                if classified.rtfData != nil || classified.htmlData != nil {
+                    var rtfFilename: String?
+                    var htmlFilename: String?
+                    if let rtfData = classified.rtfData {
+                        let filename = "\(itemID.uuidString).rtf"
+                        try writeBlobLocked(rtfData, named: filename, written: &newlyWrittenBlobs)
+                        rtfFilename = filename
+                    }
+                    if let htmlData = classified.htmlData {
+                        let filename = "\(itemID.uuidString).html"
+                        try writeBlobLocked(htmlData, named: filename, written: &newlyWrittenBlobs)
+                        htmlFilename = filename
+                    }
+                    richTextReference = RichTextPayloadReference(
+                        rtfBlobFilename: rtfFilename,
+                        htmlBlobFilename: htmlFilename
+                    )
+                }
+
+                let newItem = ClipboardItem(
+                    id: itemID,
+                    type: classified.type,
+                    contentHash: classified.contentHash,
+                    title: classified.title,
+                    plainText: classified.plainText,
+                    urlString: classified.urlString,
+                    color: classified.color,
+                    image: imageMetadata,
+                    files: classified.files,
+                    richText: richTextReference,
+                    sourceApp: classified.sourceApp,
+                    characterCount: classified.characterCount,
+                    wordCount: classified.wordCount,
+                    timesCopied: 1,
+                    firstCopiedAt: now,
+                    lastCopiedAt: now,
+                    isPinned: false,
+                    pinnedAt: nil
+                )
+
+                storedItems.insert(newItem, at: 0)
+                let removed = pruneLocked(config: config, now: now)
+                do {
+                    try persistLocked()
+                } catch {
+                    storedItems = previousItems
+                    throw error
+                }
+
+                deleteBlobsLocked(for: removed)
+
+                let referenced = referencedBlobNamesLocked()
+                for name in newlyWrittenBlobs where !referenced.contains(name) {
+                    _ = BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL)
+                }
+                newlyWrittenBlobs.removeAll()
+
+                return storedItems.first(where: { $0.id == itemID }) ?? newItem
+            } catch {
+                storedItems = previousItems
+                for name in newlyWrittenBlobs {
+                    _ = BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL)
+                }
+                throw error
+            }
+        }
+    }
+
+    // MARK: - Mutation
+
+    @discardableResult
+    public func togglePin(id: UUID, now: Date = Date()) throws -> ClipboardItem? {
+        try lock.withLock {
+            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+                return nil
+            }
+            let previousItems = storedItems
+            if storedItems[index].isPinned {
+                storedItems[index].isPinned = false
+                storedItems[index].pinnedAt = nil
+            } else {
+                storedItems[index].isPinned = true
+                storedItems[index].pinnedAt = now
+            }
+            let updated = storedItems[index]
+            do {
+                try persistLocked()
+            } catch {
+                storedItems = previousItems
+                throw error
+            }
+            return updated
+        }
+    }
+
+    @discardableResult
+    public func delete(id: UUID) throws -> ClipboardItem? {
+        try lock.withLock {
+            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+                return nil
+            }
+            let previousItems = storedItems
+            let removed = storedItems.remove(at: index)
+            do {
+                try persistLocked()
+            } catch {
+                storedItems = previousItems
+                throw error
+            }
+            deleteBlobsLocked(for: [removed])
+            return removed
+        }
+    }
+
+    /// Removes every unpinned entry and its blobs, preserving pinned entries.
+    @discardableResult
+    public func clearUnpinned() throws -> Int {
+        try lock.withLock {
+            let previousItems = storedItems
+            let removed = storedItems.filter { !$0.isPinned }
+            guard !removed.isEmpty else {
+                return 0
+            }
+            storedItems.removeAll { !$0.isPinned }
+            do {
+                try persistLocked()
+            } catch {
+                storedItems = previousItems
+                throw error
+            }
+            deleteBlobsLocked(for: removed)
+            return removed.count
+        }
+    }
+
+    /// Enforces the configured count and age limits on unpinned entries only.
+    @discardableResult
+    public func applyRetention(config: BuferConfig = .default, now: Date = Date()) throws -> Int {
+        try lock.withLock {
+            guard !storedItems.isEmpty else {
+                return 0
+            }
+            let previousItems = storedItems
+            let removed = pruneLocked(config: config, now: now)
+            guard !removed.isEmpty else {
+                return 0
+            }
+            do {
+                try persistLocked()
+            } catch {
+                storedItems = previousItems
+                throw error
+            }
+            deleteBlobsLocked(for: removed)
+            return removed.count
+        }
+    }
+
+    /// Deletes blob files on disk that are not referenced by any stored item.
+    @discardableResult
+    public func cleanupOrphanBlobs() -> Int {
+        lock.withLock {
+            let referenced = referencedBlobNamesLocked()
+            guard let entries = try? fileManager.contentsOfDirectory(atPath: blobsDirectoryURL.path) else {
+                return 0
+            }
+            var removed = 0
+            for name in entries where !referenced.contains(name) {
+                if BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL) {
+                    removed += 1
+                }
+            }
+            return removed
+        }
+    }
+
+    // MARK: - Blob reads
+
+    public func readImageData(for item: ClipboardItem) -> Data? {
+        guard let filename = item.image?.blobFilename else {
+            return nil
+        }
+        return readBlobLocked(named: filename)
+    }
+
+    public func readThumbnailData(for item: ClipboardItem) -> Data? {
+        guard let filename = item.image?.thumbnailFilename else {
+            return nil
+        }
+        return readBlobLocked(named: filename)
+    }
+
+    public func readRTFData(for item: ClipboardItem) -> Data? {
+        guard let filename = item.richText?.rtfBlobFilename else {
+            return nil
+        }
+        return readBlobLocked(named: filename)
+    }
+
+    public func readHTMLData(for item: ClipboardItem) -> Data? {
+        guard let filename = item.richText?.htmlBlobFilename else {
+            return nil
+        }
+        return readBlobLocked(named: filename)
+    }
+
+    // MARK: - Private helpers
+
+    private func writeBlobLocked(_ data: Data, named filename: String, written: inout [String]) throws {
+        guard Self.isValidBlobFilename(filename) else {
+            return
+        }
+        let url = blobsDirectoryURL.appendingPathComponent(filename, isDirectory: false)
+        try BuferPrivateStorage.writeAtomically(data, to: url, fileManager: fileManager)
+        written.append(filename)
+    }
+
+    private func readBlobLocked(named filename: String) -> Data? {
+        guard Self.isValidBlobFilename(filename) else {
+            return nil
+        }
+        let url = blobsDirectoryURL.appendingPathComponent(filename, isDirectory: false)
+        return BuferPrivateStorage.readRegularFileIfExists(
+            at: url,
+            maxBytes: BuferConstants.maxBlobBytes
+        )
+    }
+
+    private static func isValidBlobFilename(_ filename: String) -> Bool {
+        guard !filename.isEmpty, filename != ".", filename != ".." else {
+            return false
+        }
+        guard filename.unicodeScalars.allSatisfy({ scalar in
+            (scalar >= "A" && scalar <= "Z")
+                || (scalar >= "a" && scalar <= "z")
+                || (scalar >= "0" && scalar <= "9")
+                || scalar == "-"
+                || scalar == "_"
+                || scalar == "."
+        }) else {
+            return false
+        }
+        return !filename.hasPrefix(".")
+    }
+
+    private func persistLocked() throws {
+        let manifest = HistoryManifest(
+            schemaVersion: Self.currentSchemaVersion,
+            items: storedItems
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(manifest)
+        try BuferPrivateStorage.writeAtomically(data, to: historyFileURL, fileManager: fileManager)
+    }
+
+    private func pruneLocked(config: BuferConfig, now: Date) -> [ClipboardItem] {
+        var removedIDs: [UUID] = []
+
+        if let maxAge = config.retentionPeriod.maxAge {
+            let cutoff = now.addingTimeInterval(-maxAge)
+            for item in storedItems where !item.isPinned && item.lastCopiedAt < cutoff {
+                removedIDs.append(item.id)
+            }
+        }
+
+        let limit = config.historyLimit.rawValue
+        let unpinned = storedItems
+            .filter { !$0.isPinned }
+            .sorted { lhs, rhs in
+                if lhs.lastCopiedAt != rhs.lastCopiedAt {
+                    return lhs.lastCopiedAt > rhs.lastCopiedAt
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+        if unpinned.count > limit {
+            for item in unpinned.dropFirst(limit) {
+                removedIDs.append(item.id)
+            }
+        }
+
+        guard !removedIDs.isEmpty else {
+            return []
+        }
+        let removedSet = Set(removedIDs)
+        let removed = storedItems.filter { removedSet.contains($0.id) }
+        storedItems.removeAll { removedSet.contains($0.id) }
+        return removed
+    }
+
+    private func collectBlobNames(of item: ClipboardItem, into names: inout Set<String>) {
+        if let image = item.image {
+            names.insert(image.blobFilename)
+            names.insert(image.thumbnailFilename)
+        }
+        if let richText = item.richText {
+            if let rtf = richText.rtfBlobFilename {
+                names.insert(rtf)
+            }
+            if let html = richText.htmlBlobFilename {
+                names.insert(html)
+            }
+        }
+    }
+
+    private func referencedBlobNamesLocked() -> Set<String> {
+        var names: Set<String> = []
+        for item in storedItems {
+            collectBlobNames(of: item, into: &names)
+        }
+        return names
+    }
+
+    private func deleteBlobsLocked(for removedItems: [ClipboardItem]) {
+        guard !removedItems.isEmpty else {
+            return
+        }
+        let referenced = referencedBlobNamesLocked()
+        var candidates: Set<String> = []
+        for item in removedItems {
+            collectBlobNames(of: item, into: &candidates)
+        }
+        for name in candidates.subtracting(referenced) {
+            _ = BuferPrivateStorage.removeBlob(named: name, in: blobsDirectoryURL)
+        }
+    }
+
+    private static func loadItems(from historyFileURL: URL) -> [ClipboardItem] {
+        guard let data = BuferPrivateStorage.readRegularFileIfExists(
+            at: historyFileURL,
+            maxBytes: BuferConstants.maxHistoryManifestBytes
+        ) else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        if let manifest = try? decoder.decode(HistoryManifest.self, from: data) {
+            return manifest.items
+        }
+        if let items = try? decoder.decode([ClipboardItem].self, from: data) {
+            return items
+        }
+        return []
+    }
+}

@@ -1,0 +1,187 @@
+/* Clipboard History panel */
+
+"history.title" = "Clipboard History";
+"history.searchPlaceholder" = "Type to filter entries…";
+"history.filter.all" = "All Types";
+"history.filter.text" = "Text";
+"history.filter.link" = "Links";
+"history.filter.image" = "Images";
+"history.filter.file" = "Files";
+"history.filter.color" = "Colors";
+"history.section.pinned" = "Pinned";
+"history.section.today" = "Today";
+"history.section.yesterday" = "Yesterday";
+"history.empty.title" = "No clipboard history yet";
+"history.empty.detail" = "Copy something and it will appear here.";
+"history.emptySearch.title" = "No results";
+"history.emptySearch.detail" = "Try a different search or filter.";
+"history.action.pasteTo" = "Paste to %@";
+"history.action.copy" = "Copy";
+"history.action.actions" = "Actions";
+"history.action.copyDone" = "Copied";
+"history.action.noTarget" = "No active app to paste into";
+
+/* Entry types */
+
+"type.text" = "Text";
+"type.link" = "Link";
+"type.image" = "Image";
+"type.file" = "File";
+"type.color" = "Color";
+
+/* Entry previews and Information pane */
+
+"entry.information" = "Information";
+"entry.source" = "Source";
+"entry.type" = "Type";
+"entry.characters" = "Characters";
+"entry.words" = "Words";
+"entry.dimensions" = "Dimensions";
+"entry.size" = "Size";
+"entry.timesCopied" = "Times copied";
+"entry.lastCopied" = "Last copied";
+"entry.dimensionsValue" = "%d × %d";
+"entry.unknownSource" = "Unknown source";
+"entry.imagePreview" = "Image preview";
+"entry.color.formats" = "Formats";
+"entry.file.path" = "Path";
+"entry.file.unavailable" = "File unavailable";
+"entry.richText.badge" = "Formatted text";
+"entry.multiFileCount" = "%d files";
+"entry.multiFileMore" = "+%d more";
+
+/* Actions menu */
+
+"actions.menuTitle" = "Actions";
+"actions.paste" = "Paste";
+"actions.pastePlainText" = "Paste Without Formatting";
+"actions.copy" = "Copy";
+"actions.pin" = "Pin";
+"actions.unpin" = "Unpin";
+"actions.openLink" = "Open Link";
+"actions.showInFinder" = "Show in Finder";
+"actions.delete" = "Delete Entry";
+"actions.clearHistory" = "Clear History";
+
+/* Confirmations */
+
+"confirm.clearHistory.title" = "Clear history?";
+"confirm.clearHistory.message" = "All unpinned entries and their attachments will be removed. Pinned entries will stay.";
+"confirm.clearHistory.confirm" = "Clear";
+"confirm.cancel" = "Cancel";
+"alert.ok" = "OK";
+
+/* Settings popover */
+
+"settings.title" = "Settings";
+"settings.subtitle" = "Clipboard history in your menu bar";
+"settings.openHistory" = "Open History";
+
+"settings.tracking.section" = "Tracking";
+"settings.tracking.pause" = "Pause Tracking";
+"settings.tracking.resume" = "Resume Tracking";
+"settings.tracking.paused" = "Tracking is paused";
+"settings.tracking.active" = "Tracking is active";
+"settings.tracking.pauseDetail" = "New copies are not saved while tracking is paused.";
+
+"settings.shortcut.section" = "Global Shortcut";
+"settings.shortcut.record" = "Record Shortcut";
+"settings.shortcut.recording" = "Press keys…";
+"settings.shortcut.recordingHint" = "Press a combination with ⌘, ⌃, or ⌥. Esc cancels.";
+"settings.shortcut.reset" = "Reset";
+"settings.shortcut.resetHint" = "Restore ⌥V";
+"settings.shortcut.conflict" = "This shortcut is already taken by another app. Choose another.";
+"settings.shortcut.disallowed" = "macOS did not allow this shortcut. Choose another.";
+"settings.shortcut.failed" = "Could not register the shortcut.";
+"settings.shortcut.requiresModifier" = "Use at least one of ⌘, ⌃, or ⌥.";
+"settings.shortcut.registered" = "Active: %@";
+"settings.shortcut.notRegistered" = "Not registered";
+"settings.shortcut.recorderAccessibility" = "Shortcut recorder";
+
+"settings.excluded.section" = "Excluded Applications";
+"settings.excluded.footer" = "Copies from these apps are not saved to history.";
+"settings.excluded.add" = "Add…";
+"settings.excluded.remove" = "Remove";
+"settings.excluded.reset" = "Reset List";
+"settings.excluded.empty" = "No excluded applications";
+"settings.excluded.removeAccessibility" = "Remove %@ from excluded apps";
+"settings.excluded.addPanelTitle" = "Choose an Application";
+"settings.excluded.addPanelPrompt" = "Add";
+"settings.excluded.duplicate" = "This application is already in the list.";
+
+"settings.permissions.section" = "Permissions";
+"settings.accessibility.title" = "Accessibility";
+"settings.accessibility.granted" = "Granted";
+"settings.accessibility.denied" = "Not Granted";
+"settings.accessibility.grantedDetail" = "Bufer can paste the selected item into the active app.";
+"settings.accessibility.deniedDetail" = "Without access, Return copies the item and you paste it yourself.";
+"settings.accessibility.openSettings" = "Open System Settings";
+"settings.accessibility.refresh" = "Refresh";
+"settings.pasteboard.title" = "Pasteboard Access";
+"settings.pasteboard.allowed" = "Allowed";
+"settings.pasteboard.allowedDetail" = "Bufer can read new clipboard copies.";
+"settings.pasteboard.denied" = "Denied";
+"settings.pasteboard.deniedDetail" = "macOS is blocking pasteboard reads. Allow access in System Settings.";
+"settings.pasteboard.ask" = "Confirmation Required";
+"settings.pasteboard.askDetail" = "macOS will ask for permission each time you copy.";
+"settings.pasteboard.default" = "Waiting";
+"settings.pasteboard.defaultDetail" = "Access will be checked on the next copy.";
+"settings.pasteboard.openSettings" = "Open Access Settings";
+
+"settings.storage.section" = "Storage";
+"settings.storage.limitLabel" = "History Limit";
+"settings.storage.limit.option" = "%d entries";
+"settings.storage.retentionLabel" = "Keep History For";
+"settings.storage.retention.sevenDays" = "7 days";
+"settings.storage.retention.thirtyDays" = "30 days";
+"settings.storage.retention.ninetyDays" = "90 days";
+"settings.storage.retention.forever" = "Forever";
+"settings.storage.footer" = "Pinned entries are never removed. Images are saved up to 25 MB.";
+"settings.storage.imageLimitNote" = "Images are limited to 25 MB each.";
+
+"settings.appearance.section" = "Appearance";
+"settings.appearance.system" = "System";
+"settings.appearance.light" = "Light";
+"settings.appearance.dark" = "Dark";
+"settings.appearance.label" = "Theme";
+
+"settings.general.section" = "System";
+"settings.general.launchAtLogin" = "Launch at Login";
+"settings.general.loginItem.disabled" = "Launch at login is off";
+"settings.general.loginItem.enabled" = "Icon appears in the menu bar";
+"settings.general.loginItem.requiresApproval" = "Needs approval in System Settings";
+"settings.general.loginItem.unavailable" = "Available after installing in Applications";
+"settings.general.openLoginItems" = "Approve in System Settings";
+
+"settings.updates.section" = "Updates";
+"settings.updates.unavailableTitle" = "Updates Unavailable";
+"settings.updates.preparingTitle" = "Preparing Updates…";
+"settings.updates.preparingDetail" = "Checking becomes available once setup finishes.";
+"settings.updates.checkingButton" = "Checking…";
+"settings.updates.checkNow" = "Check for Updates";
+"settings.updates.upToDateTitle" = "You're Up to Date";
+"settings.updates.upToDateDetail" = "Bufer %@ is the latest version.";
+"settings.updates.availableTitle" = "Update Available";
+"settings.updates.availableDetail" = "Version %@ is ready to install.";
+"settings.updates.downloadingTitle" = "Downloading Update…";
+"settings.updates.installingTitle" = "Installing Update…";
+"settings.updates.failedTitle" = "Update Check Failed";
+"settings.updates.automaticChecks" = "Check for Updates Automatically";
+"settings.updates.lastChecked" = "Last checked: %@";
+"settings.updates.footer" = "Updates only use the network to download from GitHub.";
+"settings.updates.check" = "Check";
+
+"settings.footer.version" = "Version %@";
+"settings.footer.quit" = "Quit Bufer";
+
+/* Menu bar tooltip and right-click menu */
+
+"menuBar.tooltip" = "Bufer — clipboard history";
+"menuBar.tooltip.paused" = "Bufer — tracking paused";
+"menuBar.menu.versionFormat" = "Bufer %@";
+"menuBar.menu.openHistory" = "Open History";
+"menuBar.menu.pauseTracking" = "Pause Tracking";
+"menuBar.menu.resumeTracking" = "Resume Tracking";
+"menuBar.menu.settings" = "Settings…";
+"menuBar.menu.clearHistory" = "Clear History…";
+"menuBar.menu.quit" = "Quit Bufer";

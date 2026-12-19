@@ -1,0 +1,405 @@
+import CoreGraphics
+import CryptoKit
+import Foundation
+import ImageIO
+
+public struct PasteboardSnapshot: Sendable, Equatable {
+    public var plainText: String?
+    public var rtfData: Data?
+    public var htmlData: Data?
+    public var urlString: String?
+    public var imageData: Data?
+    public var imageIsPNG: Bool
+    public var fileURLs: [URL]
+    public var sourceApp: ClipboardSourceApp?
+    public var pasteboardTypes: [String]
+
+    public init(
+        plainText: String? = nil,
+        rtfData: Data? = nil,
+        htmlData: Data? = nil,
+        urlString: String? = nil,
+        imageData: Data? = nil,
+        imageIsPNG: Bool = false,
+        fileURLs: [URL] = [],
+        sourceApp: ClipboardSourceApp? = nil,
+        pasteboardTypes: [String] = []
+    ) {
+        self.plainText = plainText
+        self.rtfData = rtfData
+        self.htmlData = htmlData
+        self.urlString = urlString
+        self.imageData = imageData
+        self.imageIsPNG = imageIsPNG
+        self.fileURLs = fileURLs
+        self.sourceApp = sourceApp
+        self.pasteboardTypes = pasteboardTypes
+    }
+}
+
+public enum ContentClassifier {
+    public struct ClassifiedImage: Sendable, Equatable {
+        public let pngData: Data
+        public let thumbnailData: Data
+        public let width: Int
+        public let height: Int
+        public let byteSize: Int
+
+        public init(pngData: Data, thumbnailData: Data, width: Int, height: Int) {
+            self.pngData = pngData
+            self.thumbnailData = thumbnailData
+            self.width = width
+            self.height = height
+            self.byteSize = pngData.count
+        }
+    }
+
+    public struct ClassifiedContent: Sendable, Equatable {
+        public let type: ClipboardItemType
+        public let contentHash: String
+        public let title: String
+        public let plainText: String?
+        public let urlString: String?
+        public let color: ColorPayload?
+        public let image: ClassifiedImage?
+        public let files: [FileEntryMetadata]
+        public let rtfData: Data?
+        public let htmlData: Data?
+        public let sourceApp: ClipboardSourceApp?
+        public let characterCount: Int
+        public let wordCount: Int
+
+        public init(
+            type: ClipboardItemType,
+            contentHash: String,
+            title: String,
+            plainText: String? = nil,
+            urlString: String? = nil,
+            color: ColorPayload? = nil,
+            image: ClassifiedImage? = nil,
+            files: [FileEntryMetadata] = [],
+            rtfData: Data? = nil,
+            htmlData: Data? = nil,
+            sourceApp: ClipboardSourceApp? = nil,
+            characterCount: Int = 0,
+            wordCount: Int = 0
+        ) {
+            self.type = type
+            self.contentHash = contentHash
+            self.title = title
+            self.plainText = plainText
+            self.urlString = urlString
+            self.color = color
+            self.image = image
+            self.files = files
+            self.rtfData = rtfData
+            self.htmlData = htmlData
+            self.sourceApp = sourceApp
+            self.characterCount = characterCount
+            self.wordCount = wordCount
+        }
+    }
+
+    /// Classifies a pasteboard snapshot with priority:
+    /// file URLs -> image -> color -> link -> text.
+    public static func classify(_ snapshot: PasteboardSnapshot) -> ClassifiedContent? {
+        if let fileContent = classifyFiles(snapshot) {
+            return fileContent
+        }
+        if let imageContent = classifyImage(snapshot) {
+            return imageContent
+        }
+
+        let trimmedText = snapshot.plainText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasText = !(trimmedText ?? "").isEmpty
+
+        if hasText, let rawText = snapshot.plainText, let color = ColorParser.parse(rawText) {
+            return ClassifiedContent(
+                type: .color,
+                contentHash: hashString(color.rawValue),
+                title: color.rawValue,
+                plainText: color.rawValue,
+                color: color,
+                sourceApp: snapshot.sourceApp,
+                characterCount: color.rawValue.count,
+                wordCount: 1
+            )
+        }
+
+        if let link = classifyLink(snapshot) {
+            return ClassifiedContent(
+                type: .link,
+                contentHash: hashString(link),
+                title: link,
+                plainText: link,
+                urlString: link,
+                sourceApp: snapshot.sourceApp,
+                characterCount: link.count,
+                wordCount: wordCount(of: link)
+            )
+        }
+
+        return classifyText(snapshot)
+    }
+
+    // MARK: - Files
+
+    private static func classifyFiles(_ snapshot: PasteboardSnapshot) -> ClassifiedContent? {
+        let fileURLs = snapshot.fileURLs.filter { $0.isFileURL }
+        guard !fileURLs.isEmpty else {
+            return nil
+        }
+
+        let fileManager = FileManager.default
+        let metadata: [FileEntryMetadata] = fileURLs.map { url in
+            let path = url.path
+            let attributes = try? fileManager.attributesOfItem(atPath: path)
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+            return FileEntryMetadata(
+                path: path,
+                name: url.lastPathComponent,
+                byteSize: max(0, size)
+            )
+        }
+
+        let title: String
+        if metadata.count == 1 {
+            title = metadata[0].name
+        } else {
+            title = "\(metadata[0].name) +\(metadata.count - 1)"
+        }
+
+        let hashInput = metadata.map(\.path).sorted().joined(separator: "\n")
+        return ClassifiedContent(
+            type: .file,
+            contentHash: hashString(hashInput),
+            title: title,
+            files: metadata,
+            sourceApp: snapshot.sourceApp
+        )
+    }
+
+    // MARK: - Images
+
+    private static func classifyImage(_ snapshot: PasteboardSnapshot) -> ClassifiedContent? {
+        guard let imageData = snapshot.imageData, !imageData.isEmpty else {
+            return nil
+        }
+        // Skip oversized raw payloads before decoding.
+        guard imageData.count <= BuferConstants.maxImagePayloadBytes else {
+            return nil
+        }
+
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else {
+            return nil
+        }
+
+        let encodedPNG: Data
+        if snapshot.imageIsPNG {
+            guard isPNGData(imageData) else {
+                return nil
+            }
+            encodedPNG = imageData
+        } else {
+            guard let transcoded = encodePNG(cgImage) else {
+                return nil
+            }
+            encodedPNG = transcoded
+        }
+
+        guard encodedPNG.count <= BuferConstants.maxImagePayloadBytes else {
+            return nil
+        }
+
+        guard let thumbnail = makeThumbnail(from: cgImage),
+              let thumbnailData = encodePNG(thumbnail) else {
+            return nil
+        }
+
+        let image = ClassifiedImage(
+            pngData: encodedPNG,
+            thumbnailData: thumbnailData,
+            width: width,
+            height: height
+        )
+
+        return ClassifiedContent(
+            type: .image,
+            contentHash: hashData(encodedPNG),
+            title: "\(width)×\(height)",
+            image: image,
+            sourceApp: snapshot.sourceApp
+        )
+    }
+
+    private static func isPNGData(_ data: Data) -> Bool {
+        let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        guard data.count >= signature.count else {
+            return false
+        }
+        return data.prefix(signature.count).elementsEqual(signature)
+    }
+
+    private static func encodePNG(_ image: CGImage) -> Data? {
+        guard let output = CFDataCreateMutable(nil, 0),
+              let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            return nil
+        }
+        return output as Data
+    }
+
+    private static func makeThumbnail(from image: CGImage) -> CGImage? {
+        let maxDimension = BuferConstants.maxThumbnailDimension
+        let width = image.width
+        let height = image.height
+        let largest = max(width, height)
+        guard largest > 0 else {
+            return nil
+        }
+
+        let scale = min(1.0, Double(maxDimension) / Double(largest))
+        let targetWidth = max(1, Int((Double(width) * scale).rounded()))
+        let targetHeight = max(1, Int((Double(height) * scale).rounded()))
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil,
+                width: targetWidth,
+                height: targetHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        return context.makeImage()
+    }
+
+    // MARK: - Links
+
+    private static func classifyLink(_ snapshot: PasteboardSnapshot) -> String? {
+        let candidates = [snapshot.urlString, snapshot.plainText]
+        for candidate in candidates {
+            guard let raw = candidate else {
+                continue
+            }
+            if let link = validLink(from: raw) {
+                return link
+            }
+        }
+        return nil
+    }
+
+    private static func validLink(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
+            return nil
+        }
+        guard let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              let url = URL(string: trimmed),
+              url.scheme != nil else {
+            return nil
+        }
+
+        switch scheme {
+        case "http", "https", "ftp", "ftps":
+            guard let host = components.host, !host.isEmpty else {
+                return nil
+            }
+            return trimmed
+        case "mailto", "tel", "sms":
+            guard !components.path.isEmpty || components.host?.isEmpty == false else {
+                return nil
+            }
+            return trimmed
+        default:
+            return nil
+        }
+    }
+
+    // MARK: - Text
+
+    private static func classifyText(_ snapshot: PasteboardSnapshot) -> ClassifiedContent? {
+        let rtfData = snapshot.rtfData.flatMap { $0.isEmpty ? nil : $0 }
+        let htmlData = snapshot.htmlData.flatMap { $0.isEmpty ? nil : $0 }
+        let plainText = snapshot.plainText
+
+        let hasPlainText = !(plainText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        guard hasPlainText || rtfData != nil || htmlData != nil else {
+            return nil
+        }
+
+        let contentHash: String
+        if let plainText, hasPlainText {
+            contentHash = hashString(plainText)
+        } else if let rtfData {
+            contentHash = hashData(rtfData)
+        } else if let htmlData {
+            contentHash = hashData(htmlData)
+        } else {
+            return nil
+        }
+
+        let resolvedText = hasPlainText ? plainText : nil
+        let title = makeTitle(from: resolvedText, rtfData: rtfData, htmlData: htmlData)
+        let characterCount = resolvedText?.count ?? 0
+        let words = resolvedText.map { wordCount(of: $0) } ?? 0
+
+        return ClassifiedContent(
+            type: .text,
+            contentHash: contentHash,
+            title: title,
+            plainText: resolvedText,
+            rtfData: rtfData,
+            htmlData: htmlData,
+            sourceApp: snapshot.sourceApp,
+            characterCount: characterCount,
+            wordCount: words
+        )
+    }
+
+    private static func makeTitle(from text: String?, rtfData: Data?, htmlData: Data?) -> String {
+        if let text {
+            for line in text.components(separatedBy: .newlines) {
+                let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+                if !trimmedLine.isEmpty {
+                    return String(trimmedLine.prefix(200))
+                }
+            }
+        }
+        if rtfData != nil || htmlData != nil {
+            return "Rich Text"
+        }
+        return ""
+    }
+
+    // MARK: - Hashing & metrics
+
+    public static func hashData(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func hashString(_ string: String) -> String {
+        hashData(Data(string.utf8))
+    }
+
+    public static func wordCount(of text: String) -> Int {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+    }
+}
