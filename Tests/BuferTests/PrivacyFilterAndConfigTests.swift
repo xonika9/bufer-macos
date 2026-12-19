@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import BuferCore
@@ -337,5 +338,152 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(BuferPrivateStorage.removeBlob(named: "link.txt", in: support))
         XCTAssertTrue(BuferPrivateStorage.removeBlob(named: "link.txt", in: support))
         XCTAssertFalse(BuferPrivateStorage.removeBlob(named: "../outside.txt", in: support))
+    }
+
+    private func fullPosixPermissions(at url: URL) -> mode_t? {
+        var entryStat = stat()
+        guard lstat(url.path, &entryStat) == 0 else {
+            return nil
+        }
+        return entryStat.st_mode & 0o7777
+    }
+
+    func testOpenOrCreatePrivateDirectoryStripsStickyBitTo0700() throws {
+        let root = try makeDirectory()
+        let support = root.appendingPathComponent("Bufer", isDirectory: true)
+
+        let initialDescriptor = try BuferConstants.openOrCreatePrivateDirectory(at: support)
+        close(initialDescriptor)
+        XCTAssertEqual(fullPosixPermissions(at: support), 0o700)
+
+        XCTAssertEqual(chmod(support.path, 0o1700), 0)
+        XCTAssertEqual(fullPosixPermissions(at: support), 0o1700)
+
+        let reopenedDescriptor = try BuferConstants.openOrCreatePrivateDirectory(at: support)
+        close(reopenedDescriptor)
+        XCTAssertEqual(fullPosixPermissions(at: support), 0o700)
+
+        let fileURL = support.appendingPathComponent("secret.json")
+        try BuferPrivateStorage.writeAtomically(Data("payload".utf8), to: fileURL)
+        XCTAssertEqual(chmod(fileURL.path, 0o1600), 0)
+        XCTAssertEqual(fullPosixPermissions(at: fileURL), 0o1600)
+        XCTAssertNil(
+            BuferPrivateStorage.readRegularFileIfExists(
+                at: fileURL,
+                maxBytes: 1024,
+                requirePrivatePermissions: true
+            )
+        )
+    }
+
+    func testPreserveCorruptFileDoesNotOverwriteCollidingBackupsAndFallsBackToUUID() throws {
+        let support = try makeDirectory()
+        let now = Int(Date().timeIntervalSince1970)
+        var sentinels: [URL: Data] = [:]
+        for offset in 0...2 {
+            let timestamp = now + offset
+            let firstCollision = support.appendingPathComponent("config.corrupt-\(timestamp).json")
+            let secondCollision = support.appendingPathComponent("config.corrupt-\(timestamp)-1.json")
+            let firstData = Data("existing-\(offset)-0".utf8)
+            let secondData = Data("existing-\(offset)-1".utf8)
+            try firstData.write(to: firstCollision)
+            try secondData.write(to: secondCollision)
+            sentinels[firstCollision] = firstData
+            sentinels[secondCollision] = secondData
+        }
+
+        let configURL = support.appendingPathComponent("config.json")
+        let corruptPayload = Data("{corrupt-config".utf8)
+        try corruptPayload.write(to: configURL)
+        XCTAssertEqual(chmod(configURL.path, 0o644), 0)
+
+        XCTAssertTrue(BuferPrivateStorage.preserveCorruptFile(at: configURL, backupPrefix: "config"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path))
+
+        for (sentinelURL, expectedData) in sentinels {
+            XCTAssertEqual(try Data(contentsOf: sentinelURL), expectedData)
+        }
+
+        let existingNames = Set(sentinels.keys.map(\.lastPathComponent))
+        let newBackups = directoryEntryNames(at: support).filter {
+            $0.hasPrefix("config.corrupt-") && $0.hasSuffix(".json") && !existingNames.contains($0)
+        }
+        XCTAssertEqual(newBackups.count, 1)
+        let createdBackupURL = support.appendingPathComponent(newBackups[0])
+        XCTAssertEqual(try Data(contentsOf: createdBackupURL), corruptPayload)
+        XCTAssertEqual(fullPosixPermissions(at: createdBackupURL), 0o600)
+
+        let fixedTimestamp = 1_700_000_000
+        let fixedCollision0 = support.appendingPathComponent("config.corrupt-\(fixedTimestamp).json")
+        let fixedCollision1 = support.appendingPathComponent("config.corrupt-\(fixedTimestamp)-1.json")
+        let fixedSentinel0 = Data("fixed-0".utf8)
+        let fixedSentinel1 = Data("fixed-1".utf8)
+        try fixedSentinel0.write(to: fixedCollision0)
+        try fixedSentinel1.write(to: fixedCollision1)
+
+        let fallbackPayload = Data("{fallback-corrupt".utf8)
+        try fallbackPayload.write(to: configURL)
+        XCTAssertTrue(
+            BuferPrivateStorage.preserveCorruptFileImpl(
+                at: configURL,
+                backupPrefix: "config",
+                timestamp: fixedTimestamp,
+                maxSequentialAttempts: 2
+            )
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path))
+        XCTAssertEqual(try Data(contentsOf: fixedCollision0), fixedSentinel0)
+        XCTAssertEqual(try Data(contentsOf: fixedCollision1), fixedSentinel1)
+
+        let fallbackPrefix = "config.corrupt-\(fixedTimestamp)-"
+        let uuidBackups = directoryEntryNames(at: support).filter {
+            $0.hasPrefix(fallbackPrefix) && $0.hasSuffix(".json") && $0 != fixedCollision1.lastPathComponent
+        }
+        XCTAssertEqual(uuidBackups.count, 1)
+        let uuidBackupURL = support.appendingPathComponent(uuidBackups[0])
+        XCTAssertEqual(try Data(contentsOf: uuidBackupURL), fallbackPayload)
+        XCTAssertEqual(fullPosixPermissions(at: uuidBackupURL), 0o600)
+    }
+
+    func testWriteAtomicallyPreserves0600PermissionsAndContentAcrossReplacements() throws {
+        let root = try makeDirectory()
+        let support = root.appendingPathComponent("Bufer", isDirectory: true)
+        let fileURL = support.appendingPathComponent("state.json")
+
+        let first = Data("{\"step\":1}".utf8)
+        try BuferPrivateStorage.writeAtomically(first, to: fileURL)
+        XCTAssertEqual(fullPosixPermissions(at: fileURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: fileURL), first)
+        XCTAssertEqual(directoryEntryNames(at: support), ["state.json"])
+
+        XCTAssertEqual(chmod(fileURL.path, 0o1644), 0)
+        XCTAssertEqual(fullPosixPermissions(at: fileURL), 0o1644)
+
+        let second = Data(repeating: 0x42, count: 128 * 1024)
+        try BuferPrivateStorage.writeAtomically(second, to: fileURL)
+        XCTAssertEqual(fullPosixPermissions(at: fileURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: fileURL), second)
+        XCTAssertEqual(directoryEntryNames(at: support), ["state.json"])
+
+        let third = Data("{\"step\":3}".utf8)
+        try BuferPrivateStorage.writeAtomically(third, to: fileURL)
+        XCTAssertEqual(fullPosixPermissions(at: fileURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: fileURL), third)
+        XCTAssertEqual(directoryEntryNames(at: support), ["state.json"])
+    }
+
+    func testListDirectoryEntriesWithoutFollowingSymlinksRejectsSymlinks() throws {
+        let root = try makeDirectory()
+        let realDir = root.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: realDir.appendingPathComponent("alpha.txt"))
+        try Data("b".utf8).write(to: realDir.appendingPathComponent("beta.txt"))
+
+        let entries = try XCTUnwrap(BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: realDir))
+        XCTAssertEqual(Set(entries), Set(["alpha.txt", "beta.txt"]))
+
+        let symlinkDir = root.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realDir)
+        XCTAssertNil(BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: symlinkDir))
     }
 }
