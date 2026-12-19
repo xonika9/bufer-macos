@@ -1823,4 +1823,322 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), expectedKeptBlobs)
         }
     }
+
+    // MARK: - Scale and edge-case regression tests
+
+    func testScale1000ItemStorePersistReloadAndPruneLimit() throws {
+        let directory = try makeDirectory()
+        let now = fixedDate(year: 2026, month: 12, day: 19, hour: 12)
+        let base = now.addingTimeInterval(-10_000)
+
+        var seeded: [ClipboardItem] = []
+        seeded.reserveCapacity(1_035)
+        var pinnedIDs: Set<UUID> = []
+        for index in 0..<10 {
+            let item = makeItem(
+                title: "pinned-\(index)",
+                plainText: "pinned-\(index)",
+                lastCopiedAt: base.addingTimeInterval(-Double(100 - index)),
+                pinned: true,
+                pinnedAt: base.addingTimeInterval(Double(index))
+            )
+            pinnedIDs.insert(item.id)
+            seeded.append(item)
+        }
+        for index in 0..<1_025 {
+            seeded.append(
+                makeItem(
+                    title: "scale-\(index)",
+                    plainText: "scale-\(index)",
+                    lastCopiedAt: base.addingTimeInterval(Double(index))
+                )
+            )
+        }
+        try writeManifest(seeded, into: directory)
+
+        let store = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(store.itemCount, 1_035)
+
+        let limit1000Config = BuferConfig(
+            historyLimit: .items1000,
+            retentionPeriod: .forever
+        )
+        let pruned = try store.applyRetention(config: limit1000Config, now: now)
+        XCTAssertEqual(pruned, 25)
+        XCTAssertEqual(store.itemCount, 1_010)
+        XCTAssertEqual(store.items.filter { !$0.isPinned }.count, 1_000)
+        XCTAssertEqual(Set(store.items.filter(\.isPinned).map(\.id)), pinnedIDs)
+        XCTAssertNil(store.items.first(where: { $0.plainText == "scale-0" }))
+        XCTAssertNil(store.items.first(where: { $0.plainText == "scale-24" }))
+        XCTAssertNotNil(store.items.first(where: { $0.plainText == "scale-25" }))
+        XCTAssertNotNil(store.items.first(where: { $0.plainText == "scale-1024" }))
+
+        let newest = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "scale-1025"),
+                config: limit1000Config,
+                now: now
+            )
+        )
+        XCTAssertEqual(store.items.first?.id, newest.id)
+        XCTAssertEqual(store.itemCount, 1_010)
+        XCTAssertEqual(store.items.filter { !$0.isPinned }.count, 1_000)
+        XCTAssertNil(store.items.first(where: { $0.plainText == "scale-25" }))
+        XCTAssertNotNil(store.items.first(where: { $0.plainText == "scale-26" }))
+
+        let reloaded = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(reloaded.itemCount, 1_010)
+        XCTAssertEqual(reloaded.items.first?.id, newest.id)
+        XCTAssertEqual(Set(reloaded.items.filter(\.isPinned).map(\.id)), pinnedIDs)
+    }
+
+    func testDeleteRecentUnpinnedBoundaryConditionsAndEmptyClearGenerationBump() throws {
+        let (store, directory) = try makeStore()
+        let cutoff = fixedDate(hour: 15, minute: 0, second: 0)
+
+        let justBefore = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "just-before"),
+                config: .default,
+                now: cutoff.addingTimeInterval(-1)
+            )
+        )
+        let exactAtCutoff = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "exact-at-cutoff"),
+                config: .default,
+                now: cutoff
+            )
+        )
+        let pinnedAtCutoff = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "pinned-at-cutoff"),
+                config: .default,
+                now: cutoff
+            )
+        )
+        _ = try store.togglePin(id: pinnedAtCutoff.id, now: cutoff)
+        let justAfter = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "just-after"),
+                config: .default,
+                now: cutoff.addingTimeInterval(1)
+            )
+        )
+        _ = (exactAtCutoff, justAfter)
+
+        // Exact cutoff is inclusive (>= cutoff); unpinned at cutoff and after are counted & removed
+        XCTAssertEqual(store.countRecentUnpinned(since: cutoff), 2)
+        let genBefore = store.currentClearGeneration()
+        let removed = try store.deleteRecentUnpinned(since: cutoff)
+        XCTAssertEqual(removed, 2)
+        XCTAssertEqual(store.currentClearGeneration(), genBefore + 1)
+        XCTAssertEqual(Set(store.items.map(\.id)), Set([justBefore.id, pinnedAtCutoff.id]))
+
+        // Calling deleteRecentUnpinned with zero matches still advances clearGeneration so stale captures drop
+        let genBeforeEmpty = store.currentClearGeneration()
+        XCTAssertEqual(store.countRecentUnpinned(since: cutoff), 0)
+        XCTAssertEqual(try store.deleteRecentUnpinned(since: cutoff), 0)
+        XCTAssertEqual(store.currentClearGeneration(), genBeforeEmpty + 1)
+        let staleAfterEmptyDelete = try store.record(
+            snapshot: PasteboardSnapshot(plainText: "stale-in-flight"),
+            config: .default,
+            now: cutoff.addingTimeInterval(5),
+            expectedClearGeneration: genBeforeEmpty
+        )
+        XCTAssertNil(staleAfterEmptyDelete)
+        XCTAssertEqual(Set(HistoryStore(directoryURL: directory).items.map(\.id)), Set([justBefore.id, pinnedAtCutoff.id]))
+    }
+
+    func testLegacyArrayManifestLoadsCleanlyAndUpgradesOnFlush() throws {
+        let directory = try makeDirectory()
+        let now = fixedDate()
+        let legacyItems = [
+            makeItem(title: "legacy-first", plainText: "legacy-first", lastCopiedAt: now),
+            makeItem(title: "legacy-second", plainText: "legacy-second", lastCopiedAt: now.addingTimeInterval(-60), pinned: true, pinnedAt: now)
+        ]
+        let rawArrayData = try JSONEncoder().encode(legacyItems)
+        let historyURL = directory.appendingPathComponent("history.json")
+        try rawArrayData.write(to: historyURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyURL.path)
+
+        let store = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(store.items, legacyItems)
+        let corruptBackups = directoryEntryNames(at: directory).filter { $0.hasPrefix("history.corrupt-") }
+        XCTAssertTrue(corruptBackups.isEmpty)
+
+        XCTAssertEqual(try store.flush(), 2)
+        let upgradedJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: historyURL)) as? [String: Any]
+        XCTAssertEqual(upgradedJSON?["schemaVersion"] as? Int, HistoryStore.currentSchemaVersion)
+        XCTAssertEqual(HistoryStore(directoryURL: directory).items, legacyItems)
+    }
+
+    func testPathTraversalAndInvalidBlobFilenamesAreRejectedOnReadAndDelete() throws {
+        let directory = try makeDirectory()
+        let outsideSentinel = directory.appendingPathComponent("outside-secret.txt")
+        let sentinelBytes = Data("must-not-be-read-or-deleted".utf8)
+        try sentinelBytes.write(to: outsideSentinel)
+
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: blobsDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let hiddenBlob = blobsDirectory.appendingPathComponent(".hidden.png")
+        try Data("hidden".utf8).write(to: hiddenBlob)
+        let nestedDir = blobsDirectory.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let nestedBlob = nestedDir.appendingPathComponent("nested.png")
+        try Data("nested".utf8).write(to: nestedBlob)
+
+        var badImage = makeItem(type: .image, title: "traversal-image")
+        badImage.image = ImageMetadata(
+            width: 10,
+            height: 10,
+            byteSize: 10,
+            blobFilename: "../outside-secret.txt",
+            thumbnailFilename: ".hidden.png"
+        )
+        var badRich = makeItem(type: .text, title: "traversal-rich", plainText: "traversal-rich")
+        badRich.richText = RichTextPayloadReference(
+            rtfBlobFilename: "sub/nested.png",
+            htmlBlobFilename: ".."
+        )
+        var badLink = makeItem(type: .link, title: "https://example.com", plainText: "https://example.com", urlString: "https://example.com")
+        badLink.linkMetadata = LinkPreviewMetadata(
+            pageTitle: "Traversal",
+            previewImageFilename: ".",
+            faviconFilename: ""
+        )
+
+        try writeManifest([badImage, badRich, badLink], into: directory)
+        let store = HistoryStore(directoryURL: directory)
+
+        XCTAssertNil(store.readImageData(for: badImage))
+        XCTAssertNil(store.readThumbnailData(for: badImage))
+        XCTAssertNil(store.readRTFData(for: badRich))
+        XCTAssertNil(store.readHTMLData(for: badRich))
+        XCTAssertNil(store.readLinkPreviewImageData(for: badLink))
+        XCTAssertNil(store.readLinkFaviconData(for: badLink))
+
+        _ = try store.delete(id: badImage.id)
+        _ = try store.delete(id: badRich.id)
+        _ = try store.delete(id: badLink.id)
+
+        XCTAssertEqual(try Data(contentsOf: outsideSentinel), sentinelBytes)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: nestedBlob.path))
+    }
+
+    func testPersistFailureRollsBackInMemoryStateAndCleansUpNewlyWrittenBlobs() throws {
+        let directory = try makeDirectory()
+        let now = fixedDate()
+        let chunk = String(repeating: "z", count: BuferConstants.maxTextPayloadBytes)
+        var seeded: [ClipboardItem] = []
+        for index in 0..<31 {
+            seeded.append(
+                makeItem(
+                    title: "filler-\(index)",
+                    plainText: chunk,
+                    lastCopiedAt: now.addingTimeInterval(Double(index))
+                )
+            )
+        }
+        let targetLink = makeItem(
+            type: .link,
+            title: "https://example.com/rollback",
+            plainText: "https://example.com/rollback",
+            urlString: "https://example.com/rollback",
+            lastCopiedAt: now.addingTimeInterval(50)
+        )
+        let targetText = makeItem(
+            type: .text,
+            contentHash: testSHA256Hex("dedup-target"),
+            title: "dedup-target",
+            plainText: "dedup-target",
+            lastCopiedAt: now.addingTimeInterval(60)
+        )
+        seeded.append(targetLink)
+        seeded.append(targetText)
+
+        // Pad one final item just under the 64 MB manifest limit (~100 bytes headroom)
+        // so adding blobs/metadata/customTitle pushes past maxHistoryManifestBytes.
+        let padPlaceholder = makeItem(
+            title: "pad",
+            plainText: "",
+            lastCopiedAt: now.addingTimeInterval(70)
+        )
+        seeded.append(padPlaceholder)
+        try writeManifest(seeded, into: directory)
+        let historyURL = directory.appendingPathComponent("history.json")
+        let baseSize = try Data(contentsOf: historyURL).count
+        let desiredHeadroom = 100
+        let padLength = BuferConstants.maxHistoryManifestBytes - baseSize - desiredHeadroom
+        XCTAssertGreaterThan(padLength, 0)
+        XCTAssertLessThanOrEqual(padLength, BuferConstants.maxTextPayloadBytes)
+        seeded[seeded.count - 1].plainText = String(repeating: "p", count: padLength)
+        try writeManifest(seeded, into: directory)
+
+        let baselineDiskData = try Data(contentsOf: historyURL)
+        XCTAssertLessThanOrEqual(baselineDiskData.count, BuferConstants.maxHistoryManifestBytes)
+        let store = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(store.itemCount, seeded.count)
+        let baselineItems = store.items
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        // 1. New image record exceeding manifest limit rolls back state and removes newly written PNG + thumb blobs
+        XCTAssertThrowsError(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: makeTestPNG(width: 24, height: 24), imageIsPNG: true),
+                config: .default,
+                now: now.addingTimeInterval(100)
+            )
+        ) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .manifestTooLarge)
+        }
+        XCTAssertEqual(store.items, baselineItems)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        // 2. Deduplicating an existing entry with new RTF/HTML rolls back state and removes newly written RTF/HTML blobs
+        XCTAssertThrowsError(
+            try store.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: "dedup-target",
+                    rtfData: Data("{\\rtf1\\ansi rollback}".utf8),
+                    htmlData: Data("<p>rollback</p>".utf8)
+                ),
+                config: .default,
+                now: now.addingTimeInterval(101)
+            )
+        ) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .manifestTooLarge)
+        }
+        XCTAssertEqual(store.items, baselineItems)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        // 3. updateLinkMetadata exceeding manifest limit rolls back linkMetadata and removes newly written preview + favicon blobs
+        XCTAssertThrowsError(
+            try store.updateLinkMetadata(
+                id: targetLink.id,
+                pageTitle: String(repeating: "T", count: 240),
+                previewImageData: makeTestPNG(width: 32, height: 20),
+                faviconData: makeTestPNG(width: 16, height: 16),
+                fetchedAt: now.addingTimeInterval(102)
+            )
+        ) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .manifestTooLarge)
+        }
+        XCTAssertEqual(store.items, baselineItems)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        // 4. rename exceeding manifest limit rolls back customTitle without modifying disk
+        XCTAssertThrowsError(
+            try store.rename(id: targetText.id, customTitle: String(repeating: "R", count: 200))
+        ) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .manifestTooLarge)
+        }
+        XCTAssertEqual(store.items, baselineItems)
+        XCTAssertEqual(try Data(contentsOf: historyURL), baselineDiskData)
+    }
 }

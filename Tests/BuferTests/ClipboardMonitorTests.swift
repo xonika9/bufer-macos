@@ -487,15 +487,14 @@ final class ClipboardMonitorTests: XCTestCase {
         let store = makeStore(in: directory)
         let reader = FakePasteboardReader()
         let app = FakeFrontmostAppProvider()
-        let started = DispatchSemaphore(value: 0)
-        let proceed = DispatchSemaphore(value: 0)
+        let barrier = AsyncCaptureBarrier()
+        defer { barrier.release() }
         let monitor = ClipboardMonitor(
             reader: reader,
             frontmostAppProvider: app,
             store: store,
             recordCapture: { snapshot, config, capturedAt, generation in
-                started.signal()
-                proceed.wait()
+                _ = barrier.markStartedAndWaitForRelease()
                 return try store.record(
                     snapshot: snapshot,
                     config: config,
@@ -515,12 +514,12 @@ final class ClipboardMonitorTests: XCTestCase {
             imageIsPNG: true
         )
         monitor.pollOnce()
-        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+        await barrier.waitUntilStarted()
         XCTAssertEqual(store.currentClearGeneration(), 0)
         XCTAssertEqual(try store.clearUnpinned(), 0)
         XCTAssertEqual(store.currentClearGeneration(), 1)
 
-        proceed.signal()
+        barrier.release()
         await monitor.flushPendingCaptures()
 
         XCTAssertEqual(changedCount, 0)
@@ -538,8 +537,8 @@ final class ClipboardMonitorTests: XCTestCase {
 
         let rtfFirst = Data("{\\rtf1\\ansi first-style}".utf8)
         let rtfSecond = Data("{\\rtf1\\ansi second-style}".utf8)
-        let firstStarted = DispatchSemaphore(value: 0)
-        let releaseFirst = DispatchSemaphore(value: 0)
+        let barrier = AsyncCaptureBarrier()
+        defer { barrier.release() }
 
         let monitor = ClipboardMonitor(
             reader: reader,
@@ -547,8 +546,7 @@ final class ClipboardMonitorTests: XCTestCase {
             store: store,
             recordCapture: { snapshot, config, capturedAt, generation in
                 if snapshot.rtfData == rtfFirst {
-                    firstStarted.signal()
-                    releaseFirst.wait()
+                    _ = barrier.markStartedAndWaitForRelease()
                 }
                 return try store.record(
                     snapshot: snapshot,
@@ -564,13 +562,13 @@ final class ClipboardMonitorTests: XCTestCase {
         reader.changeCount = 1
         reader.snapshot = PasteboardSnapshot(plainText: "same text", rtfData: rtfFirst)
         monitor.pollOnce()
-        XCTAssertEqual(firstStarted.wait(timeout: .now() + 2), .success)
+        await barrier.waitUntilStarted()
 
         reader.changeCount = 2
         reader.snapshot = PasteboardSnapshot(plainText: "same text", rtfData: rtfSecond)
         monitor.pollOnce()
 
-        releaseFirst.signal()
+        barrier.release()
         await monitor.flushPendingCaptures()
 
         XCTAssertEqual(store.items.count, 1)
@@ -1362,5 +1360,55 @@ private final class FakeFrontmostAppProvider: FrontmostAppProviding {
     var frontmostApp: ClipboardSourceApp? {
         accessCount += 1
         return app
+    }
+}
+
+private final class AsyncCaptureBarrier: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var started = false
+    private var released = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func waitUntilStarted() async {
+        await withCheckedContinuation { continuation in
+            condition.lock()
+            if started {
+                condition.unlock()
+                continuation.resume()
+            } else {
+                startWaiters.append(continuation)
+                condition.unlock()
+            }
+        }
+    }
+
+    @discardableResult
+    func markStartedAndWaitForRelease(timeout: TimeInterval = 5) -> Bool {
+        condition.lock()
+        started = true
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        condition.unlock()
+
+        for waiter in waiters {
+            waiter.resume()
+        }
+
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        condition.lock()
+        defer { condition.unlock() }
+        while !released {
+            if !condition.wait(until: deadline) {
+                return released
+            }
+        }
+        return true
+    }
+
+    func release() {
+        condition.lock()
+        released = true
+        condition.broadcast()
+        condition.unlock()
     }
 }

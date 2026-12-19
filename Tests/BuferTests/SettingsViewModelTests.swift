@@ -282,7 +282,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         let directory = try makeDirectory()
         let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
-        let base = Date().addingTimeInterval(-3600)
+        let base = Date(timeIntervalSince1970: 4_102_444_800)
         for index in 0..<105 {
             try sut.historyStore.record(
                 snapshot: PasteboardSnapshot(plainText: "item-\(index)"),
@@ -314,12 +314,12 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         try sut.historyStore.record(
             snapshot: PasteboardSnapshot(plainText: "old"),
             config: foreverConfig,
-            now: Date().addingTimeInterval(-40 * 24 * 60 * 60)
+            now: Date(timeIntervalSince1970: 1_577_836_800)
         )
         try sut.historyStore.record(
             snapshot: PasteboardSnapshot(plainText: "recent"),
             config: foreverConfig,
-            now: Date()
+            now: Date(timeIntervalSince1970: 4_102_444_800)
         )
         XCTAssertEqual(sut.historyStore.itemCount, 2)
 
@@ -336,24 +336,24 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         let directory = try makeDirectory()
         let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
-        let now = Date()
+        let anchor = Date(timeIntervalSince1970: 1_797_681_600)
         let pinned = try XCTUnwrap(
             try sut.historyStore.record(
                 snapshot: PasteboardSnapshot(plainText: "pinned"),
                 config: .default,
-                now: now
+                now: anchor
             )
         )
-        try sut.historyStore.togglePin(id: pinned.id, now: now)
+        try sut.historyStore.togglePin(id: pinned.id, now: anchor)
         try sut.historyStore.record(
             snapshot: PasteboardSnapshot(plainText: "one"),
             config: .default,
-            now: now.addingTimeInterval(1)
+            now: anchor.addingTimeInterval(1)
         )
         try sut.historyStore.record(
             snapshot: PasteboardSnapshot(plainText: "two"),
             config: .default,
-            now: now.addingTimeInterval(2)
+            now: anchor.addingTimeInterval(2)
         )
         XCTAssertEqual(sut.historyStore.itemCount, 3)
 

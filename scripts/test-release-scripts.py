@@ -3165,6 +3165,76 @@ wait
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("not a symlink", result.stderr)
 
+    def test_package_app_rejects_non_arm64_app_and_sparkle_binaries(self):
+        with self.subTest(case="x86_64-host-executable"):
+            bin_dir, _, fake_bin = self.prepare_package_fixture()
+            shutil.copyfile(self.stub_binaries["x86_64"], bin_dir / "Bufer")
+            (bin_dir / "Bufer").chmod(0o755)
+            env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+            result = self.run_script("package-app.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Release executable must be arm64 only", result.stderr)
+            self.assertFalse((self.root / "dist/Bufer.app").exists())
+
+        with self.subTest(case="universal-host-executable"):
+            bin_dir, _, fake_bin = self.prepare_package_fixture()
+            universal = self.universal_binary("universal-bufer")
+            shutil.copyfile(universal, bin_dir / "Bufer")
+            (bin_dir / "Bufer").chmod(0o755)
+            env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+            result = self.run_script("package-app.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Release executable must be arm64 only", result.stderr)
+            self.assertFalse((self.root / "dist/Bufer.app").exists())
+
+        with self.subTest(case="x86_64-only-sparkle-binary"):
+            _, framework, fake_bin = self.prepare_package_fixture()
+            sparkle_bin = framework / "Versions/B/Sparkle"
+            shutil.copyfile(self.stub_binaries["x86_64"], sparkle_bin)
+            sparkle_bin.chmod(0o755)
+            env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+            result = self.run_script("package-app.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unexpected architecture", result.stderr)
+            self.assertFalse((self.root / "dist/Bufer.app").exists())
+
+    def test_build_release_artifacts_and_make_dmg_support_spaces_in_release_dir(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.install_dist_app()
+        fake_bin = self.prepare_staged_build_stubs()
+        spaced_release = self.root / "dist/release with spaces/build 1"
+        env = dict(
+            os.environ,
+            PATH=str(fake_bin) + os.pathsep + os.environ["PATH"],
+            BUFER_RELEASE_DIR=str(spaced_release),
+        )
+
+        # Direct make-dmg.sh invocation with spaces in BUFER_RELEASE_DIR
+        dmg_result = self.run_script("make-dmg.sh", env=env)
+        self.assertEqual(dmg_result.returncode, 0, dmg_result.stdout + dmg_result.stderr)
+        self.assertTrue((spaced_release / self.dmg_name).is_file())
+
+        # build-release-artifacts.sh replaces an existing spaced release directory cleanly
+        result = self.run_script("build-release-artifacts.sh", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            sorted(path.name for path in spaced_release.iterdir()),
+            sorted([self.dmg_name, "appcast.xml", "SHA256SUMS", "RELEASE_NOTES.md"]),
+        )
+        leftovers = [
+            path.name
+            for path in spaced_release.parent.iterdir()
+            if path.name.startswith((".release-staging.", ".release-backup."))
+        ]
+        self.assertEqual(leftovers, [])
+        verify = self.run_script(
+            "verify-release-artifacts.sh",
+            "--require-release-notes",
+            spaced_release,
+            env=env,
+        )
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+
 
 FAKE_APP_SCRIPT = r'''#!/usr/bin/env python3
 import fcntl

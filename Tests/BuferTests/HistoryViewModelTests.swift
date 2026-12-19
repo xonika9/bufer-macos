@@ -3983,6 +3983,185 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(persistedOrigins.isEmpty)
     }
 
+    // MARK: - ClipboardPanelController keyboard, IME, and overlay state machine regression tests
+
+    @MainActor
+    func testPanelControllerKeyboardOverlaysIMEMarkedTextAndShareDismissal() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+
+        let pinned = try recordText("Pinned note", source: nil, at: defaultNow.addingTimeInterval(-3600), in: harness.store)
+        _ = try harness.store.togglePin(id: pinned.id, now: defaultNow.addingTimeInterval(-3500))
+        let older = try recordText("Older note", source: nil, at: defaultNow.addingTimeInterval(-3600), in: harness.store)
+        let recent = try recordText("Recent note", source: nil, at: defaultNow.addingTimeInterval(-60), in: harness.store)
+        vm.reloadItems()
+        XCTAssertEqual(vm.flatItems.map(\.id), [pinned.id, recent.id, older.id])
+
+        // Base navigation with Down/Up arrows
+        XCTAssertEqual(vm.selectedItemID, pinned.id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
+        XCTAssertEqual(vm.selectedItemID, recent.id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_UpArrow), modifiers: []))
+        XCTAssertEqual(vm.selectedItemID, pinned.id)
+
+        // Rename overlay: typing passes through, repeat Return ignored, Return confirms
+        vm.selectItem(recent.id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_R), modifiers: [.command, .shift]))
+        XCTAssertEqual(vm.activeOverlay, .rename)
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
+        vm.renameDraft = "Custom Recent"
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
+        XCTAssertEqual(vm.activeOverlay, .rename)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertNil(vm.activeOverlay)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == recent.id })?.customTitle, "Custom Recent")
+
+        // Edit Content overlay: plain Return passes through for multiline editing; Cmd+Return confirms (repeat ignored); Esc cancels
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_E), modifiers: .command))
+        XCTAssertEqual(vm.activeOverlay, .editContent)
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
+        vm.editDraft = "Edited Recent\nLine 2"
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command, isRepeat: true))
+        XCTAssertEqual(vm.activeOverlay, .editContent)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command))
+        XCTAssertNil(vm.activeOverlay)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == recent.id })?.plainText, "Edited Recent\nLine 2")
+
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_E), modifiers: .command))
+        vm.editDraft = "Discarded"
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(vm.activeOverlay)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == recent.id })?.plainText, "Edited Recent\nLine 2")
+
+        // Quick Look swallows unrelated keys and closes on Cmd+Y
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
+        XCTAssertEqual(vm.activeOverlay, .quickLook)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
+        XCTAssertEqual(vm.activeOverlay, .quickLook)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
+        XCTAssertNil(vm.activeOverlay)
+
+        // Delete Recent overlay: Down/Up moves window selection, repeat Return ignored, Return deletes recent unpinned
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.shift, .command]))
+        XCTAssertEqual(vm.activeOverlay, .deleteRecent)
+        XCTAssertEqual(vm.selectedDeleteRecentIndex, 0)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
+        XCTAssertEqual(vm.selectedDeleteRecentIndex, 1)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_UpArrow), modifiers: []))
+        XCTAssertEqual(vm.selectedDeleteRecentIndex, 0)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
+        XCTAssertEqual(vm.activeOverlay, .deleteRecent)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertNil(vm.activeOverlay)
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), Set([pinned.id, older.id]))
+
+        // Clear Confirmation overlay: swallows arbitrary keys, repeat Return ignored, Return clears remaining unpinned
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.control, .shift]))
+        XCTAssertEqual(vm.activeOverlay, .clearConfirmation)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
+        XCTAssertEqual(vm.activeOverlay, .clearConfirmation)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertNil(vm.activeOverlay)
+        XCTAssertEqual(harness.store.items.map(\.id), [pinned.id])
+
+        // Filter Menu toggles via Cmd+P and closes on second Cmd+P
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .command))
+        XCTAssertEqual(vm.activeOverlay, .filterMenu)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .command))
+        XCTAssertNil(vm.activeOverlay)
+
+        // Actions Menu toggles via Cmd+K and closes on second Cmd+K
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        XCTAssertEqual(vm.activeOverlay, .actionsMenu)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        XCTAssertNil(vm.activeOverlay)
+
+        // Show panel and verify IME marked text & text-selection Cmd+C pass through handleKeyDown
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ClipboardHistoryPanel }.last(where: \.isVisible)
+        )
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        panel.contentView?.addSubview(editor)
+        defer { editor.removeFromSuperview() }
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        editor.setMarkedText(
+            "あ",
+            selectedRange: NSRange(location: 0, length: 1),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(editor.hasMarkedText())
+
+        let imeEscape = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "\u{1b}",
+                charactersIgnoringModifiers: "\u{1b}",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Escape)
+            )
+        )
+        XCTAssertTrue(controller.handleKeyDown(imeEscape) === imeEscape)
+        XCTAssertTrue(controller.isVisible)
+
+        // Unmarked editor with active text selection lets Cmd+C pass through to copy selected search text
+        editor.unmarkText()
+        editor.string = "search"
+        editor.setSelectedRange(NSRange(location: 0, length: 6))
+        let cmdC = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "c",
+                charactersIgnoringModifiers: "c",
+                isARepeat: false,
+                keyCode: UInt16(kVK_ANSI_C)
+            )
+        )
+        XCTAssertTrue(controller.handleKeyDown(cmdC) === cmdC)
+
+        // Share picker dismissal without choosing keeps panel open; choosing a service hides panel
+        vm.isSharePickerPresented = true
+        controller.handleSharePickerDismissed(choseService: false)
+        XCTAssertFalse(vm.isSharePickerPresented)
+        XCTAssertTrue(controller.isVisible)
+
+        vm.isSharePickerPresented = true
+        controller.handleSharePickerDismissed(choseService: true)
+        XCTAssertFalse(vm.isSharePickerPresented)
+        XCTAssertFalse(controller.isVisible)
+
+        // Esc with empty search hides the visible panel
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertFalse(controller.isVisible)
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(

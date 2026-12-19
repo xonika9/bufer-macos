@@ -130,18 +130,19 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(alert.buttons.map(\.title), ["Clear", "Cancel"])
         XCTAssertEqual(alert.buttons.first?.hasDestructiveAction, true)
 
+        let anchor = Date(timeIntervalSince1970: 1_797_681_600)
         let pinned = try XCTUnwrap(
             try context.historyStore.record(
                 snapshot: PasteboardSnapshot(plainText: "keep pinned"),
                 config: .default,
-                now: Date()
+                now: anchor
             )
         )
-        try context.historyStore.togglePin(id: pinned.id, now: Date())
+        try context.historyStore.togglePin(id: pinned.id, now: anchor)
         try context.historyStore.record(
             snapshot: PasteboardSnapshot(plainText: "remove unpinned"),
             config: .default,
-            now: Date().addingTimeInterval(1)
+            now: anchor.addingTimeInterval(1)
         )
         delegate.historyViewModel.reloadItems()
         XCTAssertEqual(delegate.historyViewModel.totalItemCount, 2)
@@ -792,18 +793,21 @@ final class AppDelegateTests: XCTestCase {
         let context = try makeContext(initialConfig: config)
         defer { cleanUp(context) }
         let delegate = context.delegate
-        let oldDate = Date().addingTimeInterval(-10 * 24 * 60 * 60)
+        let oldDate = Date(timeIntervalSince1970: 1_577_836_800)
+        let freshDate = Date(timeIntervalSince1970: 4_102_444_800)
+        var seedConfig = BuferConfig.default
+        seedConfig.retentionPeriod = .forever
         let oldUnpinned = try XCTUnwrap(
             try context.historyStore.record(
                 snapshot: PasteboardSnapshot(plainText: "old unpinned"),
-                config: .default,
+                config: seedConfig,
                 now: oldDate
             )
         )
         let oldPinned = try XCTUnwrap(
             try context.historyStore.record(
                 snapshot: PasteboardSnapshot(plainText: "old pinned"),
-                config: .default,
+                config: seedConfig,
                 now: oldDate.addingTimeInterval(1)
             )
         )
@@ -811,8 +815,8 @@ final class AppDelegateTests: XCTestCase {
         let fresh = try XCTUnwrap(
             try context.historyStore.record(
                 snapshot: PasteboardSnapshot(plainText: "fresh"),
-                config: .default,
-                now: Date()
+                config: seedConfig,
+                now: freshDate
             )
         )
         let blobsDirectory = context.directory
@@ -852,7 +856,7 @@ final class AppDelegateTests: XCTestCase {
         try Data("{corrupt".utf8).write(to: configURL)
 
         let historyStore = HistoryStore(directoryURL: historyDirectory)
-        let oldDate = Date().addingTimeInterval(-90 * 24 * 60 * 60)
+        let oldDate = Date(timeIntervalSince1970: 1_577_836_800)
         var unlimited = BuferConfig.default
         unlimited.retentionPeriod = .forever
         let preservedItem = try XCTUnwrap(
@@ -1122,6 +1126,69 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: staleFile.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: recentFile.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(openedURLs.first).path))
+    }
+
+    // MARK: - SystemImageAnnotator regression tests
+
+    func testSystemImageAnnotatorSanitizesNamesUsesPrivateTempStorageAndFallsBackWhenPreviewMissing() throws {
+        let tempRoot = try makeTestDirectory(prefix: "BuferAnnotator")
+        defer { removeTestDirectory(tempRoot) }
+        let fileManager = AnnotatorTestFileManager(customTemporaryDirectory: tempRoot)
+        let workspace = AnnotatorTestWorkspace()
+        let fakePreviewURL = URL(fileURLWithPath: "/System/Applications/Preview.app")
+        workspace.previewAppURL = fakePreviewURL
+        let annotator = SystemImageAnnotator(workspace: workspace, fileManager: fileManager)
+
+        XCTAssertFalse(annotator.openInPreview(Data(), suggestedName: "empty"))
+        XCTAssertTrue(workspace.openedWithAppCalls.isEmpty)
+        XCTAssertTrue(workspace.fallbackOpenedURLs.isEmpty)
+
+        let png = makeTestPNG(width: 20, height: 16)
+        XCTAssertTrue(annotator.openInPreview(png, suggestedName: "../../etc/passwd?*\n"))
+        XCTAssertEqual(workspace.openedWithAppCalls.count, 1)
+        let firstCall = try XCTUnwrap(workspace.openedWithAppCalls.first)
+        XCTAssertEqual(firstCall.appURL, fakePreviewURL)
+        let firstFile = try XCTUnwrap(firstCall.urls.first)
+        let previewDir = tempRoot.appendingPathComponent("bufer-preview", isDirectory: true)
+        XCTAssertEqual(firstFile.deletingLastPathComponent().standardizedFileURL, previewDir.standardizedFileURL)
+        XCTAssertFalse(firstFile.lastPathComponent.contains("/"))
+        XCTAssertFalse(firstFile.lastPathComponent.contains(".."))
+        XCTAssertTrue(firstFile.lastPathComponent.hasSuffix(".png"))
+        XCTAssertEqual(try Data(contentsOf: firstFile), png)
+        XCTAssertEqual(posixPermissions(at: previewDir), 0o700)
+        XCTAssertEqual(posixPermissions(at: firstFile), 0o600)
+
+        let blankNameOK = annotator.openInPreview(png, suggestedName: "   ///   ")
+        XCTAssertTrue(blankNameOK)
+        let secondFile = try XCTUnwrap(workspace.openedWithAppCalls.last?.urls.first)
+        XCTAssertTrue(secondFile.lastPathComponent.hasPrefix("Bufer-Image-"))
+
+        let longName = String(repeating: "a", count: 80)
+        XCTAssertTrue(annotator.openInPreview(png, suggestedName: longName))
+        let thirdFile = try XCTUnwrap(workspace.openedWithAppCalls.last?.urls.first)
+        // 48-char prefix + "-" + 8-char suffix + ".png" = 61 chars
+        XCTAssertEqual(thirdFile.lastPathComponent.count, 61)
+
+        workspace.previewAppURL = nil
+        workspace.fallbackOpenResult = true
+        XCTAssertTrue(annotator.openInPreview(png, suggestedName: "Fallback-OK"))
+        XCTAssertEqual(workspace.fallbackOpenedURLs.count, 1)
+        XCTAssertTrue(workspace.fallbackOpenedURLs[0].lastPathComponent.hasPrefix("Fallback-OK-"))
+
+        workspace.fallbackOpenResult = false
+        XCTAssertFalse(annotator.openInPreview(png, suggestedName: "Fallback-Fail"))
+        XCTAssertEqual(workspace.fallbackOpenedURLs.count, 2)
+
+        let blockedRoot = try makeTestDirectory(prefix: "BuferAnnotatorBlocked")
+        defer { removeTestDirectory(blockedRoot) }
+        try Data("blocker".utf8).write(to: blockedRoot.appendingPathComponent("bufer-preview"))
+        let blockedAnnotator = SystemImageAnnotator(
+            workspace: workspace,
+            fileManager: AnnotatorTestFileManager(customTemporaryDirectory: blockedRoot)
+        )
+        let callsBeforeBlocked = workspace.fallbackOpenedURLs.count
+        XCTAssertFalse(blockedAnnotator.openInPreview(png, suggestedName: "Blocked"))
+        XCTAssertEqual(workspace.fallbackOpenedURLs.count, callsBeforeBlocked)
     }
 
     // MARK: - Helpers
@@ -1545,5 +1612,45 @@ private final class AppDelegateSuspendingImageTextExtractor: ImageTextExtracting
             try? await Task.sleep(for: .milliseconds(5))
         }
         return lock.withLock { cancelled }
+    }
+}
+
+private final class AnnotatorTestFileManager: FileManager {
+    private let customTemporaryDirectory: URL
+
+    init(customTemporaryDirectory: URL) {
+        self.customTemporaryDirectory = customTemporaryDirectory
+        super.init()
+    }
+
+    override var temporaryDirectory: URL {
+        customTemporaryDirectory
+    }
+}
+
+private final class AnnotatorTestWorkspace: NSWorkspace {
+    var previewAppURL: URL?
+    var fallbackOpenResult = true
+    private(set) var openedWithAppCalls: [(urls: [URL], appURL: URL)] = []
+    private(set) var fallbackOpenedURLs: [URL] = []
+
+    override func urlForApplication(withBundleIdentifier bundleIdentifier: String) -> URL? {
+        bundleIdentifier == "com.apple.Preview" ? previewAppURL : nil
+    }
+
+    override func open(
+        _ urls: [URL],
+        withApplicationAt applicationURL: URL,
+        configuration: NSWorkspace.OpenConfiguration,
+        completionHandler: ((NSRunningApplication?, (any Error)?) -> Void)? = nil
+    ) {
+        _ = configuration
+        openedWithAppCalls.append((urls: urls, appURL: applicationURL))
+        completionHandler?(nil, nil)
+    }
+
+    override func open(_ url: URL) -> Bool {
+        fallbackOpenedURLs.append(url)
+        return fallbackOpenResult
     }
 }
