@@ -1,5 +1,6 @@
 import AppKit
 import BuferCore
+import Carbon.HIToolbox
 import Foundation
 import SwiftUI
 
@@ -136,13 +137,17 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     static let cornerRadius: CGFloat = 22
 
     let viewModel: HistoryViewModel
+    let panel: ClipboardHistoryPanel
 
-    private let panel: ClipboardHistoryPanel
     private let visualEffectView: NSVisualEffectView
     private let panelCloser: PanelCloser?
     private let panelSharer: PanelItemSharer?
     private let panelImageSaver: PanelImageSaver
     private let hostingView: NSHostingView<ClipboardHistoryView>
+    private let notificationCenter: NotificationCenter
+    private let addLocalKeyMonitor: (@escaping (NSEvent) -> NSEvent?) -> Any?
+    private let addGlobalOutsideClickMonitor: (@escaping @Sendable (NSEvent) -> Void) -> Any?
+    private let removeEventMonitor: (Any) -> Void
     private var appearanceMode: AppearanceMode
     private(set) var savedPanelOrigin: PanelOrigin?
     private(set) var presentationGeneration: UInt64 = 0
@@ -175,12 +180,29 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         calendar: Calendar = .current,
         configProvider: @escaping () -> BuferConfig = { .default },
         isAppActive: @escaping () -> Bool = { NSApp?.isActive ?? false },
-        onPanelOriginChanged: ((PanelOrigin?) -> Void)? = nil
+        onPanelOriginChanged: ((PanelOrigin?) -> Void)? = nil,
+        notificationCenter: NotificationCenter = .default,
+        addLocalKeyMonitor: @escaping (@escaping (NSEvent) -> NSEvent?) -> Any? = { handler in
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handler)
+        },
+        addGlobalOutsideClickMonitor: @escaping (@escaping @Sendable (NSEvent) -> Void) -> Any? = { handler in
+            NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
+                handler: handler
+            )
+        },
+        removeEventMonitor: @escaping (Any) -> Void = { monitor in
+            NSEvent.removeMonitor(monitor)
+        }
     ) {
         self.appearanceMode = appearance
         self.savedPanelOrigin = initialPanelOrigin.flatMap { $0.isFinite ? $0 : nil }
         self.isAppActive = isAppActive
         self.onPanelOriginChanged = onPanelOriginChanged
+        self.notificationCenter = notificationCenter
+        self.addLocalKeyMonitor = addLocalKeyMonitor
+        self.addGlobalOutsideClickMonitor = addGlobalOutsideClickMonitor
+        self.removeEventMonitor = removeEventMonitor
 
         let closer: PanelCloser? = pasteDispatcher == nil ? PanelCloser() : nil
         let resolvedDispatcher = pasteDispatcher ?? PasteDispatcher(
@@ -229,6 +251,17 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         wrappedImageSaver.controller = self
         configurePanel(panel, effect: effect, hosting: hosting)
         applyAppearance(appearance)
+    }
+
+    isolated deinit {
+        removeKeyMonitor()
+        removeOutsideClickMonitor()
+        removeResignActiveObserver()
+        pendingOriginSaveTask?.cancel()
+        pendingOriginSaveTask = nil
+        viewModel.cancelPendingImageExtraction()
+        panel.delegate = nil
+        panel.orderOut(nil)
     }
 
     // MARK: - Presentation
@@ -625,9 +658,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard outsideClickMonitor == nil else {
             return
         }
-        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak self] _ in
+        outsideClickMonitor = addGlobalOutsideClickMonitor { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self,
                       self.panel.isVisible,
@@ -644,7 +675,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     private func removeOutsideClickMonitor() {
         if let monitor = outsideClickMonitor {
-            NSEvent.removeMonitor(monitor)
+            removeEventMonitor(monitor)
             outsideClickMonitor = nil
         }
     }
@@ -653,7 +684,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard resignActiveObserver == nil else {
             return
         }
-        resignActiveObserver = NotificationCenter.default.addObserver(
+        resignActiveObserver = notificationCenter.addObserver(
             forName: NSApplication.didResignActiveNotification,
             object: NSApp,
             queue: .main
@@ -671,7 +702,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     private func removeResignActiveObserver() {
         if let observer = resignActiveObserver {
-            NotificationCenter.default.removeObserver(observer)
+            notificationCenter.removeObserver(observer)
             resignActiveObserver = nil
         }
     }
@@ -690,7 +721,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard keyMonitor == nil else {
             return
         }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = addLocalKeyMonitor { [weak self] event in
             guard let self else {
                 return event
             }
@@ -700,7 +731,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     private func removeKeyMonitor() {
         if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
+            removeEventMonitor(monitor)
             keyMonitor = nil
         }
     }
@@ -741,6 +772,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         case saveImage
         case annotateInPreview
         case openSettings
+        case closePanel
     }
 
     func handlePanelKeyDown(
@@ -749,8 +781,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         charactersIgnoringModifiers: String? = nil,
         isRepeat: Bool = false
     ) -> Bool {
-        let isReturn = keyCode == 36 || keyCode == 76
-        let isEscape = keyCode == 53
+        let isReturn = keyCode == UInt16(kVK_Return) || keyCode == UInt16(kVK_ANSI_KeypadEnter)
+        let isEscape = keyCode == UInt16(kVK_Escape)
+        let isMoveUp = (modifiers.isEmpty && keyCode == UInt16(kVK_UpArrow))
+            || (modifiers == .control && keyCode == UInt16(kVK_ANSI_P))
+        let isMoveDown = (modifiers.isEmpty && keyCode == UInt16(kVK_DownArrow))
+            || (modifiers == .control && keyCode == UInt16(kVK_ANSI_N))
 
         if let overlay = viewModel.activeOverlay {
             switch overlay {
@@ -767,11 +803,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.cancelDeleteRecent()
                     return true
                 }
-                if modifiers.isEmpty && keyCode == 126 {
+                if isMoveUp {
                     viewModel.moveDeleteRecentSelection(delta: -1)
                     return true
                 }
-                if modifiers.isEmpty && keyCode == 125 {
+                if isMoveDown {
                     viewModel.moveDeleteRecentSelection(delta: 1)
                     return true
                 }
@@ -786,7 +822,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.cancelRename()
                     return true
                 }
-                if isReturn && modifiers.isEmpty && !isRepeat {
+                if isReturn && (modifiers.isEmpty || modifiers == .command) {
+                    guard !isRepeat else { return true }
                     _ = viewModel.confirmRename()
                     return true
                 }
@@ -797,40 +834,54 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.cancelEditContent()
                     return true
                 }
-                if isReturn && modifiers == .command && !isRepeat {
+                if isReturn && modifiers == .command {
+                    guard !isRepeat else { return true }
                     _ = viewModel.confirmEditContent()
                     return true
                 }
                 return false
 
             case .quickLook:
-                if isEscape || (keyCode == 16 && modifiers == .command) {
+                if isEscape {
+                    viewModel.toggleQuickLook()
+                    return true
+                }
+                if (keyCode == UInt16(kVK_ANSI_Y) && modifiers == .command)
+                    || (keyCode == UInt16(kVK_Space) && modifiers.isEmpty) {
+                    guard !isRepeat else { return true }
                     viewModel.toggleQuickLook()
                     return true
                 }
                 return true
 
             case .filterMenu:
-                if isEscape || (keyCode == 35 && modifiers == .command) {
+                if isEscape {
                     viewModel.activeOverlay = nil
                     return true
                 }
-                if modifiers.isEmpty && keyCode == 126 {
+                if keyCode == UInt16(kVK_ANSI_P) && modifiers == .command {
+                    guard !isRepeat else { return true }
+                    viewModel.activeOverlay = nil
+                    return true
+                }
+                if isMoveUp {
                     viewModel.moveFilterSelection(delta: -1)
                     return true
                 }
-                if modifiers.isEmpty && keyCode == 125 {
+                if isMoveDown {
                     viewModel.moveFilterSelection(delta: 1)
                     return true
                 }
-                if isReturn && modifiers.isEmpty && !isRepeat {
+                if (isReturn || keyCode == UInt16(kVK_Space)) && modifiers.isEmpty {
+                    guard !isRepeat else { return true }
                     viewModel.confirmFilterSelection()
                     return true
                 }
-                return false
+                return true
 
             case .actionsMenu:
                 if isEscape {
+                    guard !isRepeat else { return true }
                     if !viewModel.actionSearchQuery.isEmpty {
                         viewModel.actionSearchQuery = ""
                     } else {
@@ -838,16 +889,33 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     }
                     return true
                 }
-                if keyCode == 40 && modifiers == .command {
+                if keyCode == UInt16(kVK_ANSI_K) && modifiers == .command {
+                    guard !isRepeat else { return true }
                     viewModel.toggleActionsMenu()
                     return true
                 }
-                if modifiers.isEmpty && keyCode == 126 {
+                if isMoveUp {
                     viewModel.moveActionSelection(delta: -1)
                     return true
                 }
-                if modifiers.isEmpty && keyCode == 125 {
+                if isMoveDown {
                     viewModel.moveActionSelection(delta: 1)
+                    return true
+                }
+                if modifiers.isEmpty && keyCode == UInt16(kVK_PageUp) {
+                    viewModel.moveActionSelection(delta: -10)
+                    return true
+                }
+                if modifiers.isEmpty && keyCode == UInt16(kVK_PageDown) {
+                    viewModel.moveActionSelection(delta: 10)
+                    return true
+                }
+                if modifiers == .command && keyCode == UInt16(kVK_UpArrow) {
+                    viewModel.moveActionSelection(delta: -max(viewModel.filteredActions.count, 1))
+                    return true
+                }
+                if modifiers == .command && keyCode == UInt16(kVK_DownArrow) {
+                    viewModel.moveActionSelection(delta: max(viewModel.filteredActions.count, 1))
                     return true
                 }
                 if isReturn && modifiers.isEmpty {
@@ -870,21 +938,39 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             }
         }
 
-        if modifiers.isEmpty && keyCode == 126 {
+        if isMoveUp {
             viewModel.moveSelection(delta: -1)
             return true
         }
-        if modifiers.isEmpty && keyCode == 125 {
+        if isMoveDown {
             viewModel.moveSelection(delta: 1)
             return true
         }
+        if modifiers.isEmpty && keyCode == UInt16(kVK_PageUp) {
+            viewModel.moveSelection(delta: -10)
+            return true
+        }
+        if modifiers.isEmpty && keyCode == UInt16(kVK_PageDown) {
+            viewModel.moveSelection(delta: 10)
+            return true
+        }
+        if modifiers == .command && keyCode == UInt16(kVK_UpArrow) {
+            viewModel.selectFirstItem()
+            return true
+        }
+        if modifiers == .command && keyCode == UInt16(kVK_DownArrow) {
+            viewModel.selectLastItem()
+            return true
+        }
 
-        if keyCode == 40 && modifiers == .command {
+        if keyCode == UInt16(kVK_ANSI_K) && modifiers == .command {
+            guard !isRepeat else { return true }
             viewModel.toggleActionsMenu()
             return true
         }
 
-        if keyCode == 35 && modifiers == .command {
+        if keyCode == UInt16(kVK_ANSI_P) && modifiers == .command {
+            guard !isRepeat else { return true }
             viewModel.toggleFilterMenu()
             return true
         }
@@ -900,10 +986,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
 
         if modifiers == .command,
-           let characters = charactersIgnoringModifiers,
-           characters.count == 1,
-           let digit = Int(characters),
-           (1...9).contains(digit) {
+           let digit = Self.commandDigit(
+               keyCode: keyCode,
+               charactersIgnoringModifiers: charactersIgnoringModifiers
+           ) {
             guard !isRepeat else { return true }
             Task { @MainActor in
                 _ = await viewModel.triggerItemAtOneBasedIndex(digit)
@@ -912,8 +998,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
 
         if isEscape {
+            guard !isRepeat else { return true }
             if !viewModel.searchQuery.isEmpty {
                 viewModel.searchQuery = ""
+            } else if viewModel.selectedFilter != .all {
+                viewModel.selectedFilter = .all
             } else {
                 hide(restoreFocus: true)
             }
@@ -921,6 +1010,30 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
 
         return false
+    }
+
+    static func commandDigit(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?
+    ) -> Int? {
+        if let characters = charactersIgnoringModifiers,
+           characters.count == 1,
+           let digit = Int(characters),
+           (1...9).contains(digit) {
+            return digit
+        }
+        switch Int(keyCode) {
+        case kVK_ANSI_1, kVK_ANSI_Keypad1: return 1
+        case kVK_ANSI_2, kVK_ANSI_Keypad2: return 2
+        case kVK_ANSI_3, kVK_ANSI_Keypad3: return 3
+        case kVK_ANSI_4, kVK_ANSI_Keypad4: return 4
+        case kVK_ANSI_5, kVK_ANSI_Keypad5: return 5
+        case kVK_ANSI_6, kVK_ANSI_Keypad6: return 6
+        case kVK_ANSI_7, kVK_ANSI_Keypad7: return 7
+        case kVK_ANSI_8, kVK_ANSI_Keypad8: return 8
+        case kVK_ANSI_9, kVK_ANSI_Keypad9: return 9
+        default: return nil
+        }
     }
 
     private func actionCommand(
@@ -943,52 +1056,54 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             }
             return nil
         }
-        if keyCode == 8 && modifiers == .command {
-            if !viewModel.isActionsMenuOpen,
-               let editor = panel.firstResponder as? NSTextView,
+        if keyCode == UInt16(kVK_ANSI_C) && modifiers == .command {
+            if let editor = panel.firstResponder as? NSTextView,
                editor.selectedRange().length > 0 {
                 return nil
             }
             return .copy
         }
-        if keyCode == 8 && modifiers == [.option, .command] {
+        if keyCode == UInt16(kVK_ANSI_C) && modifiers == [.option, .command] {
             return .copyTextFromImage
         }
-        if keyCode == 8 && modifiers == [.option, .shift, .command] {
+        if keyCode == UInt16(kVK_ANSI_C) && modifiers == [.option, .shift, .command] {
             return .copyTextFromQRCode
         }
-        if keyCode == 35 && modifiers == [.command, .shift] {
+        if keyCode == UInt16(kVK_ANSI_P) && modifiers == [.command, .shift] {
             return .togglePin
         }
-        if keyCode == 31 && modifiers == .command {
+        if keyCode == UInt16(kVK_ANSI_O) && modifiers == .command {
             return .openOrReveal
         }
-        if keyCode == 7 && modifiers == .control {
+        if keyCode == UInt16(kVK_ANSI_X) && modifiers == .control {
             return .delete
         }
-        if keyCode == 7 && modifiers == [.shift, .command] {
+        if keyCode == UInt16(kVK_ANSI_X) && modifiers == [.shift, .command] {
             return .deleteRecent
         }
-        if keyCode == 7 && modifiers == [.control, .shift] {
+        if keyCode == UInt16(kVK_ANSI_X) && modifiers == [.control, .shift] {
             return .clearHistory
         }
-        if keyCode == 16 && modifiers == .command {
+        if keyCode == UInt16(kVK_ANSI_Y) && modifiers == .command {
             return .quickLook
         }
-        if keyCode == 14 && modifiers == .command {
+        if keyCode == UInt16(kVK_ANSI_E) && modifiers == .command {
             return .editContent
         }
-        if keyCode == 15 && modifiers == [.command, .shift] {
+        if keyCode == UInt16(kVK_ANSI_R) && modifiers == [.command, .shift] {
             return .rename
         }
-        if keyCode == 1 && modifiers == .command {
+        if keyCode == UInt16(kVK_ANSI_S) && modifiers == .command {
             return .saveImage
         }
-        if keyCode == 0 && modifiers == [.shift, .command] {
+        if keyCode == UInt16(kVK_ANSI_A) && modifiers == [.shift, .command] {
             return .annotateInPreview
         }
-        if keyCode == 43 && modifiers == .command {
+        if keyCode == UInt16(kVK_ANSI_Comma) && modifiers == .command {
             return .openSettings
+        }
+        if keyCode == UInt16(kVK_ANSI_W) && modifiers == .command {
+            return .closePanel
         }
         return nil
     }
@@ -1045,6 +1160,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             _ = viewModel.performAnnotateInPreview()
         case .openSettings:
             viewModel.openSettings()
+        case .closePanel:
+            hide(restoreFocus: true)
         }
     }
 }

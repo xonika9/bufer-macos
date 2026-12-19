@@ -73,6 +73,8 @@
 "actions.paste" = "Paste";
 "actions.pastePlainText" = "Paste Without Formatting";
 "actions.copyPlainText" = "Copy Without Formatting";
+"actions.pastePathAsPlainText" = "Paste Path as Plain Text";
+"actions.copyPath" = "Copy Path";
 "actions.pasteAsPNG" = "Paste as PNG";
 "actions.copyAsPNG" = "Copy as PNG";
 "actions.pasteKeepOpen" = "Paste and Keep Window Open";
@@ -277,6 +279,7 @@
 /* Main Edit menu */
 "menu.edit.title" = "Edit";
 "menu.edit.undo" = "Undo";
+"menu.edit.redo" = "Redo";
 "menu.edit.cut" = "Cut";
 "menu.edit.copy" = "Copy";
 "menu.edit.paste" = "Paste";

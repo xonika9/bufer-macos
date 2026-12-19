@@ -614,16 +614,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func appendEditMenuItems(to menu: NSMenu) {
-        let entries: [(key: String, fallback: String, selector: Selector, keyEquivalent: String)] = [
-            ("menu.edit.undo", "Undo", NSSelectorFromString("undo:"), "z"),
-            ("menu.edit.cut", "Cut", #selector(NSText.cut(_:)), "x"),
-            ("menu.edit.copy", "Copy", #selector(NSText.copy(_:)), "c"),
-            ("menu.edit.paste", "Paste", #selector(NSText.paste(_:)), "v"),
-            ("menu.edit.selectAll", "Select All", #selector(NSText.selectAll(_:)), "a")
+        let entries: [(
+            key: String,
+            fallback: String,
+            selector: Selector,
+            keyEquivalent: String,
+            modifiers: NSEvent.ModifierFlags
+        )] = [
+            ("menu.edit.undo", "Undo", NSSelectorFromString("undo:"), "z", [.command]),
+            ("menu.edit.redo", "Redo", NSSelectorFromString("redo:"), "z", [.command, .shift]),
+            ("menu.edit.cut", "Cut", #selector(NSText.cut(_:)), "x", [.command]),
+            ("menu.edit.copy", "Copy", #selector(NSText.copy(_:)), "c", [.command]),
+            ("menu.edit.paste", "Paste", #selector(NSText.paste(_:)), "v", [.command]),
+            ("menu.edit.selectAll", "Select All", #selector(NSText.selectAll(_:)), "a", [.command])
         ]
 
         for (index, entry) in entries.enumerated() {
-            if index == 1 {
+            if index == 2 {
                 menu.addItem(.separator())
             }
             let item = NSMenuItem(
@@ -631,7 +638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 action: entry.selector,
                 keyEquivalent: entry.keyEquivalent
             )
-            item.keyEquivalentModifierMask = [.command]
+            item.keyEquivalentModifierMask = entry.modifiers
             menu.addItem(item)
         }
     }

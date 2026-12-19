@@ -30,6 +30,16 @@ struct SingleLineSearchField: NSViewRepresentable {
     let focusRequestID: Int
     let accessibilityIdentifier: String
     let accessibilityLabel: String
+    var selectAllOnFocus: Bool = false
+
+    static func applyFocus(to field: NSTextField, in window: NSWindow, selectAll: Bool) {
+        if window.firstResponder !== field.currentEditor() {
+            window.makeFirstResponder(field)
+        }
+        if selectAll, let editor = field.currentEditor() as? NSTextView {
+            editor.selectAll(nil)
+        }
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(text: $text)
@@ -79,11 +89,10 @@ struct SingleLineSearchField: NSViewRepresentable {
         )
         if context.coordinator.lastFocusRequestID != focusRequestID {
             context.coordinator.lastFocusRequestID = focusRequestID
+            let shouldSelectAll = selectAllOnFocus
             DispatchQueue.main.async {
                 guard let window = nsView.window, window.isVisible else { return }
-                if window.firstResponder !== nsView.currentEditor() {
-                    window.makeFirstResponder(nsView)
-                }
+                Self.applyFocus(to: nsView, in: window, selectAll: shouldSelectAll)
             }
         }
     }
@@ -98,6 +107,9 @@ struct SingleLineSearchField: NSViewRepresentable {
 
         func controlTextDidChange(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else {
+                return
+            }
+            if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
                 return
             }
             let raw = field.stringValue

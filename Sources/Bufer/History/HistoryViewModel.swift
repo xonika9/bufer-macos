@@ -594,20 +594,34 @@ final class HistoryViewModel {
         ]
 
         if supportsPlainTextPaste(item) {
+            let plainTextTitle: String
+            let plainTextKeywords: [String]
+            if item.type == .file {
+                plainTextTitle = autoPaste
+                    ? appLocalized("actions.pastePathAsPlainText", fallback: "Paste Path as Plain Text")
+                    : appLocalized("actions.copyPath", fallback: "Copy Path")
+                plainTextKeywords = [
+                    "path", "plain", "text", "file", "paste", "copy",
+                    "путь", "текст", "файл", "копировать", "вставить"
+                ]
+            } else {
+                plainTextTitle = autoPaste
+                    ? appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting")
+                    : appLocalized("actions.copyPlainText", fallback: "Copy Without Formatting")
+                plainTextKeywords = [
+                    "plain", "text", "unformatted", "strip", "paste", "copy",
+                    "текст", "без форматирования"
+                ]
+            }
             actions.append(
                 HistoryActionItem(
                     kind: .pasteWithoutFormatting,
-                    title: autoPaste
-                        ? appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting")
-                        : appLocalized("actions.copyPlainText", fallback: "Copy Without Formatting"),
+                    title: plainTextTitle,
                     systemImage: "doc.plaintext",
                     shortcutKeys: ["⇧", "↵"],
                     isDestructive: false,
                     group: .primary,
-                    searchKeywords: [
-                        "plain", "text", "unformatted", "strip", "paste", "copy",
-                        "текст", "без форматирования"
-                    ]
+                    searchKeywords: plainTextKeywords
                 )
             )
         }
@@ -999,6 +1013,24 @@ final class HistoryViewModel {
         }
         let nextIndex = min(max(currentIndex + delta, 0), flatItems.count - 1)
         self.selectedItemID = flatItems[nextIndex].id
+        selectionKeyboardScrollToken &+= 1
+    }
+
+    func selectFirstItem() {
+        guard let firstID = flatItems.first?.id else {
+            selectedItemID = nil
+            return
+        }
+        selectedItemID = firstID
+        selectionKeyboardScrollToken &+= 1
+    }
+
+    func selectLastItem() {
+        guard let lastID = flatItems.last?.id else {
+            selectedItemID = nil
+            return
+        }
+        selectedItemID = lastID
         selectionKeyboardScrollToken &+= 1
     }
 
@@ -2288,13 +2320,12 @@ final class HistoryViewModel {
     // MARK: - Helpers
 
     func supportsPlainTextPaste(_ item: ClipboardItem) -> Bool {
-        guard item.plainText?.isEmpty == false else {
-            return false
-        }
         switch item.type {
         case .text, .link, .email, .color:
-            return true
-        case .image, .file:
+            return item.plainText?.isEmpty == false
+        case .file:
+            return !item.files.isEmpty
+        case .image:
             return false
         }
     }

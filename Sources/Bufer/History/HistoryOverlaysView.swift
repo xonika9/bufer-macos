@@ -43,7 +43,7 @@ private extension View {
 
 struct RenameEntryOverlayView: View {
     let model: HistoryViewModel
-    @FocusState private var isFocused: Bool
+    @State private var focusRequestID = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -56,18 +56,19 @@ struct RenameEntryOverlayView: View {
                     .foregroundStyle(AppTheme.text)
             }
 
-            TextField(
-                "",
+            SingleLineSearchField(
                 text: Binding(
                     get: { model.renameDraft },
                     set: { model.renameDraft = HistoryViewModel.sanitizeSingleLineQuery($0) }
                 ),
-                prompt: Text(appLocalized("rename.placeholder", fallback: "Custom title (leave empty to reset)"))
+                placeholder: appLocalized("rename.placeholder", fallback: "Custom title (leave empty to reset)"),
+                fontSize: 13,
+                focusRequestID: focusRequestID,
+                accessibilityIdentifier: "history.renameField",
+                accessibilityLabel: appLocalized("rename.title", fallback: "Rename Entry"),
+                selectAllOnFocus: true
             )
-            .lineLimit(1)
-            .textFieldStyle(.plain)
-            .font(.system(size: 13))
-            .foregroundStyle(AppTheme.text)
+            .frame(height: 18)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -75,7 +76,6 @@ struct RenameEntryOverlayView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(AppTheme.lineStrong, lineWidth: 1)
             )
-            .focused($isFocused)
             .accessibilityIdentifier("history.renameField")
 
             HStack(spacing: 8) {
@@ -106,9 +106,7 @@ struct RenameEntryOverlayView: View {
         .historyOverlayCard(width: 360)
         .accessibilityIdentifier("history.renameOverlay")
         .onAppear {
-            Task { @MainActor in
-                isFocused = true
-            }
+            focusRequestID &+= 1
         }
     }
 }
