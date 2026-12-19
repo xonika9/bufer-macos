@@ -114,8 +114,11 @@
 "editContent.saveHint" = "⌘↵ to save";
 "action.save" = "Save";
 "quickLook.close" = "Close";
+"status.ocr.scanning" = "Recognizing text…";
 "status.ocr.noText" = "No text found in image";
+"status.qr.scanning" = "Scanning QR code…";
 "status.qr.none" = "No QR code found in image";
+"status.image.unavailable" = "Image unavailable";
 "status.image.saved" = "Image saved";
 
 /* Confirmations */

@@ -297,8 +297,29 @@ final class HistoryViewModel {
     @ObservationIgnored private var sectionStartOffsets: [HistorySection.ID: Int] = [:]
     @ObservationIgnored private var attemptedLinkMetadataIDs: Set<UUID> = []
     @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+    private enum ImageExtractionMode: Hashable {
+        case ocr
+        case qr
+    }
+
+    private struct ImageExtractionCacheKey: Hashable {
+        let contentHash: String
+        let mode: ImageExtractionMode
+    }
+
+    private enum CachedImageExtractionResult: Equatable {
+        case found(String)
+        case empty
+    }
+
+    static let maxImageExtractionCacheEntries = 64
+
     @ObservationIgnored private var activeImageExtractionTask: Task<Void, Never>?
+    @ObservationIgnored private var activeImageExtractionToken: UUID?
     @ObservationIgnored private var imageExtractionGeneration: UInt64 = 0
+    @ObservationIgnored private var imageExtractionCache: [ImageExtractionCacheKey: CachedImageExtractionResult] = [:]
+    @ObservationIgnored private var imageExtractionCacheOrder: [ImageExtractionCacheKey] = []
+    @ObservationIgnored private var activeScanningBannerMessage: String?
     @ObservationIgnored private var renamingItemID: UUID?
     @ObservationIgnored private var editingItemID: UUID?
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
@@ -811,6 +832,8 @@ final class HistoryViewModel {
         imageExtractionGeneration &+= 1
         activeImageExtractionTask?.cancel()
         activeImageExtractionTask = nil
+        activeImageExtractionToken = nil
+        clearScanningBannerIfActive()
     }
 
     func requestSearchFocus() {
@@ -1006,6 +1029,8 @@ final class HistoryViewModel {
 
     func clearCaches() {
         mediaCache.clearAll()
+        imageExtractionCache.removeAll()
+        imageExtractionCacheOrder.removeAll()
     }
 
     func fileTextPreview(for item: ClipboardItem) -> String? {
@@ -1092,9 +1117,9 @@ final class HistoryViewModel {
         case .copyColorOKLCH:
             _ = await performCopyColorFormat(.oklch)
         case .copyTextFromImage:
-            _ = await performCopyTextFromImage()
+            startCopyTextFromImageTask()
         case .copyTextFromQRCode:
-            _ = await performCopyTextFromQRCode()
+            startCopyTextFromQRCodeTask()
         case .saveImage:
             _ = performSaveImage()
         case .annotateInPreview:
@@ -1260,6 +1285,8 @@ final class HistoryViewModel {
     @discardableResult
     func performCopyTextFromImage() async -> String? {
         await performImageExtraction(
+            mode: .ocr,
+            scanningMessage: appLocalized("status.ocr.scanning", fallback: "Recognizing text…"),
             emptyMessage: appLocalized("status.ocr.noText", fallback: "No text found in image"),
             extract: { await self.imageTextExtractor.extractText(from: $0) }
         )
@@ -1268,53 +1295,157 @@ final class HistoryViewModel {
     @discardableResult
     func performCopyTextFromQRCode() async -> String? {
         await performImageExtraction(
+            mode: .qr,
+            scanningMessage: appLocalized("status.qr.scanning", fallback: "Scanning QR code…"),
             emptyMessage: appLocalized("status.qr.none", fallback: "No QR code found in image"),
             extract: { await self.imageTextExtractor.extractQRCode(from: $0) }
         )
     }
 
     func startCopyTextFromImageTask() {
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
         cancelPendingImageExtraction()
+        let token = UUID()
+        activeImageExtractionToken = token
         activeImageExtractionTask = Task { @MainActor [weak self] in
-            _ = await self?.performCopyTextFromImage()
+            guard let self else { return }
+            _ = await self.performCopyTextFromImage()
+            if self.activeImageExtractionToken == token {
+                self.activeImageExtractionTask = nil
+                self.activeImageExtractionToken = nil
+            }
         }
     }
 
     func startCopyTextFromQRCodeTask() {
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
         cancelPendingImageExtraction()
+        let token = UUID()
+        activeImageExtractionToken = token
         activeImageExtractionTask = Task { @MainActor [weak self] in
-            _ = await self?.performCopyTextFromQRCode()
+            guard let self else { return }
+            _ = await self.performCopyTextFromQRCode()
+            if self.activeImageExtractionToken == token {
+                self.activeImageExtractionTask = nil
+                self.activeImageExtractionToken = nil
+            }
         }
     }
 
     private func performImageExtraction(
+        mode: ImageExtractionMode,
+        scanningMessage: String,
         emptyMessage: String,
         extract: (Data) async -> String?
     ) async -> String? {
-        guard let item = selectedItem, item.type == .image,
-              let imageData = store.readImageData(for: item) else {
-            showStatusBanner(emptyMessage)
+        guard let item = selectedItem, item.type == .image else {
             return nil
         }
         isActionsMenuOpen = false
+        actionSearchQuery = ""
         imageExtractionGeneration &+= 1
         let generation = imageExtractionGeneration
         let expectedClearGeneration = store.currentClearGeneration()
         let capturedTarget = targetApplication
-        let extracted = await extract(imageData)
+        let cacheKey = ImageExtractionCacheKey(contentHash: item.contentHash, mode: mode)
+
+        if let cached = cachedImageExtraction(for: cacheKey) {
+            switch cached {
+            case .empty:
+                showStatusBanner(emptyMessage)
+                return nil
+            case let .found(extracted):
+                guard store.currentClearGeneration() == expectedClearGeneration else {
+                    return nil
+                }
+                recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
+                _ = await pasteDispatcher.copyText(extracted, target: capturedTarget)
+                return extracted
+            }
+        }
+
+        showPersistentStatusBanner(scanningMessage)
+        let imageData = await readImageDataOffMainActor(for: item)
         guard !Task.isCancelled, imageExtractionGeneration == generation else {
+            if imageExtractionGeneration == generation {
+                clearScanningBannerIfActive()
+            }
             return nil
         }
+        guard let imageData else {
+            showStatusBanner(
+                appLocalized("status.image.unavailable", fallback: "Image unavailable")
+            )
+            return nil
+        }
+
+        let extracted = await extract(imageData)
+        guard !Task.isCancelled, imageExtractionGeneration == generation else {
+            if imageExtractionGeneration == generation {
+                clearScanningBannerIfActive()
+            }
+            return nil
+        }
+        clearScanningBannerIfActive()
+
         guard let extracted, !extracted.isEmpty else {
+            storeImageExtractionCache(.empty, for: cacheKey)
             showStatusBanner(emptyMessage)
             return nil
         }
+        storeImageExtractionCache(.found(extracted), for: cacheKey)
         guard store.currentClearGeneration() == expectedClearGeneration else {
             return nil
         }
         recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
         _ = await pasteDispatcher.copyText(extracted, target: capturedTarget)
         return extracted
+    }
+
+    private func readImageDataOffMainActor(for item: ClipboardItem) async -> Data? {
+        guard !Task.isCancelled else {
+            return nil
+        }
+        let store = self.store
+        let readTask = Task.detached(priority: .userInitiated) { () -> Data? in
+            guard !Task.isCancelled else {
+                return nil
+            }
+            return store.readImageData(for: item)
+        }
+        return await withTaskCancellationHandler {
+            await readTask.value
+        } onCancel: {
+            readTask.cancel()
+        }
+    }
+
+    private func cachedImageExtraction(for key: ImageExtractionCacheKey) -> CachedImageExtractionResult? {
+        guard let result = imageExtractionCache[key] else {
+            return nil
+        }
+        if let existingIndex = imageExtractionCacheOrder.firstIndex(of: key) {
+            imageExtractionCacheOrder.remove(at: existingIndex)
+        }
+        imageExtractionCacheOrder.append(key)
+        return result
+    }
+
+    private func storeImageExtractionCache(
+        _ result: CachedImageExtractionResult,
+        for key: ImageExtractionCacheKey
+    ) {
+        if let existingIndex = imageExtractionCacheOrder.firstIndex(of: key) {
+            imageExtractionCacheOrder.remove(at: existingIndex)
+        }
+        imageExtractionCache[key] = result
+        imageExtractionCacheOrder.append(key)
+        while imageExtractionCacheOrder.count > Self.maxImageExtractionCacheEntries {
+            let evicted = imageExtractionCacheOrder.removeFirst()
+            imageExtractionCache.removeValue(forKey: evicted)
+        }
     }
 
     private func suggestedImageBaseName(for item: ClipboardItem) -> String {
@@ -1661,6 +1792,7 @@ final class HistoryViewModel {
 
     func showStatusBanner(_ message: String) {
         statusBannerTask?.cancel()
+        activeScanningBannerMessage = nil
         statusBannerMessage = message
         statusBannerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
@@ -1669,9 +1801,27 @@ final class HistoryViewModel {
         }
     }
 
+    private func showPersistentStatusBanner(_ message: String) {
+        statusBannerTask?.cancel()
+        statusBannerTask = nil
+        statusBannerMessage = message
+        activeScanningBannerMessage = message
+    }
+
+    private func clearScanningBannerIfActive() {
+        guard let active = activeScanningBannerMessage else {
+            return
+        }
+        activeScanningBannerMessage = nil
+        if statusBannerMessage == active {
+            clearStatusBanner()
+        }
+    }
+
     func clearStatusBanner() {
         statusBannerTask?.cancel()
         statusBannerTask = nil
+        activeScanningBannerMessage = nil
         statusBannerMessage = nil
     }
 
