@@ -73,9 +73,11 @@
 
 /* Поповер настроек */
 
+"settings.appName" = "Буфер";
 "settings.title" = "Настройки";
 "settings.subtitle" = "Буфер обмена в строке меню";
 "settings.openHistory" = "Открыть историю";
+"settings.saveError" = "Не удалось сохранить настройки.";
 
 "settings.tracking.section" = "Отслеживание";
 "settings.tracking.pause" = "Приостановить отслеживание";

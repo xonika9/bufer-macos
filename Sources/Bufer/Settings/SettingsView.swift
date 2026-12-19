@@ -1,0 +1,852 @@
+import AppKit
+import BuferCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SettingsView: View {
+    let model: SettingsViewModel
+    var onQuit: () -> Void = {}
+
+    @State private var isConfirmingClearHistory = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let message = model.configErrorMessage {
+                        configErrorBanner(message)
+                    }
+                    if model.pasteboardAccessNeedsAttention {
+                        pasteboardAccessBanner
+                    }
+                    trackingSection
+                    shortcutSection
+                    historySection
+                    excludedSection
+                    appearanceSection
+                    updatesSection
+                }
+                .padding(.top, PopoverLayout.contentTopInset)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+
+            footer
+        }
+        .frame(
+            width: PopoverLayout.width,
+            height: PopoverLayout.height,
+            alignment: .top
+        )
+        .background(AppTheme.window)
+        .preferredColorScheme(model.appearance.preferredColorScheme)
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        ScreenHeader(
+            title: text("settings.appName", "Bufer"),
+            subtitle: text("settings.subtitle", "Clipboard history in your menu bar"),
+            trailing: {
+                HStack(spacing: 2) {
+                    Button {
+                        model.openHistory()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 10, weight: .medium))
+                            Text(text("settings.openHistory", "Open History"))
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 5)
+                        .frame(height: 26)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(QuietIconButtonStyle())
+                    .help(text("settings.openHistory", "Open History"))
+                    .accessibilityIdentifier("settings.openHistory")
+                    .accessibilityLabel(Text(text("settings.openHistory", "Open History")))
+
+                    Button {
+                        model.refreshPermissions()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(QuietIconButtonStyle())
+                    .help(text("settings.accessibility.refresh", "Refresh"))
+                    .accessibilityIdentifier("settings.refreshPermissions")
+                    .accessibilityLabel(Text(text("settings.accessibility.refresh", "Refresh")))
+                }
+            }
+        )
+    }
+
+    // MARK: - Banners
+
+    private func configErrorBanner(_ message: String) -> some View {
+        Text(message)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(AppTheme.danger)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var pasteboardAccessBanner: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.warning)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text("settings.pasteboard.title", "Pasteboard Access"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.warning)
+
+                Text(pasteboardAccessDetail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(AppTheme.warningSoft, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var pasteboardAccessDetail: String {
+        switch model.pasteboardAccessState {
+        case .denied:
+            return text(
+                "settings.pasteboard.deniedDetail",
+                "macOS is blocking pasteboard reads. Allow access in System Settings."
+            )
+        case .requiresApproval:
+            return text(
+                "settings.pasteboard.askDetail",
+                "macOS will ask for permission each time you copy."
+            )
+        case .allowed:
+            return text("settings.pasteboard.allowedDetail", "Bufer can read new clipboard copies.")
+        }
+    }
+
+    // MARK: - Tracking
+
+    private var trackingSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            sectionHeader(text("settings.tracking.section", "Tracking"))
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.isTrackingPaused
+                        ? text("settings.tracking.paused", "Tracking is paused")
+                        : text("settings.tracking.active", "Tracking is active"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.text)
+
+                    if model.isTrackingPaused {
+                        Text(text(
+                            "settings.tracking.pauseDetail",
+                            "New copies are not saved while tracking is paused."
+                        ))
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { model.isTrackingPaused },
+                        set: { model.setTrackingPaused($0) }
+                    )
+                ) {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(AppTheme.accent)
+                .accessibilityIdentifier("settings.pauseTracking")
+                .accessibilityLabel(Text(text("settings.tracking.pause", "Pause Tracking")))
+                .accessibilityValue(Text(model.isTrackingPaused
+                    ? text("settings.tracking.paused", "Tracking is paused")
+                    : text("settings.tracking.active", "Tracking is active")))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    // MARK: - Shortcut and Auto-Paste
+
+    private var shortcutSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            sectionHeader(text("settings.shortcut.section", "Global Shortcut"))
+
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(text("settings.shortcut.record", "Record Shortcut"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.text)
+                            .padding(.top, 7)
+
+                        Spacer(minLength: 8)
+
+                        ShortcutRecorderView(
+                            hotkey: model.hotkey,
+                            registrationState: model.hotkeyState,
+                            onShortcutRecorded: { model.updateHotkey($0) },
+                            onReset: { model.resetHotkeyToDefault() }
+                        )
+                    }
+
+                    if let message = model.hotkeyStatusMessage {
+                        Text(message)
+                            .font(.system(size: 10))
+                            .foregroundStyle(model.hotkeyStatusIsError ? AppTheme.danger : AppTheme.textFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+
+                cardDivider
+
+                accessibilityRow
+            }
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var accessibilityRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.textSoft)
+                    .frame(width: 16)
+
+                Text(text("settings.accessibility.title", "Accessibility"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(model.isAccessibilityGranted ? AppTheme.accent : AppTheme.danger)
+                        .frame(width: 5, height: 5)
+                    Text(model.isAccessibilityGranted
+                        ? text("settings.accessibility.granted", "Granted")
+                        : text("settings.accessibility.denied", "Not Granted"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(model.isAccessibilityGranted ? AppTheme.accent : AppTheme.danger)
+                }
+            }
+
+            Text(model.isAccessibilityGranted
+                ? text(
+                    "settings.accessibility.grantedDetail",
+                    "Bufer can paste the selected item into the active app."
+                )
+                : text(
+                    "settings.accessibility.deniedDetail",
+                    "Without access, Return copies the item and you paste it yourself."
+                ))
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Button(text("settings.accessibility.openSettings", "Open System Settings")) {
+                    model.openAccessibilitySettings()
+                }
+                .buttonStyle(PopoverSecondaryButtonStyle())
+                .accessibilityIdentifier("settings.accessibilitySettings")
+                .accessibilityLabel(Text(text(
+                    "settings.accessibility.openSettings",
+                    "Open System Settings"
+                )))
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+    }
+
+    // MARK: - History and Storage
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            sectionHeader(text("settings.storage.section", "Storage"))
+
+            VStack(spacing: 0) {
+                labeledPicker(
+                    title: text("settings.storage.limitLabel", "History Limit"),
+                    identifier: "settings.historyLimit",
+                    selection: Binding(
+                        get: { model.historyLimit },
+                        set: { model.setHistoryLimit($0) }
+                    )
+                ) {
+                    ForEach(HistoryLimitOption.allCases, id: \.self) { option in
+                        Text(String(
+                            format: text("settings.storage.limit.option", "%d entries"),
+                            Int32(option.rawValue)
+                        ))
+                        .tag(option)
+                    }
+                }
+
+                cardDivider
+
+                labeledPicker(
+                    title: text("settings.storage.retentionLabel", "Keep History For"),
+                    identifier: "settings.retentionPeriod",
+                    selection: Binding(
+                        get: { model.retentionPeriod },
+                        set: { model.setRetentionPeriod($0) }
+                    )
+                ) {
+                    ForEach(RetentionPeriodOption.allCases, id: \.self) { option in
+                        Text(retentionOptionLabel(for: option))
+                            .tag(option)
+                    }
+                }
+
+                cardDivider
+
+                clearHistoryRow
+            }
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func labeledPicker<Value: Hashable, Content: View>(
+        title: String,
+        identifier: String,
+        selection: Binding<Value>,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.text)
+
+            Spacer(minLength: 8)
+
+            Picker(title, selection: selection) {
+                content()
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(maxWidth: 190, alignment: .trailing)
+            .accessibilityIdentifier(identifier)
+            .accessibilityLabel(Text(title))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+    }
+
+    private func retentionOptionLabel(for option: RetentionPeriodOption) -> String {
+        switch option {
+        case .sevenDays:
+            return text("settings.storage.retention.sevenDays", "7 days")
+        case .thirtyDays:
+            return text("settings.storage.retention.thirtyDays", "30 days")
+        case .ninetyDays:
+            return text("settings.storage.retention.ninetyDays", "90 days")
+        case .forever:
+            return text("settings.storage.retention.forever", "Forever")
+        }
+    }
+
+    @ViewBuilder
+    private var clearHistoryRow: some View {
+        if isConfirmingClearHistory {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(text("confirm.clearHistory.title", "Clear history?"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.danger)
+
+                Text(text(
+                    "confirm.clearHistory.message",
+                    "All unpinned entries and their attachments will be removed. Pinned entries will stay."
+                ))
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textSoft)
+                .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+
+                    Button(text("confirm.cancel", "Cancel")) {
+                        isConfirmingClearHistory = false
+                    }
+                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .accessibilityIdentifier("settings.cancelClearHistory")
+                    .accessibilityLabel(Text(text("confirm.cancel", "Cancel")))
+
+                    Button(role: .destructive) {
+                        isConfirmingClearHistory = false
+                        model.clearUnpinnedHistory()
+                    } label: {
+                        Text(text("confirm.clearHistory.confirm", "Clear"))
+                            .foregroundStyle(AppTheme.danger)
+                    }
+                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .accessibilityIdentifier("settings.confirmClearHistory")
+                    .accessibilityLabel(Text(text("confirm.clearHistory.confirm", "Clear")))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+        } else {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text("actions.clearHistory", "Clear History"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.text)
+
+                    Text(text(
+                        "settings.storage.footer",
+                        "Pinned entries are never removed. Images are saved up to 25 MB."
+                    ))
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Button(text("menuBar.menu.clearHistory", "Clear History…")) {
+                    isConfirmingClearHistory = true
+                }
+                .buttonStyle(PopoverSecondaryButtonStyle())
+                .accessibilityIdentifier("settings.clearHistory")
+                .accessibilityLabel(Text(text("menuBar.menu.clearHistory", "Clear History…")))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+        }
+    }
+
+    // MARK: - Excluded Applications
+
+    private var excludedSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            sectionHeader(text("settings.excluded.section", "Excluded Applications"))
+
+            VStack(spacing: 0) {
+                if model.excludedApps.isEmpty {
+                    Text(text("settings.excluded.empty", "No excluded applications"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textFaint)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                } else {
+                    ForEach(Array(model.excludedApps.enumerated()), id: \.element.id) { index, app in
+                        if index > 0 {
+                            cardDivider
+                        }
+                        excludedAppRow(app)
+                    }
+                }
+
+                cardDivider
+
+                if let message = model.excludedAppErrorMessage {
+                    Text(message)
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+                }
+
+                HStack(spacing: 6) {
+                    Button(text("settings.excluded.add", "Add…")) {
+                        presentExcludedAppPicker()
+                    }
+                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .accessibilityIdentifier("settings.addExcludedApp")
+                    .accessibilityLabel(Text(text("settings.excluded.add", "Add…")))
+
+                    Spacer(minLength: 6)
+
+                    Button(text("settings.excluded.reset", "Reset List")) {
+                        model.resetExcludedAppsToDefault()
+                    }
+                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .disabled(model.excludedApps == BuferConfig.defaultExcludedApps)
+                    .accessibilityIdentifier("settings.resetExcludedApps")
+                    .accessibilityLabel(Text(text("settings.excluded.reset", "Reset List")))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+            }
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+
+            Text(text(
+                "settings.excluded.footer",
+                "Copies from these apps are not saved to history."
+            ))
+            .font(.system(size: 10))
+            .foregroundStyle(AppTheme.textFaint)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 3)
+        }
+    }
+
+    private func excludedAppRow(_ app: ExcludedApp) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(app.displayName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
+                    .lineLimit(1)
+
+                Text(app.bundleIdentifier)
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textFaint)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 6)
+
+            Button {
+                model.removeExcludedApp(bundleIdentifier: app.bundleIdentifier)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(QuietIconButtonStyle())
+            .help(text("settings.excluded.remove", "Remove"))
+            .accessibilityIdentifier("settings.removeExcludedApp.\(app.bundleIdentifier)")
+            .accessibilityLabel(Text(String(
+                format: text("settings.excluded.removeAccessibility", "Remove %@ from excluded apps"),
+                app.displayName
+            )))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private func presentExcludedAppPicker() {
+        let panel = NSOpenPanel()
+        panel.title = text("settings.excluded.addPanelTitle", "Choose an Application")
+        panel.prompt = text("settings.excluded.addPanelPrompt", "Add")
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if FileManager.default.fileExists(atPath: "/Applications") {
+            panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return
+        }
+        let bundle = Bundle(url: url)
+        let identifier = bundle?.bundleIdentifier ?? url.deletingPathExtension().lastPathComponent
+        let displayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? url.deletingPathExtension().lastPathComponent
+        model.addExcludedApp(bundleIdentifier: identifier, displayName: displayName)
+    }
+
+    // MARK: - Appearance and System
+
+    private var appearanceSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            sectionHeader(text("settings.general.section", "System"))
+
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(text("settings.appearance.label", "Theme"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.text)
+
+                    Picker(
+                        text("settings.appearance.label", "Theme"),
+                        selection: Binding(
+                            get: { model.appearance },
+                            set: { model.setAppearance($0) }
+                        )
+                    ) {
+                        Text(text("settings.appearance.system", "System"))
+                            .tag(AppearanceMode.system)
+                        Text(text("settings.appearance.light", "Light"))
+                            .tag(AppearanceMode.light)
+                        Text(text("settings.appearance.dark", "Dark"))
+                            .tag(AppearanceMode.dark)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .tint(AppTheme.accent)
+                    .accessibilityIdentifier("settings.appearance")
+                    .accessibilityLabel(Text(text("settings.appearance.label", "Theme")))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+
+                cardDivider
+
+                launchAtLoginRow
+            }
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var launchAtLoginRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text("settings.general.launchAtLogin", "Launch at Login"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.text)
+
+                    Text(loginItemDescription)
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 6)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { model.launchAtLogin },
+                        set: { model.setLaunchAtLogin($0) }
+                    )
+                ) {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(AppTheme.accent)
+                .disabled(!model.canLaunchAtLogin)
+                .accessibilityIdentifier("settings.launchAtLogin")
+                .accessibilityLabel(Text(text("settings.general.launchAtLogin", "Launch at Login")))
+            }
+
+            if model.loginItemRequiresApproval {
+                Button(text("settings.general.openLoginItems", "Approve in System Settings")) {
+                    model.openLoginItemSettings()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AppTheme.accent)
+                .pointerStyle(.link)
+                .accessibilityIdentifier("settings.openLoginItems")
+                .accessibilityLabel(Text(text(
+                    "settings.general.openLoginItems",
+                    "Approve in System Settings"
+                )))
+            }
+
+            if let message = model.loginItemErrorMessage {
+                Text(message)
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+    }
+
+    private var loginItemDescription: String {
+        switch model.loginItemStatus {
+        case .disabled:
+            return text("settings.general.loginItem.disabled", "Launch at login is off")
+        case .enabled:
+            return text("settings.general.loginItem.enabled", "Icon appears in the menu bar")
+        case .requiresApproval:
+            return text(
+                "settings.general.loginItem.requiresApproval",
+                "Needs approval in System Settings"
+            )
+        case .unavailable:
+            return text(
+                "settings.general.loginItem.unavailable",
+                "Available after installing in Applications"
+            )
+        }
+    }
+
+    // MARK: - Updates
+
+    private var updatesSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            sectionHeader(text("settings.updates.section", "Updates"))
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(updateTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(updateTitleColor)
+
+                    Text(updateDetail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 6)
+
+                Button(updatesButtonTitle) {
+                    model.checkForUpdates()
+                }
+                .buttonStyle(PopoverSecondaryButtonStyle())
+                .disabled(!model.canCheckForUpdates)
+                .accessibilityIdentifier("settings.checkUpdates")
+                .accessibilityLabel(Text(text("settings.updates.checkNow", "Check for Updates")))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(minHeight: 48)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var updatesButtonTitle: String {
+        model.updates.state == .checking
+            ? text("settings.updates.checkingButton", "Checking…")
+            : text("settings.updates.checkNow", "Check for Updates")
+    }
+
+    private var updateTitle: String {
+        switch model.updates.state {
+        case .preparing:
+            return text("settings.updates.preparingTitle", "Preparing Updates…")
+        case .idle:
+            return model.updates.isAvailable
+                ? text("settings.updates.section", "Updates")
+                : text("settings.updates.unavailableTitle", "Updates Unavailable")
+        case .checking:
+            return text("settings.updates.checkingButton", "Checking…")
+        case .upToDate:
+            return text("settings.updates.upToDateTitle", "You're Up to Date")
+        case .available:
+            return text("settings.updates.availableTitle", "Update Available")
+        case .failed:
+            return text("settings.updates.failedTitle", "Update Check Failed")
+        }
+    }
+
+    private var updateTitleColor: Color {
+        switch model.updates.state {
+        case .available, .upToDate:
+            return AppTheme.accent
+        case .failed:
+            return AppTheme.danger
+        case .preparing, .idle, .checking:
+            return AppTheme.text
+        }
+    }
+
+    private var updateDetail: String {
+        switch model.updates.state {
+        case .preparing:
+            return text(
+                "settings.updates.preparingDetail",
+                "Checking becomes available once setup finishes."
+            )
+        case .idle:
+            if !model.updates.isAvailable {
+                return text("update.error.unavailable", "Updates aren't available in this build.")
+            }
+            return model.updates.installedVersionDescription
+        case .checking:
+            return model.updates.installedVersionDescription
+        case .upToDate:
+            return String(
+                format: text(
+                    "settings.updates.upToDateDetail",
+                    "Bufer %@ is the latest version."
+                ),
+                model.updates.installedVersion
+            )
+        case let .available(version):
+            return String(
+                format: text(
+                    "settings.updates.availableDetail",
+                    "Version %@ is ready to install."
+                ),
+                version
+            )
+        case let .failed(message):
+            return message
+        }
+    }
+
+    // MARK: - Footer
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Text(AppMetadata.menuHeader)
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textFaint)
+
+            Spacer()
+
+            Button(text("settings.footer.quit", "Quit Bufer")) {
+                onQuit()
+            }
+            .buttonStyle(QuietQuitButtonStyle())
+            .accessibilityIdentifier("settings.quit")
+            .accessibilityLabel(Text(text("settings.footer.quit", "Quit Bufer")))
+        }
+        .padding(.horizontal, 16)
+        .frame(height: PopoverLayout.footerHeight)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(AppTheme.hairline)
+                .frame(height: 1)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(AppTheme.textSoft)
+    }
+
+    private var cardDivider: some View {
+        Rectangle()
+            .fill(AppTheme.hairline)
+            .frame(height: 1)
+            .padding(.horizontal, 10)
+    }
+
+    private func text(_ key: String, _ fallback: String) -> String {
+        appLocalized(key, fallback: fallback)
+    }
+}

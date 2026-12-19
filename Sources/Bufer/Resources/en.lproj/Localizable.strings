@@ -73,9 +73,11 @@
 
 /* Settings popover */
 
+"settings.appName" = "Bufer";
 "settings.title" = "Settings";
 "settings.subtitle" = "Clipboard history in your menu bar";
 "settings.openHistory" = "Open History";
+"settings.saveError" = "Couldn't save settings.";
 
 "settings.tracking.section" = "Tracking";
 "settings.tracking.pause" = "Pause Tracking";

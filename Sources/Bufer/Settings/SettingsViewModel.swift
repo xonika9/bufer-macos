@@ -1,0 +1,447 @@
+import AppKit
+import BuferCore
+import Foundation
+import Observation
+
+@MainActor
+protocol URLOpening: AnyObject {
+    @discardableResult
+    func open(_ url: URL) -> Bool
+}
+
+@MainActor
+final class SystemURLOpener: URLOpening {
+    private let workspace: NSWorkspace
+
+    init(workspace: NSWorkspace = .shared) {
+        self.workspace = workspace
+    }
+
+    @discardableResult
+    func open(_ url: URL) -> Bool {
+        workspace.open(url)
+    }
+}
+
+@Observable
+@MainActor
+final class SettingsViewModel {
+    private(set) var config: BuferConfig
+    private(set) var isTrackingPaused: Bool
+    private(set) var pasteboardAccessState: PasteboardAccessState
+    private(set) var hotkey: HotkeyDescriptor
+    private(set) var hotkeyState: HotkeyManager.RegistrationState
+    private(set) var isAccessibilityGranted: Bool
+    private(set) var historyLimit: HistoryLimitOption
+    private(set) var retentionPeriod: RetentionPeriodOption
+    private(set) var excludedApps: [ExcludedApp]
+    private(set) var appearance: AppearanceMode
+    private(set) var loginItemStatus: LoginItemController.Status
+    private(set) var loginItemErrorMessage: String?
+    private(set) var excludedAppErrorMessage: String?
+    private(set) var configErrorMessage: String?
+
+    let updates: UpdateViewModel
+
+    @ObservationIgnored var onTrackingPausedChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onHistoryCleared: (() -> Void)?
+    @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
+    @ObservationIgnored var onOpenHistory: (() -> Void)?
+
+    @ObservationIgnored private let configStore: BuferConfigStore
+    @ObservationIgnored private let historyStore: HistoryStore
+    @ObservationIgnored private let monitor: ClipboardMonitor
+    @ObservationIgnored private let hotkeyManager: HotkeyManager
+    @ObservationIgnored private let accessibilityChecker: any AccessibilityTrustChecking
+    @ObservationIgnored private let urlOpener: any URLOpening
+    @ObservationIgnored private let loginItem: LoginItemController
+
+    init(
+        configStore: BuferConfigStore,
+        historyStore: HistoryStore,
+        monitor: ClipboardMonitor,
+        hotkeyManager: HotkeyManager,
+        accessibilityChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
+        urlOpener: any URLOpening = SystemURLOpener(),
+        loginItem: LoginItemController = LoginItemController(),
+        updates: UpdateViewModel = UpdateViewModel()
+    ) {
+        self.configStore = configStore
+        self.historyStore = historyStore
+        self.monitor = monitor
+        self.hotkeyManager = hotkeyManager
+        self.accessibilityChecker = accessibilityChecker
+        self.urlOpener = urlOpener
+        self.loginItem = loginItem
+        self.updates = updates
+
+        let loadedConfig = configStore.load()
+        config = loadedConfig
+        isTrackingPaused = loadedConfig.isTrackingPaused
+        pasteboardAccessState = monitor.accessState
+        hotkey = loadedConfig.hotkey
+        hotkeyState = hotkeyManager.state
+        isAccessibilityGranted = accessibilityChecker.isTrusted
+        historyLimit = loadedConfig.historyLimit
+        retentionPeriod = loadedConfig.retentionPeriod
+        excludedApps = loadedConfig.excludedApps
+        appearance = loadedConfig.appearanceMode
+        loginItemStatus = loginItem.status
+        loginItemErrorMessage = nil
+        excludedAppErrorMessage = nil
+        configErrorMessage = nil
+
+        monitor.config = loadedConfig
+        if loadedConfig.isTrackingPaused {
+            monitor.pause()
+        } else if monitor.isPaused {
+            monitor.resume()
+        }
+
+        let previousAccessHandler = monitor.onAccessStateChanged
+        monitor.onAccessStateChanged = { [weak self] state in
+            self?.pasteboardAccessState = state
+            previousAccessHandler?(state)
+        }
+
+        hotkeyManager.onStateChange = { [weak self] state in
+            self?.hotkeyState = state
+        }
+        if hotkeyManager.state == .unregistered {
+            hotkeyManager.register(loadedConfig.hotkey)
+        }
+        hotkeyState = hotkeyManager.state
+    }
+
+    convenience init(
+        configStore: BuferConfigStore = BuferConfigStore(),
+        accessibilityChecker: any AccessibilityTrustChecking = SystemAccessibilityTrustChecker(),
+        urlOpener: any URLOpening = SystemURLOpener(),
+        loginItem: LoginItemController = LoginItemController(),
+        updates: UpdateViewModel = UpdateViewModel()
+    ) {
+        let loadedConfig = configStore.load()
+        let historyStore = HistoryStore()
+        let monitor = ClipboardMonitor(store: historyStore, config: loadedConfig)
+        let hotkeyManager = HotkeyManager()
+        self.init(
+            configStore: configStore,
+            historyStore: historyStore,
+            monitor: monitor,
+            hotkeyManager: hotkeyManager,
+            accessibilityChecker: accessibilityChecker,
+            urlOpener: urlOpener,
+            loginItem: loginItem,
+            updates: updates
+        )
+    }
+
+    // MARK: - Derived state
+
+    var pasteboardAccessNeedsAttention: Bool {
+        pasteboardAccessState == .requiresApproval || pasteboardAccessState == .denied
+    }
+
+    var launchAtLogin: Bool {
+        loginItemStatus == .enabled || loginItemStatus == .requiresApproval
+    }
+
+    var loginItemRequiresApproval: Bool {
+        loginItemStatus == .requiresApproval
+    }
+
+    var canLaunchAtLogin: Bool {
+        loginItemStatus != .unavailable
+    }
+
+    var canCheckForUpdates: Bool {
+        updates.canCheck
+    }
+
+    var hotkeyStatusMessage: String? {
+        switch hotkeyState {
+        case .unregistered:
+            return appLocalized("settings.shortcut.notRegistered", fallback: "Not registered")
+        case let .registered(descriptor):
+            return String(
+                format: appLocalized("settings.shortcut.registered", fallback: "Active: %@"),
+                descriptor.displayString
+            )
+        case .conflict:
+            return appLocalized(
+                "settings.shortcut.conflict",
+                fallback: "This shortcut is already taken by another app. Choose another."
+            )
+        case .disallowedBySystem:
+            return appLocalized(
+                "settings.shortcut.disallowed",
+                fallback: "macOS did not allow this shortcut. Choose another."
+            )
+        case .failed:
+            return appLocalized(
+                "settings.shortcut.failed",
+                fallback: "Could not register the shortcut."
+            )
+        }
+    }
+
+    var hotkeyStatusIsError: Bool {
+        switch hotkeyState {
+        case .conflict, .disallowedBySystem, .failed:
+            return true
+        case .registered, .unregistered:
+            return false
+        }
+    }
+
+    // MARK: - Tracking
+
+    func setTrackingPaused(_ paused: Bool) {
+        guard paused != isTrackingPaused else {
+            return
+        }
+        var updated = config
+        updated.isTrackingPaused = paused
+        guard persist(updated) else {
+            return
+        }
+        isTrackingPaused = paused
+        monitor.config = config
+        if paused {
+            monitor.pause()
+        } else {
+            monitor.resume()
+        }
+        onTrackingPausedChanged?(paused)
+    }
+
+    func toggleTrackingPause() {
+        setTrackingPaused(!isTrackingPaused)
+    }
+
+    // MARK: - Global shortcut
+
+    func updateHotkey(_ descriptor: HotkeyDescriptor) {
+        let state = hotkeyManager.register(descriptor)
+        hotkeyState = state
+        guard case let .registered(active) = state, active == descriptor else {
+            return
+        }
+        hotkey = descriptor
+        var updated = config
+        updated.hotkey = descriptor
+        _ = persist(updated)
+    }
+
+    func resetHotkeyToDefault() {
+        let state = hotkeyManager.resetToDefault()
+        hotkeyState = state
+        guard case let .registered(active) = state, active == .default else {
+            return
+        }
+        hotkey = .default
+        var updated = config
+        updated.hotkey = .default
+        _ = persist(updated)
+    }
+
+    // MARK: - Permissions
+
+    func refreshPermissions() {
+        isAccessibilityGranted = accessibilityChecker.isTrusted
+        pasteboardAccessState = monitor.accessState
+    }
+
+    func openAccessibilitySettings() {
+        _ = urlOpener.open(AccessibilitySettingsLink.url)
+    }
+
+    // MARK: - History and storage
+
+    func setHistoryLimit(_ option: HistoryLimitOption) {
+        guard option != historyLimit else {
+            return
+        }
+        var updated = config
+        updated.historyLimit = option
+        guard persist(updated) else {
+            return
+        }
+        historyLimit = option
+        monitor.config = config
+        _ = try? historyStore.applyRetention(config: config)
+    }
+
+    func setRetentionPeriod(_ option: RetentionPeriodOption) {
+        guard option != retentionPeriod else {
+            return
+        }
+        var updated = config
+        updated.retentionPeriod = option
+        guard persist(updated) else {
+            return
+        }
+        retentionPeriod = option
+        monitor.config = config
+        _ = try? historyStore.applyRetention(config: config)
+    }
+
+    @discardableResult
+    func clearUnpinnedHistory() -> Int {
+        let removed: Int
+        do {
+            removed = try historyStore.clearUnpinned()
+        } catch {
+            return 0
+        }
+        onHistoryCleared?()
+        return removed
+    }
+
+    // MARK: - Excluded applications
+
+    @discardableResult
+    func addExcludedApp(bundleIdentifier: String, displayName: String) -> Bool {
+        let identifier = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !identifier.isEmpty else {
+            return false
+        }
+        let key = identifier.lowercased()
+        if excludedApps.contains(where: { $0.bundleIdentifier.lowercased() == key }) {
+            excludedAppErrorMessage = appLocalized(
+                "settings.excluded.duplicate",
+                fallback: "This application is already in the list."
+            )
+            return false
+        }
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmedName.isEmpty ? identifier : trimmedName
+        var updated = config
+        updated.excludedApps.append(
+            ExcludedApp(bundleIdentifier: identifier, displayName: resolvedName)
+        )
+        updated.excludedApps = BuferConfig.normalizedExcludedApps(updated.excludedApps)
+        guard persist(updated) else {
+            return false
+        }
+        excludedApps = config.excludedApps
+        excludedAppErrorMessage = nil
+        monitor.config = config
+        return true
+    }
+
+    func removeExcludedApp(bundleIdentifier: String) {
+        let key = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else {
+            return
+        }
+        let remaining = excludedApps.filter { $0.bundleIdentifier.lowercased() != key }
+        guard remaining.count != excludedApps.count else {
+            return
+        }
+        var updated = config
+        updated.excludedApps = remaining
+        guard persist(updated) else {
+            return
+        }
+        excludedApps = config.excludedApps
+        excludedAppErrorMessage = nil
+        monitor.config = config
+    }
+
+    func resetExcludedAppsToDefault() {
+        var updated = config
+        updated.excludedApps = BuferConfig.defaultExcludedApps
+        guard persist(updated) else {
+            return
+        }
+        excludedApps = config.excludedApps
+        excludedAppErrorMessage = nil
+        monitor.config = config
+    }
+
+    // MARK: - Appearance
+
+    func setAppearance(_ mode: AppearanceMode) {
+        guard mode != appearance else {
+            return
+        }
+        var updated = config
+        updated.appearanceMode = mode
+        guard persist(updated) else {
+            return
+        }
+        appearance = mode
+        onAppearanceChanged?(mode)
+    }
+
+    // MARK: - Launch at Login
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        loginItemErrorMessage = nil
+        do {
+            try loginItem.setEnabled(enabled)
+        } catch {
+            loginItemErrorMessage = loginItemErrorMessage(for: error, enabling: enabled)
+        }
+        refreshLoginItemStatus()
+    }
+
+    func refreshLoginItemStatus() {
+        let status = loginItem.status
+        if loginItemStatus != status {
+            loginItemStatus = status
+        }
+    }
+
+    func openLoginItemSettings() {
+        loginItem.openSystemSettings()
+    }
+
+    // MARK: - Updates
+
+    func checkForUpdates() {
+        updates.checkForUpdates()
+    }
+
+    // MARK: - Navigation
+
+    func openHistory() {
+        onOpenHistory?()
+    }
+
+    // MARK: - Persistence
+
+    @discardableResult
+    private func persist(_ updated: BuferConfig) -> Bool {
+        do {
+            try configStore.save(updated)
+            config = updated.normalized()
+            configErrorMessage = nil
+            return true
+        } catch {
+            configErrorMessage = appLocalized(
+                "settings.saveError",
+                fallback: "Couldn't save settings."
+            )
+            return false
+        }
+    }
+
+    private func loginItemErrorMessage(for error: Error, enabling: Bool) -> String {
+        if let loginItemError = error as? LoginItemError,
+           let description = loginItemError.errorDescription {
+            return description
+        }
+        if enabling {
+            return appLocalized(
+                "loginItem.error.enableFailed",
+                fallback: "Couldn't enable launch at login."
+            )
+        }
+        return appLocalized(
+            "loginItem.error.disableFailed",
+            fallback: "Couldn't disable launch at login."
+        )
+    }
+}
