@@ -337,6 +337,519 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertNil(oversizedImg.previewImageData)
     }
 
+    func testCancelFetchMetadataDuringBlockingInitialDNSReturnsNilQuicklyWithoutDoubleResume() async throws {
+        let dnsEntered = DispatchSemaphore(value: 0)
+        let releaseDNS = DispatchSemaphore(value: 0)
+        defer { releaseDNS.signal() }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { _ in
+            .response(statusCode: 200, mimeType: "text/html", chunks: [Data("<head><title>Never</title></head>".utf8)])
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in
+                dnsEntered.signal()
+                _ = releaseDNS.wait(timeout: .now() + 5)
+                return ["93.184.216.34"]
+            }
+        )
+
+        let task = Task {
+            await fetcher.fetchMetadata(for: "https://blocking-dns.example.com/page")
+        }
+
+        XCTAssertEqual(dnsEntered.wait(timeout: .now() + 2), .success, "Expected blocking DNS stub to be invoked")
+        let cancelStart = ProcessInfo.processInfo.systemUptime
+        task.cancel()
+        let result = await task.value
+        let elapsed = ProcessInfo.processInfo.systemUptime - cancelStart
+
+        XCTAssertNil(result)
+        XCTAssertLessThan(elapsed, 0.2, "Cancelled fetch waited \(elapsed)s instead of returning immediately")
+
+        // Release blocked DNS thread and verify late resolution does not double-resume.
+        releaseDNS.signal()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(fetcher.redirectDelegate.preCancelledTaskCount, 0)
+    }
+
+    func testCancelFetchMetadataDuringBlockingDelegateDNSReturnsNilQuicklyWithoutDoubleResume() async throws {
+        let responseDNSEntered = DispatchSemaphore(value: 0)
+        let releaseResponseDNS = DispatchSemaphore(value: 0)
+        let redirectDNSEntered = DispatchSemaphore(value: 0)
+        let releaseRedirectDNS = DispatchSemaphore(value: 0)
+        defer {
+            releaseResponseDNS.signal()
+            releaseRedirectDNS.signal()
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.absoluteString {
+            case "https://resp-block.example.com/page":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Blocked Response</title></head></html>".utf8)]
+                )
+            case "https://redir-start.example.com/go":
+                return .redirect(to: "https://redir-slow.example.com/target")
+            case "https://redir-slow.example.com/target":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Blocked Redirect</title></head></html>".utf8)]
+                )
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        // 1) Block during SafeRedirectDelegate didReceive response (cache disabled so 2nd lookup runs)
+        let responseCalls = LockedCounter()
+        let responseFetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { host in
+                if host == "resp-block.example.com" {
+                    let callNumber = responseCalls.increment()
+                    if callNumber == 2 {
+                        responseDNSEntered.signal()
+                        _ = releaseResponseDNS.wait(timeout: .now() + 5)
+                    }
+                }
+                return ["93.184.216.34"]
+            },
+            dnsCacheTTLSeconds: 0
+        )
+
+        let responseTask = Task {
+            await responseFetcher.fetchMetadata(for: "https://resp-block.example.com/page")
+        }
+        XCTAssertEqual(responseDNSEntered.wait(timeout: .now() + 2), .success)
+        let responseCancelStart = ProcessInfo.processInfo.systemUptime
+        responseTask.cancel()
+        let responseResult = await responseTask.value
+        let responseElapsed = ProcessInfo.processInfo.systemUptime - responseCancelStart
+
+        XCTAssertNil(responseResult)
+        XCTAssertLessThan(responseElapsed, 0.2)
+        releaseResponseDNS.signal()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(responseFetcher.redirectDelegate.preCancelledTaskCount, 0)
+
+        // 2) Block during SafeRedirectDelegate willPerformHTTPRedirection
+        let redirectFetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { host in
+                if host == "redir-slow.example.com" {
+                    redirectDNSEntered.signal()
+                    _ = releaseRedirectDNS.wait(timeout: .now() + 5)
+                }
+                return ["93.184.216.34"]
+            }
+        )
+
+        let redirectTask = Task {
+            await redirectFetcher.fetchMetadata(for: "https://redir-start.example.com/go")
+        }
+        XCTAssertEqual(redirectDNSEntered.wait(timeout: .now() + 2), .success)
+        let redirectCancelStart = ProcessInfo.processInfo.systemUptime
+        redirectTask.cancel()
+        let redirectResult = await redirectTask.value
+        let redirectElapsed = ProcessInfo.processInfo.systemUptime - redirectCancelStart
+
+        XCTAssertNil(redirectResult)
+        XCTAssertLessThan(redirectElapsed, 0.2)
+        releaseRedirectDNS.signal()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(redirectFetcher.redirectDelegate.preCancelledTaskCount, 0)
+    }
+
+    func testConcurrentDNSLookupsRespectConcurrencyCapAndPositiveCache() async throws {
+        let tracker = ConcurrencyTracker()
+        let faviconPNG = makeTestPNG(width: 16, height: 16)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.absoluteString {
+            case "https://cached.example.com/deep/page":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<html><head><title>Cached Host</title><link rel="icon" href="/favicon.png"></head></html>"#.utf8)]
+                )
+            case "https://cached.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Root</title></head></html>".utf8)]
+                )
+            case "https://cached.example.com/favicon.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [faviconPNG])
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { host in
+                tracker.enter(host: host)
+                defer { tracker.leave() }
+                if host == "flaky-private.example.com" {
+                    return tracker.lookupCount(for: host) == 1 ? ["127.0.0.1"] : ["93.184.216.34"]
+                }
+                Thread.sleep(forTimeInterval: 0.03)
+                return ["93.184.216.34"]
+            }
+        )
+
+        let totalLookups = 12
+        let results = await withTaskGroup(of: Bool.self) { group in
+            for idx in 0..<totalLookups {
+                let url = URL(string: "https://host-\(idx).example.com/path")!
+                group.addTask {
+                    await fetcher.dnsResolver.isSafePublicURLAsync(url)
+                }
+            }
+            var collected: [Bool] = []
+            for await result in group {
+                collected.append(result)
+            }
+            return collected
+        }
+
+        XCTAssertEqual(results.count, totalLookups)
+        XCTAssertTrue(results.allSatisfy { $0 })
+        XCTAssertLessThanOrEqual(
+            tracker.maxConcurrent,
+            LinkMetadataFetcher.maxConcurrentDNSLookups,
+            "Observed \(tracker.maxConcurrent) concurrent DNS lookups exceeding cap \(LinkMetadataFetcher.maxConcurrentDNSLookups)"
+        )
+        XCTAssertGreaterThanOrEqual(tracker.maxConcurrent, 2)
+
+        // Same-host page + didReceive response + fallback root + favicon should resolve DNS only once.
+        let metadataResult = await fetcher.fetchMetadata(for: "https://cached.example.com/deep/page")
+        let metadata = try XCTUnwrap(metadataResult)
+        XCTAssertEqual(metadata.pageTitle, "Cached Host")
+        XCTAssertNotNil(metadata.faviconData)
+        XCTAssertEqual(tracker.lookupCount(for: "cached.example.com"), 1)
+
+        // Negative/private lookup must not be cached.
+        let flakyURL = try XCTUnwrap(URL(string: "https://flaky-private.example.com/"))
+        let firstCheck = await fetcher.dnsResolver.isSafePublicURLAsync(flakyURL)
+        let secondCheck = await fetcher.dnsResolver.isSafePublicURLAsync(flakyURL)
+        XCTAssertFalse(firstCheck)
+        XCTAssertTrue(secondCheck)
+        XCTAssertEqual(tracker.lookupCount(for: "flaky-private.example.com"), 2)
+    }
+
+    func testDNSTimeoutAndPositiveCacheTTLExpiryAndEviction() async throws {
+        // 1) Bounded timeout returns false promptly without hanging for full DNS block.
+        let releaseSlow = DispatchSemaphore(value: 0)
+        defer { releaseSlow.signal() }
+        let timeoutResolver = DNSSafetyResolver(
+            resolveHostAddresses: { _ in
+                _ = releaseSlow.wait(timeout: .now() + 3)
+                return ["93.184.216.34"]
+            },
+            timeoutSeconds: 0.08,
+            cacheTTLSeconds: 8
+        )
+        let timeoutURL = try XCTUnwrap(URL(string: "https://timeout.example.com/"))
+        let start = ProcessInfo.processInfo.systemUptime
+        let timedOutSafe = await timeoutResolver.isSafePublicURLAsync(timeoutURL)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertFalse(timedOutSafe)
+        XCTAssertLessThan(elapsed, 0.5)
+        releaseSlow.signal()
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        // 2) Positive cache respects TTL expiry and maxCacheEntries eviction.
+        final class FakeClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var current: TimeInterval = 100
+            func now() -> TimeInterval { lock.withLock { current } }
+            func advance(by delta: TimeInterval) { lock.withLock { current += delta } }
+        }
+        let clock = FakeClock()
+        let counts = ConcurrencyTracker()
+        let cacheResolver = DNSSafetyResolver(
+            resolveHostAddresses: { host in
+                counts.enter(host: host)
+                defer { counts.leave() }
+                return ["93.184.216.34"]
+            },
+            timeoutSeconds: 2,
+            cacheTTLSeconds: 5,
+            maxConcurrentLookups: 4,
+            maxCacheEntries: 2,
+            now: { clock.now() }
+        )
+
+        let urlA = try XCTUnwrap(URL(string: "https://a.cache.example.com/"))
+        let urlB = try XCTUnwrap(URL(string: "https://b.cache.example.com/"))
+        let urlC = try XCTUnwrap(URL(string: "https://c.cache.example.com/"))
+
+        let a1 = await cacheResolver.isSafePublicURLAsync(urlA)
+        clock.advance(by: 1)
+        let b1 = await cacheResolver.isSafePublicURLAsync(urlB)
+        let a2 = await cacheResolver.isSafePublicURLAsync(urlA) // cache hit
+        XCTAssertTrue(a1 && b1 && a2)
+        XCTAssertEqual(counts.lookupCount(for: "a.cache.example.com"), 1)
+        XCTAssertEqual(counts.lookupCount(for: "b.cache.example.com"), 1)
+
+        // Inserting C evicts oldest entry (A) when maxCacheEntries == 2.
+        clock.advance(by: 1)
+        let c1 = await cacheResolver.isSafePublicURLAsync(urlC)
+        let a3 = await cacheResolver.isSafePublicURLAsync(urlA) // evicted -> re-resolved
+        XCTAssertTrue(c1 && a3)
+        XCTAssertEqual(counts.lookupCount(for: "a.cache.example.com"), 2)
+
+        // Advancing past TTL expires remaining cached entries.
+        clock.advance(by: 10)
+        let c2 = await cacheResolver.isSafePublicURLAsync(urlC)
+        XCTAssertTrue(c2)
+        XCTAssertEqual(counts.lookupCount(for: "c.cache.example.com"), 2)
+    }
+
+    func testPostCompletionCancelDoesNotGrowPreCancelledTaskIDs() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { _ in
+            .response(
+                statusCode: 200,
+                mimeType: "text/html",
+                chunks: [Data("<html><head><title>OK</title></head></html>".utf8)]
+            )
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let resolver = DNSSafetyResolver(resolveHostAddresses: { _ in ["93.184.216.34"] })
+        let delegate = SafeRedirectDelegate(dnsResolver: resolver)
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 2
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: delegateQueue)
+        defer { session.invalidateAndCancel() }
+
+        let url = try XCTUnwrap(URL(string: "https://post-cancel.example.com/"))
+
+        // 1) Completed real tasks cancelled post-completion must not leak into preCancelledTaskIDs.
+        for _ in 0..<20 {
+            let task = session.dataTask(with: URLRequest(url: url))
+            let payload = await withCheckedContinuation { continuation in
+                let shouldResume = delegate.register(
+                    task: task,
+                    originalURL: url,
+                    maxBytes: 4096,
+                    stopAtEndHead: true,
+                    continuation: continuation
+                )
+                if shouldResume {
+                    task.resume()
+                }
+            }
+            XCTAssertNotNil(payload)
+            delegate.cancel(task: task)
+            delegate.cancel(task: task)
+        }
+        XCTAssertEqual(delegate.preCancelledTaskCount, 0)
+
+        // 2) Synthetic completion without task.resume() followed by cancel must also not leak.
+        let syntheticTask = session.dataTask(with: URLRequest(url: url))
+        let syntheticPayload = await withCheckedContinuation { continuation in
+            _ = delegate.register(
+                task: syntheticTask,
+                originalURL: url,
+                maxBytes: 4096,
+                stopAtEndHead: true,
+                continuation: continuation
+            )
+            delegate.urlSession(session, task: syntheticTask, didCompleteWithError: URLError(.cancelled))
+        }
+        XCTAssertNil(syntheticPayload)
+        delegate.cancel(task: syntheticTask)
+        delegate.cancel(task: syntheticTask)
+        XCTAssertEqual(delegate.preCancelledTaskCount, 0)
+
+        // 3) Pre-registration cancel is consumed on register and subsequent cancels do not re-insert it.
+        let preCancelledTask = session.dataTask(with: URLRequest(url: url))
+        delegate.cancel(task: preCancelledTask)
+        XCTAssertEqual(delegate.preCancelledTaskCount, 1)
+        let preCancelledPayload = await withCheckedContinuation { continuation in
+            let shouldResume = delegate.register(
+                task: preCancelledTask,
+                originalURL: url,
+                maxBytes: 4096,
+                stopAtEndHead: true,
+                continuation: continuation
+            )
+            XCTAssertFalse(shouldResume)
+        }
+        XCTAssertNil(preCancelledPayload)
+        XCTAssertEqual(delegate.preCancelledTaskCount, 0)
+        delegate.cancel(task: preCancelledTask)
+        XCTAssertEqual(delegate.preCancelledTaskCount, 0)
+    }
+
+    func testHTMLParserHandlesFakeEndHeadSelfClosingUnquotedAttrsTitleEdgeCasesAndEntities() async throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://example.com/article"))
+        let html = """
+        <!doctype html>
+        <html>
+          <head>
+            <script>const s = "</head>";</script>
+            <!-- </head> <meta property="og:title" content="Commented"> -->
+            <style>/* </head> */</style>
+            <meta property="og:title" content="Real &LAQUO;Title&RAQUO; &COPY; &AMP; 2026">
+            <link rel=icon href=/favicon.png/>
+            <link rel=apple-touch-icon href=/assets/apple-icon.png/>
+          </head>
+          <body><meta property="og:title" content="Body Title"></body>
+        </html>
+        """
+        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        XCTAssertEqual(parsed.title, "Real «Title» © & 2026")
+        XCTAssertEqual(
+            parsed.faviconURLs.map(\.absoluteString),
+            [
+                "https://example.com/assets/apple-icon.png",
+                "https://example.com/favicon.png",
+                "https://example.com/favicon.ico"
+            ]
+        )
+
+        // <title-bar> must not match <title>, and </title > with spaces must be accepted.
+        let titleHTML = """
+        <html><head>
+          <title-bar>Wrong Custom Element</title-bar>
+          <title/>
+          <title lang="en">  Actual\n\tDocument   &laquo;Title&raquo; &copy; </title >
+        </head></html>
+        """
+        let parsedTitle = LinkMetadataFetcher.parseHTMLMetadata(titleHTML, baseURL: baseURL)
+        XCTAssertEqual(parsedTitle.title, "Actual Document «Title» ©")
+
+        let onlyCustomTitleHTML = "<html><head><title-bar>Only Custom</title-bar></head></html>"
+        XCTAssertNil(LinkMetadataFetcher.parseHTMLMetadata(onlyCustomTitleHTML, baseURL: baseURL).title)
+
+        // End-to-end streaming check: chunked <script>const s="</head>";</script> must not stop stream early.
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { request in
+            if request.url?.absoluteString == "https://script-head.example.com/page" {
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [
+                        Data(#"<html><head><script>const s="</head>";</script>"#.utf8),
+                        Data(#"<meta property="og:title" content="Streamed After Fake End Head"><link rel=icon href=/favicon.png/></head><body></body></html>"#.utf8)
+                    ]
+                )
+            }
+            return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+        let streamedResult = await fetcher.fetchMetadata(for: "https://script-head.example.com/page")
+        let streamed = try XCTUnwrap(streamedResult)
+        XCTAssertEqual(streamed.pageTitle, "Streamed After Fake End Head")
+    }
+
+    func testDecodeHTMLStringSniffsWindows1251WithoutHTTPCharsetHeader() async throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://cyrillic.example.ru/news"))
+        let metaCharsetHTML = """
+        <!doctype html>
+        <html>
+          <head>
+            <meta charset="windows-1251">
+            <title>Привет, &laquo;Буфер&raquo; &copy; 2026</title>
+          </head>
+          <body>Текст страницы</body>
+        </html>
+        """
+        let cp1251Data = try XCTUnwrap(metaCharsetHTML.data(using: .windowsCP1251))
+        let decoded = try XCTUnwrap(LinkMetadataFetcher.decodeHTMLString(from: cp1251Data, encodingName: nil))
+        let parsed = LinkMetadataFetcher.parseHTMLMetadata(decoded, baseURL: baseURL)
+        XCTAssertEqual(parsed.title, "Привет, «Буфер» © 2026")
+
+        let httpEquivHTML = """
+        <html>
+          <head>
+            <meta http-equiv="Content-Type" content="text/html; charset=windows-1251">
+            <meta property="og:title" content="Новости дня — Кириллица">
+          </head>
+        </html>
+        """
+        let httpEquivData = try XCTUnwrap(httpEquivHTML.data(using: .windowsCP1251))
+        let decodedEquiv = try XCTUnwrap(LinkMetadataFetcher.decodeHTMLString(from: httpEquivData, encodingName: nil))
+        XCTAssertEqual(
+            LinkMetadataFetcher.parseHTMLMetadata(decodedEquiv, baseURL: baseURL).title,
+            "Новости дня — Кириллица"
+        )
+
+        // End-to-end via MockLinkURLProtocol without HTTP charset parameter.
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { request in
+            if request.url?.absoluteString == "https://cyrillic.example.ru/news" {
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [cp1251Data])
+            }
+            return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+        let fetchedResult = await fetcher.fetchMetadata(for: "https://cyrillic.example.ru/news")
+        let fetched = try XCTUnwrap(fetchedResult)
+        XCTAssertEqual(fetched.pageTitle, "Привет, «Буфер» © 2026")
+    }
+
+    func testMultibyteUTF8TruncationEnforcesByteLimitWithoutCorruptingCharacters() throws {
+        // 1,100,000 Cyrillic chars = 2,200,000 UTF-8 bytes (> 2,097,152 maxLinkHTMLBytes),
+        // while Character count (1,100,000) is smaller than maxLinkHTMLBytes.
+        let baseURL = try XCTUnwrap(URL(string: "https://utf8.example.com/page"))
+        let cyrillicPadding = String(repeating: "Я", count: 1_100_000)
+        let oversizedHTML = """
+        <html><head><title>Early Title</title><!-- \(cyrillicPadding) --><meta property="og:title" content="Past Byte Cap"></head></html>
+        """
+        XCTAssertGreaterThan(oversizedHTML.utf8.count, BuferConstants.maxLinkHTMLBytes)
+        XCTAssertLessThan(oversizedHTML.count, BuferConstants.maxLinkHTMLBytes)
+
+        let truncated = LinkMetadataFetcher.prefixUTF8Bytes(oversizedHTML, maxBytes: BuferConstants.maxLinkHTMLBytes)
+        XCTAssertLessThanOrEqual(truncated.utf8.count, BuferConstants.maxLinkHTMLBytes)
+        XCTAssertFalse(truncated.contains("\u{FFFD}"))
+
+        // Because the og:title lies past the 2 MB UTF-8 byte boundary, parser falls back to <title>.
+        let parsed = LinkMetadataFetcher.parseHTMLMetadata(oversizedHTML, baseURL: baseURL)
+        XCTAssertEqual(parsed.title, "Early Title")
+
+        // Mid-scalar cut checks for 2-byte, 3-byte, and 4-byte UTF-8 sequences.
+        let mixed = "AЯ中🚀Z" // 1 + 2 + 3 + 4 + 1 = 11 UTF-8 bytes
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 1), "A")
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 2), "A")
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 3), "AЯ")
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 5), "AЯ")
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 6), "AЯ中")
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 9), "AЯ中")
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 10), "AЯ中🚀")
+        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 11), mixed)
+    }
+
     private func makeTinyFakeHeaderPNG(width: UInt32, height: UInt32) -> Data {
         var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         var ihdr = Data()
@@ -563,4 +1076,47 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() -> Int {
+        lock.withLock {
+            value += 1
+            return value
+        }
+    }
+}
+
+private final class ConcurrencyTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = 0
+    private var maxActive = 0
+    private var countsByHost: [String: Int] = [:]
+
+    var maxConcurrent: Int {
+        lock.withLock { maxActive }
+    }
+
+    func enter(host: String) {
+        lock.withLock {
+            active += 1
+            if active > maxActive {
+                maxActive = active
+            }
+            countsByHost[host, default: 0] += 1
+        }
+    }
+
+    func leave() {
+        lock.withLock {
+            active -= 1
+        }
+    }
+
+    func lookupCount(for host: String) -> Int {
+        lock.withLock { countsByHost[host, default: 0] }
+    }
 }
