@@ -67,6 +67,7 @@ struct HistoryActionItem: Identifiable, Equatable {
     let isDestructive: Bool
     let group: HistoryActionGroup
     let usesTargetAppIcon: Bool
+    let searchKeywords: [String]
 
     init(
         kind: HistoryActionKind,
@@ -75,7 +76,8 @@ struct HistoryActionItem: Identifiable, Equatable {
         shortcutKeys: [String],
         isDestructive: Bool,
         group: HistoryActionGroup = .secondary,
-        usesTargetAppIcon: Bool = false
+        usesTargetAppIcon: Bool = false,
+        searchKeywords: [String] = []
     ) {
         self.kind = kind
         self.title = title
@@ -84,6 +86,7 @@ struct HistoryActionItem: Identifiable, Equatable {
         self.isDestructive = isDestructive
         self.group = group
         self.usesTargetAppIcon = usesTargetAppIcon
+        self.searchKeywords = searchKeywords
     }
 
     var id: String {
@@ -294,6 +297,13 @@ final class HistoryViewModel {
             }
         }
     }
+    var targetApplication: TargetApplication? {
+        didSet {
+            if targetApplication != oldValue {
+                invalidateCachedActions()
+            }
+        }
+    }
     var isAccessibilityGranted: Bool {
         didSet {
             if isAccessibilityGranted != oldValue {
@@ -314,7 +324,6 @@ final class HistoryViewModel {
 
     @ObservationIgnored let store: HistoryStore
     @ObservationIgnored let calendar: Calendar
-    @ObservationIgnored var targetApplication: TargetApplication?
     @ObservationIgnored var onOpenSettings: (() -> Void)?
     @ObservationIgnored var itemSharer: any ItemSharing
 
@@ -472,6 +481,10 @@ final class HistoryViewModel {
         return item.title
     }
 
+    var canAutoPaste: Bool {
+        isAccessibilityGranted && targetApplication != nil
+    }
+
     var filteredActions: [HistoryActionItem] {
         _ = actionsCacheVersion
         if isActionsMenuOpen, let cached = cachedFilteredActions {
@@ -487,6 +500,7 @@ final class HistoryViewModel {
             computed = all.filter { action in
                 terms.allSatisfy { term in
                     action.title.localizedStandardContains(term)
+                        || action.searchKeywords.contains { $0.localizedStandardContains(term) }
                 }
             }
         }
@@ -497,7 +511,7 @@ final class HistoryViewModel {
     }
 
     var primaryActionTitle: String {
-        guard isAccessibilityGranted else {
+        guard canAutoPaste else {
             return appLocalized("history.action.copy", fallback: "Copy")
         }
         if let name = targetAppName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
@@ -505,6 +519,22 @@ final class HistoryViewModel {
             return String(format: format, name)
         }
         return appLocalized("actions.paste", fallback: "Paste")
+    }
+
+    var primaryActionHelp: String {
+        if !isAccessibilityGranted {
+            return appLocalized(
+                "history.action.copyHint",
+                fallback: "Grant Accessibility in Settings so Return pastes directly."
+            )
+        }
+        if targetApplication == nil {
+            return appLocalized(
+                "history.action.noTarget",
+                fallback: "No active app to paste into"
+            )
+        }
+        return primaryActionTitle
     }
 
     var availableActions: [HistoryActionItem] {
@@ -543,27 +573,23 @@ final class HistoryViewModel {
             return []
         }
 
-        let pasteTitle: String
-        if isAccessibilityGranted,
-           let name = targetAppName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !name.isEmpty {
-            pasteTitle = String(
-                format: appLocalized("history.action.pasteTo", fallback: "Paste to %@"),
-                name
-            )
-        } else {
-            pasteTitle = appLocalized("actions.paste", fallback: "Paste")
-        }
+        let autoPaste = canAutoPaste
+        let primaryTitle = autoPaste
+            ? primaryActionTitle
+            : appLocalized("actions.copy", fallback: "Copy")
 
         var actions: [HistoryActionItem] = [
             HistoryActionItem(
                 kind: .paste,
-                title: pasteTitle,
-                systemImage: "doc.on.clipboard",
+                title: primaryTitle,
+                systemImage: autoPaste ? "doc.on.clipboard" : "doc.on.doc",
                 shortcutKeys: ["↵"],
                 isDestructive: false,
                 group: .primary,
-                usesTargetAppIcon: true
+                usesTargetAppIcon: autoPaste,
+                searchKeywords: autoPaste
+                    ? ["paste", "insert", "вставить"]
+                    : ["copy", "paste", "clipboard", "копировать", "вставить"]
             )
         ]
 
@@ -571,11 +597,17 @@ final class HistoryViewModel {
             actions.append(
                 HistoryActionItem(
                     kind: .pasteWithoutFormatting,
-                    title: appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting"),
+                    title: autoPaste
+                        ? appLocalized("actions.pastePlainText", fallback: "Paste Without Formatting")
+                        : appLocalized("actions.copyPlainText", fallback: "Copy Without Formatting"),
                     systemImage: "doc.plaintext",
                     shortcutKeys: ["⇧", "↵"],
                     isDestructive: false,
-                    group: .primary
+                    group: .primary,
+                    searchKeywords: [
+                        "plain", "text", "unformatted", "strip", "paste", "copy",
+                        "текст", "без форматирования"
+                    ]
                 )
             )
         }
@@ -584,11 +616,14 @@ final class HistoryViewModel {
             actions.append(
                 HistoryActionItem(
                     kind: .pasteAsPNG,
-                    title: appLocalized("actions.pasteAsPNG", fallback: "Paste as PNG"),
+                    title: autoPaste
+                        ? appLocalized("actions.pasteAsPNG", fallback: "Paste as PNG")
+                        : appLocalized("actions.copyAsPNG", fallback: "Copy as PNG"),
                     systemImage: "photo.on.rectangle",
                     shortcutKeys: ["⇧", "↵"],
                     isDestructive: false,
-                    group: .primary
+                    group: .primary,
+                    searchKeywords: ["png", "image", "paste", "copy", "картинка", "изображение"]
                 )
             )
         }
@@ -596,25 +631,31 @@ final class HistoryViewModel {
         actions.append(
             HistoryActionItem(
                 kind: .pasteAndKeepOpen,
-                title: appLocalized("actions.pasteKeepOpen", fallback: "Paste and Keep Window Open"),
-                systemImage: "doc.on.clipboard",
+                title: autoPaste
+                    ? appLocalized("actions.pasteKeepOpen", fallback: "Paste and Keep Window Open")
+                    : appLocalized("actions.copyKeepOpen", fallback: "Copy and Keep Window Open"),
+                systemImage: autoPaste ? "doc.on.clipboard" : "doc.on.doc",
                 shortcutKeys: ["⌥", "↵"],
                 isDestructive: false,
                 group: .primary,
-                usesTargetAppIcon: true
+                usesTargetAppIcon: autoPaste,
+                searchKeywords: ["keep", "open", "window", "stay", "paste", "copy", "окно", "не закрывать"]
             )
         )
 
-        actions.append(
-            HistoryActionItem(
-                kind: .copy,
-                title: appLocalized("actions.copy", fallback: "Copy"),
-                systemImage: "doc.on.doc",
-                shortcutKeys: ["⌘", "C"],
-                isDestructive: false,
-                group: .primary
+        if autoPaste {
+            actions.append(
+                HistoryActionItem(
+                    kind: .copy,
+                    title: appLocalized("actions.copy", fallback: "Copy"),
+                    systemImage: "doc.on.doc",
+                    shortcutKeys: ["⌘", "C"],
+                    isDestructive: false,
+                    group: .primary,
+                    searchKeywords: ["copy", "clipboard", "копировать"]
+                )
             )
-        )
+        }
 
         if !isAccessibilityGranted {
             actions.append(
@@ -624,7 +665,8 @@ final class HistoryViewModel {
                     systemImage: "hand.raised",
                     shortcutKeys: [],
                     isDestructive: false,
-                    group: .primary
+                    group: .primary,
+                    searchKeywords: ["auto", "paste", "accessibility", "permission", "settings", "автовставка", "доступ"]
                 )
             )
         }
@@ -636,7 +678,8 @@ final class HistoryViewModel {
                 systemImage: "square.and.arrow.up",
                 shortcutKeys: [],
                 isDestructive: false,
-                group: .secondary
+                group: .secondary,
+                searchKeywords: ["share", "send", "airdrop", "поделиться"]
             )
         )
 
@@ -648,7 +691,8 @@ final class HistoryViewModel {
                     systemImage: "number",
                     shortcutKeys: [],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["hex", "color", "copy", "цвет"]
                 )
             )
             actions.append(
@@ -658,7 +702,8 @@ final class HistoryViewModel {
                     systemImage: "paintpalette",
                     shortcutKeys: [],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["rgb", "color", "copy", "цвет"]
                 )
             )
             actions.append(
@@ -668,7 +713,8 @@ final class HistoryViewModel {
                     systemImage: "circle.lefthalf.filled",
                     shortcutKeys: [],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["hsl", "color", "copy", "цвет"]
                 )
             )
             actions.append(
@@ -678,7 +724,8 @@ final class HistoryViewModel {
                     systemImage: "swatchpalette",
                     shortcutKeys: [],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["oklch", "color", "copy", "цвет"]
                 )
             )
         }
@@ -691,7 +738,8 @@ final class HistoryViewModel {
                     systemImage: "pencil.tip.crop.circle",
                     shortcutKeys: ["⇧", "⌘", "A"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["annotate", "preview", "markup", "draw", "image", "просмотр", "разметка"]
                 )
             )
             actions.append(
@@ -701,7 +749,8 @@ final class HistoryViewModel {
                     systemImage: "square.and.arrow.down",
                     shortcutKeys: ["⌘", "S"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["save", "export", "download", "image", "сохранить", "изображение"]
                 )
             )
             actions.append(
@@ -711,7 +760,8 @@ final class HistoryViewModel {
                     systemImage: "text.viewfinder",
                     shortcutKeys: ["⌥", "⌘", "C"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["ocr", "recognize", "text", "image", "scan", "extract", "copy", "текст", "распознать"]
                 )
             )
             actions.append(
@@ -721,7 +771,8 @@ final class HistoryViewModel {
                     systemImage: "qrcode.viewfinder",
                     shortcutKeys: ["⌥", "⇧", "⌘", "C"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["qr", "qrcode", "barcode", "scan", "code", "copy", "код"]
                 )
             )
         }
@@ -733,7 +784,8 @@ final class HistoryViewModel {
                 systemImage: "eye",
                 shortcutKeys: ["⌘", "Y"],
                 isDestructive: false,
-                group: .secondary
+                group: .secondary,
+                searchKeywords: ["quick", "look", "quicklook", "preview", "inspect", "просмотр"]
             )
         )
 
@@ -745,7 +797,8 @@ final class HistoryViewModel {
                     systemImage: "pencil",
                     shortcutKeys: ["⌘", "E"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["edit", "modify", "change", "content", "редактировать", "изменить"]
                 )
             )
         }
@@ -757,7 +810,8 @@ final class HistoryViewModel {
                 systemImage: "character.cursor.ibeam",
                 shortcutKeys: ["⇧", "⌘", "R"],
                 isDestructive: false,
-                group: .secondary
+                group: .secondary,
+                searchKeywords: ["rename", "title", "name", "label", "переименовать", "название"]
             )
         )
 
@@ -770,7 +824,10 @@ final class HistoryViewModel {
                 systemImage: item.isPinned ? "pin.slash" : "pin",
                 shortcutKeys: ["⇧", "⌘", "P"],
                 isDestructive: false,
-                group: .secondary
+                group: .secondary,
+                searchKeywords: item.isPinned
+                    ? ["unpin", "pin", "открепить", "закрепить"]
+                    : ["pin", "favorite", "закрепить"]
             )
         )
 
@@ -782,7 +839,8 @@ final class HistoryViewModel {
                     systemImage: "arrow.up.right.square",
                     shortcutKeys: ["⌘", "O"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["open", "link", "url", "browser", "website", "открыть", "ссылка"]
                 )
             )
         }
@@ -795,7 +853,8 @@ final class HistoryViewModel {
                     systemImage: "envelope",
                     shortcutKeys: ["⌘", "O"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["compose", "email", "mail", "mailto", "send", "письмо", "почта"]
                 )
             )
         }
@@ -808,7 +867,8 @@ final class HistoryViewModel {
                     systemImage: "folder",
                     shortcutKeys: ["⌘", "O"],
                     isDestructive: false,
-                    group: .secondary
+                    group: .secondary,
+                    searchKeywords: ["finder", "reveal", "show", "file", "folder", "показать", "файл"]
                 )
             )
         }
@@ -820,7 +880,8 @@ final class HistoryViewModel {
                 systemImage: "trash",
                 shortcutKeys: ["⌃", "X"],
                 isDestructive: true,
-                group: .destructive
+                group: .destructive,
+                searchKeywords: ["delete", "remove", "trash", "entry", "удалить"]
             )
         )
         actions.append(deleteRecentAction())
@@ -1358,7 +1419,15 @@ final class HistoryViewModel {
         }
         isActionsMenuOpen = false
         actionSearchQuery = ""
-        return await pasteDispatcher.paste(item: item, target: targetApplication)
+        if hasMissingFilePayload(for: item) {
+            showMissingFileBanner()
+            return .failed
+        }
+        let outcome = await pasteDispatcher.paste(item: item, target: targetApplication)
+        if outcome == .failed {
+            showPasteFailedBanner()
+        }
+        return outcome
     }
 
     @discardableResult
@@ -1368,9 +1437,20 @@ final class HistoryViewModel {
         }
         isActionsMenuOpen = false
         actionSearchQuery = ""
+        if hasMissingFilePayload(for: item) {
+            showMissingFileBanner()
+            return .failed
+        }
         let outcome = await pasteDispatcher.pasteAndKeepOpen(item: item, target: targetApplication)
-        if outcome == .copiedOnly {
+        switch outcome {
+        case .pasted:
+            break
+        case .copiedOnly:
             showStatusBanner(appLocalized("history.action.copyDone", fallback: "Copied"))
+        case .cancelled:
+            showStatusBanner(appLocalized("status.paste.copiedManual", fallback: "Copied — paste with ⌘V"))
+        case .failed:
+            showPasteFailedBanner()
         }
         return outcome
     }
@@ -1382,11 +1462,16 @@ final class HistoryViewModel {
         }
         isActionsMenuOpen = false
         actionSearchQuery = ""
-        let shareables = shareableItems(for: item)
-        guard !shareables.isEmpty else {
+        if hasMissingFilePayload(for: item) {
+            showMissingFileBanner()
             return false
         }
-        return itemSharer.share(items: shareables)
+        let shareables = shareableItems(for: item)
+        guard !shareables.isEmpty, itemSharer.share(items: shareables) else {
+            showStatusBanner(appLocalized("status.share.failed", fallback: "Couldn't share item"))
+            return false
+        }
+        return true
     }
 
     func shareableItems(for item: ClipboardItem) -> [Any] {
@@ -1397,9 +1482,7 @@ final class HistoryViewModel {
             }
             return []
         case .file:
-            return item.files.compactMap { file in
-                FileManager.default.fileExists(atPath: file.path) ? URL(fileURLWithPath: file.path) : nil
-            }
+            return existingFileURLs(for: item)
         case .link:
             if let raw = item.urlString ?? item.plainText, let url = URL(string: raw) {
                 return [url]
@@ -1417,13 +1500,17 @@ final class HistoryViewModel {
 
     @discardableResult
     func performAnnotateInPreview() -> Bool {
-        guard let item = selectedItem, item.type == .image,
-              let data = store.readImageData(for: item) else {
+        guard let item = selectedItem, item.type == .image else {
             return false
         }
         isActionsMenuOpen = false
         actionSearchQuery = ""
-        return imageAnnotator.openInPreview(data, suggestedName: suggestedImageBaseName(for: item))
+        guard let data = store.readImageData(for: item),
+              imageAnnotator.openInPreview(data, suggestedName: suggestedImageBaseName(for: item)) else {
+            showStatusBanner(appLocalized("status.annotate.failed", fallback: "Couldn't open image in Preview"))
+            return false
+        }
+        return true
     }
 
     @discardableResult
@@ -1432,7 +1519,12 @@ final class HistoryViewModel {
             return nil
         }
         isActionsMenuOpen = false
-        return await pasteDispatcher.pastePlainText(item: item, target: targetApplication)
+        actionSearchQuery = ""
+        let outcome = await pasteDispatcher.pastePlainText(item: item, target: targetApplication)
+        if outcome == .failed {
+            showPasteFailedBanner()
+        }
+        return outcome
     }
 
     @discardableResult
@@ -1441,7 +1533,12 @@ final class HistoryViewModel {
             return nil
         }
         isActionsMenuOpen = false
-        return await pasteDispatcher.pastePNG(item: item, target: targetApplication)
+        actionSearchQuery = ""
+        let outcome = await pasteDispatcher.pastePNG(item: item, target: targetApplication)
+        if outcome == .failed {
+            showPasteFailedBanner()
+        }
+        return outcome
     }
 
     @discardableResult
@@ -1450,7 +1547,16 @@ final class HistoryViewModel {
             return nil
         }
         isActionsMenuOpen = false
-        return await pasteDispatcher.copy(item: item, target: targetApplication)
+        actionSearchQuery = ""
+        if hasMissingFilePayload(for: item) {
+            showMissingFileBanner()
+            return .failed
+        }
+        let outcome = await pasteDispatcher.copy(item: item, target: targetApplication)
+        if outcome == .failed {
+            showPasteFailedBanner()
+        }
+        return outcome
     }
 
     typealias ColorCopyFormat = ColorFormat
@@ -1470,7 +1576,9 @@ final class HistoryViewModel {
             target: targetApplication,
             closePanelOnSuccess: closePanelOnSuccess
         )
-        if !closePanelOnSuccess, outcome == .copiedOnly {
+        if outcome == .failed {
+            showPasteFailedBanner()
+        } else if !closePanelOnSuccess, outcome == .copiedOnly {
             showStatusBanner("\(appLocalized("history.action.copyDone", fallback: "Copied")): \(formatted)")
         }
         return outcome
@@ -1610,7 +1718,10 @@ final class HistoryViewModel {
         }
         storeImageExtractionCache(.found(extracted), for: cacheKey)
         recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
-        _ = await pasteDispatcher.copyText(extracted, target: capturedTarget)
+        let outcome = await pasteDispatcher.copyText(extracted, target: capturedTarget)
+        if outcome == .failed {
+            showPasteFailedBanner()
+        }
         return extracted
     }
 
@@ -1694,18 +1805,27 @@ final class HistoryViewModel {
 
     @discardableResult
     func performSaveImage() -> Bool {
-        guard let item = selectedItem, item.type == .image,
-              let data = store.readImageData(for: item) else {
+        guard let item = selectedItem, item.type == .image else {
             return false
         }
         isActionsMenuOpen = false
+        actionSearchQuery = ""
+        guard let data = store.readImageData(for: item) else {
+            showStatusBanner(appLocalized("status.image.saveFailed", fallback: "Couldn't save image"))
+            return false
+        }
         isSavePanelPresented = true
         defer { isSavePanelPresented = false }
-        let saved = imageSaver.savePNG(data, suggestedName: suggestedImageBaseName(for: item))
-        if saved {
+        switch imageSaver.savePNG(data, suggestedName: suggestedImageBaseName(for: item)) {
+        case .saved:
             showStatusBanner(appLocalized("status.image.saved", fallback: "Image saved"))
+            return true
+        case .cancelled:
+            return false
+        case .failed:
+            showStatusBanner(appLocalized("status.image.saveFailed", fallback: "Couldn't save image"))
+            return false
         }
-        return saved
     }
 
     func toggleQuickLook() {
@@ -1840,43 +1960,49 @@ final class HistoryViewModel {
         guard let item = selectedItem, item.type == .link else {
             return
         }
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
         guard let rawURL = (item.urlString ?? item.plainText)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               let url = URL(string: rawURL),
               let scheme = url.scheme?.lowercased(),
-              Self.allowedLinkSchemes.contains(scheme) else {
+              Self.allowedLinkSchemes.contains(scheme),
+              urlOpener.open(url) else {
+            showStatusBanner(appLocalized("status.openLink.failed", fallback: "Couldn't open link"))
             return
         }
-        isActionsMenuOpen = false
-        _ = urlOpener.open(url)
     }
 
     func performComposeEmail() {
         guard let item = selectedItem, item.type == .email else {
             return
         }
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
         let candidate = item.urlString ?? item.plainText.map { text in
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.lowercased().hasPrefix("mailto:") ? trimmed : "mailto:\(trimmed)"
         }
         guard let rawURL = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = URL(string: rawURL),
-              url.scheme?.lowercased() == "mailto" else {
+              url.scheme?.lowercased() == "mailto",
+              urlOpener.open(url) else {
+            showStatusBanner(appLocalized("status.composeEmail.failed", fallback: "Couldn't open mail app"))
             return
         }
-        isActionsMenuOpen = false
-        _ = urlOpener.open(url)
     }
 
     func performRevealInFinder() {
         guard let item = selectedItem, item.type == .file else {
             return
         }
-        let urls = item.files.map { URL(fileURLWithPath: $0.path) }
+        isActionsMenuOpen = false
+        actionSearchQuery = ""
+        let urls = existingFileURLs(for: item)
         guard !urls.isEmpty else {
+            showMissingFileBanner()
             return
         }
-        isActionsMenuOpen = false
         fileRevealer.reveal(files: urls)
     }
 
@@ -2085,6 +2211,28 @@ final class HistoryViewModel {
         showStatusBanner(message)
     }
 
+    private func showMissingFileBanner() {
+        showStatusBanner(
+            appLocalized("status.file.missing", fallback: "File no longer exists")
+        )
+    }
+
+    private func showPasteFailedBanner() {
+        showStatusBanner(
+            appLocalized("status.paste.failed", fallback: "Couldn't copy to clipboard")
+        )
+    }
+
+    private func existingFileURLs(for item: ClipboardItem) -> [URL] {
+        item.files.compactMap { file in
+            FileManager.default.fileExists(atPath: file.path) ? URL(fileURLWithPath: file.path) : nil
+        }
+    }
+
+    private func hasMissingFilePayload(for item: ClipboardItem) -> Bool {
+        item.type == .file && existingFileURLs(for: item).isEmpty
+    }
+
     @discardableResult
     func triggerItemAtOneBasedIndex(_ index: Int) async -> Bool {
         guard index >= 1, index <= 9 else {
@@ -2167,7 +2315,8 @@ final class HistoryViewModel {
             systemImage: "clock.arrow.circlepath",
             shortcutKeys: ["⇧", "⌘", "X"],
             isDestructive: true,
-            group: .destructive
+            group: .destructive,
+            searchKeywords: ["delete", "recent", "remove", "history", "удалить", "недавние"]
         )
     }
 
@@ -2178,7 +2327,8 @@ final class HistoryViewModel {
             systemImage: "trash.slash",
             shortcutKeys: ["⌃", "⇧", "X"],
             isDestructive: true,
-            group: .destructive
+            group: .destructive,
+            searchKeywords: ["clear", "history", "wipe", "remove", "all", "очистить", "история"]
         )
     }
 

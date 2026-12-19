@@ -72,8 +72,11 @@
 "actions.noMatches" = "No matching actions";
 "actions.paste" = "Paste";
 "actions.pastePlainText" = "Paste Without Formatting";
+"actions.copyPlainText" = "Copy Without Formatting";
 "actions.pasteAsPNG" = "Paste as PNG";
+"actions.copyAsPNG" = "Copy as PNG";
 "actions.pasteKeepOpen" = "Paste and Keep Window Open";
+"actions.copyKeepOpen" = "Copy and Keep Window Open";
 "actions.copy" = "Copy";
 "actions.enableAutoPaste" = "Enable Auto-Paste…";
 "actions.share" = "Share…";
@@ -125,6 +128,14 @@
 "status.entryRemoved" = "Entry is no longer in history.";
 "status.deleteRecent.removedOne" = "Removed 1 entry";
 "status.deleteRecent.removedCount" = "Removed %d entries";
+"status.image.saveFailed" = "Couldn't save image";
+"status.file.missing" = "File no longer exists";
+"status.paste.failed" = "Couldn't copy to clipboard";
+"status.paste.copiedManual" = "Copied — paste with ⌘V";
+"status.share.failed" = "Couldn't share item";
+"status.openLink.failed" = "Couldn't open link";
+"status.composeEmail.failed" = "Couldn't open mail app";
+"status.annotate.failed" = "Couldn't open image in Preview";
 
 /* Confirmations */
 
