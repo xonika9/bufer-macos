@@ -374,7 +374,7 @@ public enum BuferPrivateStorage {
         let directoryDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directoryDescriptor >= 0 else {
             let code = errno
-            if code == ENOENT || code == ENOTDIR {
+            if code == ENOENT {
                 return (false, true)
             }
             return (false, false)
@@ -393,7 +393,7 @@ public enum BuferPrivateStorage {
             return (true, true)
         }
         let code = errno
-        if code == ENOENT || code == ENOTDIR {
+        if code == ENOENT {
             return (false, true)
         }
         return (true, true)

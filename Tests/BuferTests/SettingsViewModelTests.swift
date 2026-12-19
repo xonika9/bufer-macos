@@ -594,12 +594,20 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         var appearanceCallbacks: [AppearanceMode] = []
         sut.model.onAppearanceChanged = { appearanceCallbacks.append($0) }
 
-        sut.model.setTrackingPaused(true)
-        XCTAssertFalse(sut.model.isTrackingPaused)
-        XCTAssertFalse(sut.monitor.isPaused)
-        XCTAssertFalse(sut.model.config.isTrackingPaused)
+        XCTAssertTrue(sut.model.hasUnreadableConfig)
+        XCTAssertTrue(sut.model.isTrackingPaused)
+        XCTAssertTrue(sut.monitor.isPaused)
+        let loadMessage = try XCTUnwrap(sut.model.configErrorMessage)
+        XCTAssertFalse(loadMessage.contains(directory.path))
+        XCTAssertFalse(loadMessage.contains("blocker"))
+
+        sut.model.setTrackingPaused(false)
+        XCTAssertTrue(sut.model.isTrackingPaused)
+        XCTAssertTrue(sut.monitor.isPaused)
+        XCTAssertTrue(sut.model.config.isTrackingPaused)
         let message = try XCTUnwrap(sut.model.configErrorMessage)
         XCTAssertFalse(message.isEmpty)
+        XCTAssertNotEqual(message, loadMessage)
         XCTAssertFalse(message.contains(directory.path))
         XCTAssertFalse(message.contains("blocker"))
 

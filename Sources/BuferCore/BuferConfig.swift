@@ -140,17 +140,25 @@ public struct BuferConfig: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.schemaVersion = (try? container.decode(Int.self, forKey: .schemaVersion)) ?? Self.currentSchemaVersion
-        self.isTrackingPaused = (try? container.decode(Bool.self, forKey: .isTrackingPaused)) ?? false
-        self.hotkey = (try? container.decode(HotkeyDescriptor.self, forKey: .hotkey)) ?? .default
-        self.historyLimit = (try? container.decode(HistoryLimitOption.self, forKey: .historyLimit)) ?? .defaultValue
-        self.retentionPeriod = (try? container.decode(RetentionPeriodOption.self, forKey: .retentionPeriod)) ?? .defaultValue
-        let decodedExcludedApps = try? container.decode([ExcludedApp].self, forKey: .excludedApps)
+        let decodedSchemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
+        guard decodedSchemaVersion >= 1, decodedSchemaVersion <= Self.currentSchemaVersion else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .schemaVersion,
+                in: container,
+                debugDescription: "Unsupported config schema version"
+            )
+        }
+        self.schemaVersion = decodedSchemaVersion
+        self.isTrackingPaused = try container.decodeIfPresent(Bool.self, forKey: .isTrackingPaused) ?? false
+        self.hotkey = try container.decodeIfPresent(HotkeyDescriptor.self, forKey: .hotkey) ?? .default
+        self.historyLimit = try container.decodeIfPresent(HistoryLimitOption.self, forKey: .historyLimit) ?? .defaultValue
+        self.retentionPeriod = try container.decodeIfPresent(RetentionPeriodOption.self, forKey: .retentionPeriod) ?? .defaultValue
+        let decodedExcludedApps = try container.decodeIfPresent([ExcludedApp].self, forKey: .excludedApps)
         self.excludedApps = Self.normalizedExcludedApps(decodedExcludedApps ?? Self.defaultExcludedApps)
-        self.appearanceMode = (try? container.decode(AppearanceMode.self, forKey: .appearanceMode)) ?? .system
-        let decodedOrigin = try? container.decodeIfPresent(PanelOrigin.self, forKey: .panelOrigin)
+        self.appearanceMode = try container.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
+        let decodedOrigin = try container.decodeIfPresent(PanelOrigin.self, forKey: .panelOrigin)
         self.panelOrigin = decodedOrigin.flatMap { $0.isFinite ? $0 : nil }
-        self.fetchLinkPreviews = (try? container.decode(Bool.self, forKey: .fetchLinkPreviews)) ?? true
+        self.fetchLinkPreviews = try container.decodeIfPresent(Bool.self, forKey: .fetchLinkPreviews) ?? true
     }
 
     public func normalized() -> BuferConfig {
@@ -186,6 +194,10 @@ public struct BuferConfig: Codable, Sendable, Equatable {
         }
         return result
     }
+}
+
+public enum BuferConfigStoreError: Error, Equatable, Sendable {
+    case configTooLarge
 }
 
 public final class BuferConfigStore: @unchecked Sendable {
@@ -272,6 +284,9 @@ public final class BuferConfigStore: @unchecked Sendable {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(normalized)
+            guard data.count <= BuferConstants.maxConfigBytes else {
+                throw BuferConfigStoreError.configTooLarge
+            }
             try BuferPrivateStorage.writeAtomically(data, to: fileURL, fileManager: fileManager)
         }
     }

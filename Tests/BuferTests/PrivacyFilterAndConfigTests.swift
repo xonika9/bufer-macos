@@ -257,6 +257,117 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(partial.appearanceMode, .system)
     }
 
+    func testRegularFileAtSupportDirectoryPathFailsClosed() throws {
+        let root = try makeDirectory()
+        let missingFileURL = root
+            .appendingPathComponent("missing-dir", isDirectory: true)
+            .appendingPathComponent("config.json", isDirectory: false)
+        let missingProbe = BuferPrivateStorage.entryExistsWithoutFollowingSymlinks(at: missingFileURL)
+        XCTAssertFalse(missingProbe.exists)
+        XCTAssertTrue(missingProbe.directoryValid)
+
+        let blockerURL = root.appendingPathComponent("blocker", isDirectory: false)
+        try Data("not a directory".utf8).write(to: blockerURL)
+
+        let blockedFileURL = blockerURL.appendingPathComponent("config.json", isDirectory: false)
+        let blockedProbe = BuferPrivateStorage.entryExistsWithoutFollowingSymlinks(at: blockedFileURL)
+        XCTAssertFalse(blockedProbe.exists)
+        XCTAssertFalse(blockedProbe.directoryValid)
+
+        let nestedBlockedURL = blockerURL
+            .appendingPathComponent("nested", isDirectory: true)
+            .appendingPathComponent("config.json", isDirectory: false)
+        let nestedProbe = BuferPrivateStorage.entryExistsWithoutFollowingSymlinks(at: nestedBlockedURL)
+        XCTAssertFalse(nestedProbe.exists)
+        XCTAssertFalse(nestedProbe.directoryValid)
+
+        let result = BuferConfigStore(fileURL: blockedFileURL).loadWithStatus()
+        XCTAssertEqual(result.status, .unreadable)
+        XCTAssertTrue(result.isDegraded)
+        XCTAssertEqual(result.config, BuferConfigStore.degradedDefault)
+        XCTAssertTrue(result.config.isTrackingPaused)
+        XCTAssertFalse(result.config.fetchLinkPreviews)
+    }
+
+    func testConfigStoreRejectsTypeMismatchedFieldsAndUnsupportedSchemaVersions() throws {
+        let partialDirectory = try makeDirectory()
+        let partialURL = partialDirectory.appendingPathComponent("config.json")
+        try Data(#"{"isTrackingPaused":true,"panelOrigin":null}"#.utf8).write(to: partialURL)
+        let partialResult = BuferConfigStore(fileURL: partialURL).loadWithStatus()
+        XCTAssertEqual(partialResult.status, .loaded)
+        XCTAssertFalse(partialResult.isDegraded)
+        XCTAssertTrue(partialResult.config.isTrackingPaused)
+        XCTAssertNil(partialResult.config.panelOrigin)
+        XCTAssertEqual(partialResult.config.excludedApps, BuferConfig.defaultExcludedApps)
+
+        let invalidPayloads = [
+            #"{"isTrackingPaused":"yes"}"#,
+            #"{"excludedApps":"bad"}"#,
+            #"{"fetchLinkPreviews":0}"#,
+            #"{"schemaVersion":99}"#,
+            #"{"schemaVersion":0}"#,
+            #"{"schemaVersion":-1}"#,
+            #"{"historyLimit":999}"#,
+            #"{"hotkey":{"keyCode":9,"carbonModifiers":512}}"#,
+            #"{"panelOrigin":"bad"}"#
+        ]
+
+        for payload in invalidPayloads {
+            let directory = try makeDirectory()
+            let fileURL = directory.appendingPathComponent("config.json")
+            let rawData = Data(payload.utf8)
+            try rawData.write(to: fileURL)
+
+            let result = BuferConfigStore(fileURL: fileURL).loadWithStatus()
+            XCTAssertEqual(result.status, .corruptPreserved, "Expected .corruptPreserved for \(payload)")
+            XCTAssertTrue(result.isDegraded, "Expected degraded load for \(payload)")
+            XCTAssertEqual(result.config, BuferConfigStore.degradedDefault, "Expected degradedDefault for \(payload)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+
+            let backups = directoryEntryNames(at: directory).filter {
+                $0.hasPrefix("config.corrupt-") && $0.hasSuffix(".json")
+            }
+            XCTAssertEqual(backups.count, 1, "Expected preserved corrupt backup for \(payload)")
+            let backupURL = directory.appendingPathComponent(backups[0])
+            XCTAssertEqual(try Data(contentsOf: backupURL), rawData)
+            XCTAssertEqual(posixPermissions(at: backupURL), 0o600)
+        }
+    }
+
+    func testConfigStoreSaveRejectsOversizedConfigAndPreservesPriorFile() throws {
+        let directory = try makeDirectory()
+        let fileURL = directory.appendingPathComponent("config.json")
+        let store = BuferConfigStore(fileURL: fileURL)
+
+        let initial = BuferConfig(
+            isTrackingPaused: true,
+            appearanceMode: .dark,
+            fetchLinkPreviews: false
+        )
+        try store.save(initial)
+        let priorBytes = try Data(contentsOf: fileURL)
+
+        let oversizedExcludedApps = (0..<2000).map { index in
+            ExcludedApp(
+                bundleIdentifier: "com.example.oversized.\(index)",
+                displayName: String(repeating: "A", count: 160)
+            )
+        }
+        let oversized = BuferConfig(excludedApps: oversizedExcludedApps)
+
+        XCTAssertThrowsError(try store.save(oversized)) { error in
+            XCTAssertEqual(error as? BuferConfigStoreError, .configTooLarge)
+        }
+
+        XCTAssertEqual(try Data(contentsOf: fileURL), priorBytes)
+        XCTAssertEqual(posixPermissions(at: fileURL), 0o600)
+        XCTAssertEqual(directoryEntryNames(at: directory), ["config.json"])
+
+        let reloaded = store.loadWithStatus()
+        XCTAssertEqual(reloaded.status, .loaded)
+        XCTAssertEqual(reloaded.config, initial.normalized())
+    }
+
     // MARK: - Constants & private storage
 
     func testSupportDirectoryOverrideValidation() throws {
