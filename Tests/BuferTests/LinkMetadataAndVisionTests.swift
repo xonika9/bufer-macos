@@ -33,7 +33,27 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             "http://[::ffff:127.0.0.1]/mapped",
             "https://example.com/callback?token=secret123",
             "https://example.com/api?api_key=abc",
+            "https://example.com/api?api-key=abc",
+            "https://example.com/api?api.key=abc",
+            "https://example.com/api?apiKey=abc",
+            "https://example.com/reset?reset_token=xyz",
+            "https://example.com/login?magic-token=xyz",
+            "https://example.com/login?auth_token=xyz",
+            "https://example.com/login?resetToken=xyz",
+            "https://example.com/app?client-secret=abc",
+            "https://example.com/app?user.password=123",
+            "https://example.com/app?db-passwd=123",
+            "https://example.com/app?hmac_signature=deadbeef",
+            "https://example.com/app?aws.credential=cred",
+            "https://example.com/app?sso-auth=xyz",
+            "https://example.com/app?id_jwt=header.payload.sig",
+            "https://example.com/app?oauth-bearer=xyz",
+            "https://example.com/app?email_otp=123456",
+            "https://example.com/app?session-id=sess123",
+            "https://example.com/app?user.session.id=sess123",
+            "https://example.com/app?sessionId=sess123",
             "https://s3.amazonaws.com/bucket/key?X-Amz-Signature=deadbeef",
+            "https://s3.amazonaws.com/bucket/key?X-Amz-Security-Token=abc",
             "https://example.com/reset?password=123"
         ]
         for raw in blockedURLs {
@@ -41,6 +61,24 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             XCTAssertFalse(
                 LinkMetadataFetcher.isSafePublicURL(url, resolveHostAddresses: publicResolver),
                 "Expected URL to be rejected: \(raw)"
+            )
+        }
+
+        let allowedURLs = [
+            "https://example.com/docs?page=2",
+            "https://example.com/docs?lang=en",
+            "https://example.com/docs?utm_source=newsletter&utm_medium=email&utm_campaign=spring",
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+            "https://example.com/search?q=swift+clipboard",
+            "https://example.com/item?id=42",
+            "https://example.com/article?ref=homepage&tab=overview&sort=desc",
+            "https://example.com/blog?author=alice&keyword=token&country_code=us"
+        ]
+        for raw in allowedURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertTrue(
+                LinkMetadataFetcher.isSafePublicURL(url, resolveHostAddresses: publicResolver),
+                "Expected benign URL to be accepted: \(raw)"
             )
         }
 
@@ -166,6 +204,50 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertEqual(
             LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://shop.co.uk/item"))).map(\.absoluteString),
             ["https://shop.co.uk/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://bucket.s3.amazonaws.com/object.html"))).map(\.absoluteString),
+            ["https://bucket.s3.amazonaws.com/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://bucket.s3.amazonaws.com/"))).map(\.absoluteString),
+            []
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://bucket.s3.us-east-1.amazonaws.com/object.html"))).map(\.absoluteString),
+            ["https://bucket.s3.us-east-1.amazonaws.com/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://org.atlassian.net/browse/PROJ-1"))).map(\.absoluteString),
+            ["https://org.atlassian.net/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://org.atlassian.net/"))).map(\.absoluteString),
+            []
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://team.slack.com/archives/C123"))).map(\.absoluteString),
+            ["https://team.slack.com/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://team.slack.com/"))).map(\.absoluteString),
+            []
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://shop.com.ru/item"))).map(\.absoluteString),
+            ["https://shop.com.ru/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://shop.com.ru/"))).map(\.absoluteString),
+            []
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://blog.shop.com.ru/post"))).map(\.absoluteString),
+            ["https://blog.shop.com.ru/", "https://shop.com.ru/"]
+        )
+        XCTAssertEqual(
+            LinkMetadataFetcher.fallbackPageURLs(for: try XCTUnwrap(URL(string: "https://storage.blob.core.windows.net/container/file"))).map(\.absoluteString),
+            ["https://storage.blob.core.windows.net/"]
         )
     }
 
@@ -880,6 +962,243 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 11), mixed)
     }
 
+    func testPrimaryFetchFailureAbortsWithoutFallbackOrFaviconRequests() async throws {
+        let previewPNG = makeTestPNG(width: 40, height: 24)
+        let faviconPNG = makeTestPNG(width: 16, height: 16)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 10
+        config.protocolClasses = [MockLinkURLProtocol.self]
+
+        let recorder = MockRequestRecorder()
+        let fallbackHTML = Data(#"<html><head><title>Unrelated Home</title><meta property="og:image" content="https://cdn.example.com/home.png"></head></html>"#.utf8)
+
+        MockLinkURLProtocol.setHandler { request in
+            guard let url = request.url else {
+                return .error(URLError(.badURL))
+            }
+            recorder.record(url.absoluteString)
+            switch url.absoluteString {
+            case "https://nonhtml.example.com/report.pdf":
+                return .response(statusCode: 200, mimeType: "application/pdf", chunks: [Data("%PDF-1.7".utf8)])
+            case "https://status404.example.com/missing":
+                return .response(statusCode: 404, mimeType: "text/html", chunks: [Data("<title>Not Found</title>".utf8)])
+            case "https://downgrade.example.com/start":
+                return .redirect(to: "http://downgrade.example.com/target")
+            case "https://private-redirect.example.com/start":
+                return .redirect(to: "https://internal.example.com/secret")
+            case "https://nonhtml.example.com/",
+                 "https://status404.example.com/",
+                 "https://downgrade.example.com/",
+                 "https://private-redirect.example.com/",
+                 "https://example.com/":
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [fallbackHTML])
+            case "https://nonhtml.example.com/favicon.ico",
+                 "https://status404.example.com/favicon.ico",
+                 "https://downgrade.example.com/favicon.ico",
+                 "https://private-redirect.example.com/favicon.ico":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [faviconPNG])
+            case "https://cdn.example.com/home.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [previewPNG])
+            case "https://sub.example.com/deep/page":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data("<html><head><title>Deep Page</title></head><body></body></html>".utf8)]
+                )
+            case "https://sub.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<html><head><meta property="og:image" content="https://cdn.example.com/home.png"><link rel="icon" href="/favicon.png"></head></html>"#.utf8)]
+                )
+            case "https://sub.example.com/favicon.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [faviconPNG])
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { host in
+                host == "internal.example.com" ? ["127.0.0.1"] : ["93.184.216.34"]
+            }
+        )
+
+        let failingCases: [(url: String, forbidden: [String])] = [
+            (
+                "https://nonhtml.example.com/report.pdf",
+                ["https://nonhtml.example.com/", "https://nonhtml.example.com/favicon.ico", "https://example.com/"]
+            ),
+            (
+                "https://status404.example.com/missing",
+                ["https://status404.example.com/", "https://status404.example.com/favicon.ico", "https://example.com/"]
+            ),
+            (
+                "https://downgrade.example.com/start",
+                [
+                    "http://downgrade.example.com/target",
+                    "https://downgrade.example.com/",
+                    "https://downgrade.example.com/favicon.ico",
+                    "https://example.com/"
+                ]
+            ),
+            (
+                "https://private-redirect.example.com/start",
+                [
+                    "https://internal.example.com/secret",
+                    "https://private-redirect.example.com/",
+                    "https://private-redirect.example.com/favicon.ico",
+                    "https://example.com/"
+                ]
+            )
+        ]
+
+        for testCase in failingCases {
+            _ = recorder.takeAll()
+            let result = await fetcher.fetchMetadata(for: testCase.url)
+            let requested = recorder.takeAll()
+            XCTAssertNil(result, "Expected nil metadata for \(testCase.url)")
+            XCTAssertEqual(requested, [testCase.url], "Expected only primary request for \(testCase.url), got \(requested)")
+            for forbidden in testCase.forbidden {
+                XCTAssertFalse(requested.contains(forbidden), "Unexpected fallback/blocked request \(forbidden) for \(testCase.url)")
+            }
+        }
+
+        // Control: valid primary HTML without og:image still falls back to root page.
+        _ = recorder.takeAll()
+        let fallbackResult = await fetcher.fetchMetadata(for: "https://sub.example.com/deep/page")
+        let fallbackSuccess = try XCTUnwrap(fallbackResult)
+        let fallbackRequests = recorder.takeAll()
+        XCTAssertEqual(fallbackSuccess.pageTitle, "Deep Page")
+        XCTAssertNotNil(fallbackSuccess.previewImageData)
+        XCTAssertNotNil(fallbackSuccess.faviconData)
+        XCTAssertTrue(fallbackRequests.contains("https://sub.example.com/"))
+    }
+
+    func testMixedContentSubresourcesSkippedAndImageMIMEValidatedAtHeaders() async throws {
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType(nil))
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType(""))
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType("image/png"))
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType("image/jpeg"))
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType("image/webp"))
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType("image/x-icon"))
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType("application/octet-stream"))
+        XCTAssertTrue(LinkMetadataFetcher.isAllowedImageMIMEType("binary/octet-stream"))
+        XCTAssertFalse(LinkMetadataFetcher.isAllowedImageMIMEType("text/html"))
+        XCTAssertFalse(LinkMetadataFetcher.isAllowedImageMIMEType("image/svg+xml"))
+        XCTAssertFalse(LinkMetadataFetcher.isAllowedImageMIMEType("image/svg+xml; charset=utf-8"))
+        XCTAssertFalse(LinkMetadataFetcher.isAllowedImageMIMEType("application/pdf"))
+
+        let previewPNG = makeTestPNG(width: 40, height: 24)
+        let faviconPNG = makeTestPNG(width: 16, height: 16)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 10
+        config.protocolClasses = [MockLinkURLProtocol.self]
+
+        let recorder = MockRequestRecorder()
+
+        MockLinkURLProtocol.setHandler { request in
+            guard let url = request.url else {
+                return .error(URLError(.badURL))
+            }
+            recorder.record(url.absoluteString)
+            switch url.absoluteString {
+            case "https://mixed.example.com/article":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"""
+                    <html><head>
+                      <title>Mixed Page</title>
+                      <meta property="og:image" content="http://cdn.example.com/insecure-og.png">
+                      <link rel="icon" href="http://cdn.example.com/insecure-icon.png">
+                      <link rel="icon" href="https://mixed.example.com/safe-icon.png">
+                    </head></html>
+                    """#.utf8)]
+                )
+            case "http://cdn.example.com/insecure-og.png",
+                 "http://cdn.example.com/insecure-icon.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [previewPNG])
+            case "https://mixed.example.com/safe-icon.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [faviconPNG])
+            case "http://plain.example.com/article":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<html><head><title>Plain HTTP</title><meta property="og:image" content="http://cdn.example.com/insecure-og.png"></head></html>"#.utf8)]
+                )
+            case "https://mime-html.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<html><head><title>HTML Image</title><meta property="og:image" content="https://mime-html.example.com/og.png"></head></html>"#.utf8)]
+                )
+            case "https://mime-html.example.com/og.png":
+                // Valid PNG bytes with text/html MIME: proves rejection happens at headers, not decode.
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [previewPNG])
+            case "https://mime-svg.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<html><head><title>SVG Image</title><meta property="og:image" content="https://mime-svg.example.com/og.svg"></head></html>"#.utf8)]
+                )
+            case "https://mime-svg.example.com/og.svg":
+                return .response(statusCode: 200, mimeType: "image/svg+xml", chunks: [previewPNG])
+            case "https://mime-octet.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<html><head><title>Octet Image</title><meta property="og:image" content="https://mime-octet.example.com/raw"></head></html>"#.utf8)]
+                )
+            case "https://mime-octet.example.com/raw":
+                return .response(statusCode: 200, mimeType: "application/octet-stream", chunks: [previewPNG])
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+
+        _ = recorder.takeAll()
+        let mixedResult = await fetcher.fetchMetadata(for: "https://mixed.example.com/article")
+        let mixed = try XCTUnwrap(mixedResult)
+        let mixedRequests = recorder.takeAll()
+        XCTAssertEqual(mixed.pageTitle, "Mixed Page")
+        XCTAssertNil(mixed.previewImageData)
+        XCTAssertNotNil(mixed.faviconData)
+        XCTAssertFalse(mixedRequests.contains("http://cdn.example.com/insecure-og.png"))
+        XCTAssertFalse(mixedRequests.contains("http://cdn.example.com/insecure-icon.png"))
+        XCTAssertTrue(mixedRequests.allSatisfy { $0.hasPrefix("https://") })
+
+        let plainResult = await fetcher.fetchMetadata(for: "http://plain.example.com/article")
+        let plain = try XCTUnwrap(plainResult)
+        XCTAssertEqual(plain.pageTitle, "Plain HTTP")
+        XCTAssertNotNil(plain.previewImageData)
+
+        let mimeHTMLResult = await fetcher.fetchMetadata(for: "https://mime-html.example.com/")
+        let mimeHTML = try XCTUnwrap(mimeHTMLResult)
+        XCTAssertEqual(mimeHTML.pageTitle, "HTML Image")
+        XCTAssertNil(mimeHTML.previewImageData)
+
+        let mimeSVGResult = await fetcher.fetchMetadata(for: "https://mime-svg.example.com/")
+        let mimeSVG = try XCTUnwrap(mimeSVGResult)
+        XCTAssertEqual(mimeSVG.pageTitle, "SVG Image")
+        XCTAssertNil(mimeSVG.previewImageData)
+
+        let mimeOctetResult = await fetcher.fetchMetadata(for: "https://mime-octet.example.com/")
+        let mimeOctet = try XCTUnwrap(mimeOctetResult)
+        XCTAssertEqual(mimeOctet.pageTitle, "Octet Image")
+        XCTAssertNotNil(mimeOctet.previewImageData)
+    }
+
     private func makeTinyFakeHeaderPNG(width: UInt32, height: UInt32) -> Data {
         var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         var ihdr = Data()
@@ -1088,6 +1407,23 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         let tiff = try XCTUnwrap(image.tiffRepresentation)
         let rep = try XCTUnwrap(NSBitmapImageRep(data: tiff))
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+}
+
+private final class MockRequestRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [String] = []
+
+    func record(_ url: String) {
+        lock.withLock { urls.append(url) }
+    }
+
+    func takeAll() -> [String] {
+        lock.withLock {
+            let snapshot = urls
+            urls.removeAll()
+            return snapshot
+        }
     }
 }
 
