@@ -49,6 +49,14 @@
 "entry.richText.badge" = "Formatted text";
 "entry.multiFileCount" = "%d files";
 "entry.multiFileMore" = "+%d more";
+"entry.imageTitle" = "Image (%d×%d)";
+"entry.files" = "Files";
+"entry.preview.unavailable" = "Preview unavailable";
+"entry.link.scheme" = "Scheme";
+"entry.link.host" = "Host";
+"entry.link.path" = "Path";
+"entry.link.query" = "Query";
+"entry.link.fragment" = "Fragment";
 
 /* Actions menu */
 

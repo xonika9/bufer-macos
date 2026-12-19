@@ -1,0 +1,1054 @@
+import AppKit
+import BuferCore
+import Foundation
+import XCTest
+@testable import Bufer
+
+final class HistoryViewModelTests: XCTestCase {
+    private var createdDirectories: [URL] = []
+
+    override func tearDown() {
+        for directory in createdDirectories {
+            removeTestDirectory(directory)
+        }
+        createdDirectories.removeAll()
+        super.tearDown()
+    }
+
+    // MARK: - Search and filtering (AE8)
+
+    @MainActor
+    func testFiltersByTypeAndSearchAcrossAllFiveTypes() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let textItem = try recordText("Alpha beta note", source: textEditSource, at: date(14, 0), in: harness.store)
+        let linkItem = try recordLink(
+            "https://example.com/docs/plan?q=swift",
+            source: textEditSource,
+            at: date(13, 50),
+            in: harness.store
+        )
+        let imageItem = try recordImage(
+            width: 60,
+            height: 40,
+            source: textEditSource,
+            at: date(13, 40),
+            in: harness.store
+        )
+        let fileItem = try recordFile(
+            named: "report.txt",
+            source: textEditSource,
+            in: directory,
+            at: date(13, 30),
+            store: harness.store
+        )
+        let colorItem = try recordColor("#FF8800", source: textEditSource, at: date(13, 20), in: harness.store)
+
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.totalItemCount, 5)
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [textItem.id, linkItem.id, imageItem.id, fileItem.id, colorItem.id])
+        XCTAssertEqual(viewModel.selectedItemID, textItem.id)
+
+        viewModel.selectedFilter = .image
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [imageItem.id])
+        XCTAssertEqual(viewModel.selectedItemID, imageItem.id)
+        XCTAssertEqual(viewModel.selectedItem?.type, .image)
+
+        viewModel.selectedFilter = .all
+        viewModel.searchQuery = "example.com/docs"
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [linkItem.id])
+        XCTAssertEqual(viewModel.selectedItemID, linkItem.id)
+        XCTAssertEqual(viewModel.selectedItem?.type, .link)
+
+        viewModel.searchQuery = "swift"
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [linkItem.id])
+
+        viewModel.searchQuery = "textedit"
+        XCTAssertEqual(viewModel.flatItems.count, 5)
+        XCTAssertEqual(viewModel.selectedItemID, linkItem.id)
+        viewModel.selectItem(textItem.id)
+        XCTAssertEqual(viewModel.selectedItemID, textItem.id)
+
+        viewModel.searchQuery = "zzzz-no-match"
+        XCTAssertTrue(viewModel.sections.isEmpty)
+        XCTAssertNil(viewModel.selectedItemID)
+        XCTAssertEqual(viewModel.totalItemCount, 5)
+        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.clearHistory])
+
+        viewModel.searchQuery = ""
+        viewModel.selectedFilter = .color
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [colorItem.id])
+
+        viewModel.selectedFilter = .file
+        viewModel.searchQuery = "report"
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [fileItem.id])
+    }
+
+    // MARK: - Sections and selection
+
+    @MainActor
+    func testSectionsGroupPinnedTodayYesterdayAndOlderDates() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let oldItem = try recordText("Older entry", source: nil, at: dayDate(day: 15, hour: 9), in: harness.store)
+        let yesterdayItem = try recordText("Yesterday entry", source: nil, at: dayDate(day: 18, hour: 10), in: harness.store)
+        let todayEarlier = try recordText("Today earlier", source: nil, at: dayDate(day: 19, hour: 10), in: harness.store)
+        let todayLater = try recordText("Today later", source: nil, at: dayDate(day: 19, hour: 11), in: harness.store)
+        let pinnedItem = try recordText("Pinned entry", source: nil, at: dayDate(day: 19, hour: 9), in: harness.store)
+        _ = try harness.store.togglePin(id: pinnedItem.id, now: dayDate(day: 19, hour: 12))
+
+        viewModel.reloadItems()
+
+        XCTAssertEqual(viewModel.sections.count, 4)
+        XCTAssertEqual(viewModel.sections[0].kind, .pinned)
+        XCTAssertEqual(viewModel.sections[0].items.map(\.id), [pinnedItem.id])
+        XCTAssertEqual(viewModel.sections[1].kind, .today)
+        XCTAssertEqual(viewModel.sections[1].items.map(\.id), [todayLater.id, todayEarlier.id])
+        XCTAssertEqual(viewModel.sections[2].kind, .yesterday)
+        XCTAssertEqual(viewModel.sections[2].items.map(\.id), [yesterdayItem.id])
+        if case let .date(day) = viewModel.sections[3].kind {
+            XCTAssertEqual(day, fixedCalendar().startOfDay(for: dayDate(day: 15)))
+        } else {
+            XCTFail("Expected older date section")
+        }
+        XCTAssertEqual(viewModel.sections[3].items.map(\.id), [oldItem.id])
+
+        XCTAssertEqual(
+            viewModel.flatItems.map(\.id),
+            [pinnedItem.id, todayLater.id, todayEarlier.id, yesterdayItem.id, oldItem.id]
+        )
+        XCTAssertEqual(viewModel.selectedItemID, pinnedItem.id)
+    }
+
+    @MainActor
+    func testSelectionMovementAcrossSectionsClampsAndPreservesOnReload() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let oldItem = try recordText("Older entry", source: nil, at: dayDate(day: 15, hour: 9), in: harness.store)
+        let yesterdayItem = try recordText("Yesterday entry", source: nil, at: dayDate(day: 18, hour: 10), in: harness.store)
+        let todayItem = try recordText("Today entry", source: nil, at: dayDate(day: 19, hour: 10), in: harness.store)
+        let pinnedItem = try recordText("Pinned entry", source: nil, at: dayDate(day: 19, hour: 9), in: harness.store)
+        _ = try harness.store.togglePin(id: pinnedItem.id, now: dayDate(day: 19, hour: 12))
+        viewModel.reloadItems()
+
+        XCTAssertEqual(viewModel.selectedItemID, pinnedItem.id)
+        viewModel.moveSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedItemID, todayItem.id)
+        viewModel.moveSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedItemID, yesterdayItem.id)
+        viewModel.moveSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedItemID, oldItem.id)
+        viewModel.moveSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedItemID, oldItem.id)
+        viewModel.moveSelection(delta: -10)
+        XCTAssertEqual(viewModel.selectedItemID, pinnedItem.id)
+
+        viewModel.selectItem(yesterdayItem.id)
+        XCTAssertEqual(viewModel.selectedItemID, yesterdayItem.id)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.selectedItemID, yesterdayItem.id)
+
+        viewModel.selectItem(UUID())
+        XCTAssertEqual(viewModel.selectedItemID, yesterdayItem.id)
+    }
+
+    // MARK: - Primary action label (AE5)
+
+    @MainActor
+    func testPrimaryActionTitleReflectsAccessibilityAndTargetApp() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let viewModel = harness.viewModel
+        let target = TargetApplication(
+            processIdentifier: 4242,
+            bundleIdentifier: "com.apple.TextEdit",
+            localizedName: "TextEdit"
+        )
+
+        viewModel.setTargetApplication(target)
+        XCTAssertFalse(viewModel.isAccessibilityGranted)
+        XCTAssertEqual(viewModel.targetAppName, "TextEdit")
+        XCTAssertEqual(
+            viewModel.primaryActionTitle,
+            appLocalized("history.action.copy", fallback: "Copy")
+        )
+
+        harness.trust.isTrusted = true
+        viewModel.refreshAccessibility()
+        XCTAssertTrue(viewModel.isAccessibilityGranted)
+        XCTAssertEqual(
+            viewModel.primaryActionTitle,
+            String(format: appLocalized("history.action.pasteTo", fallback: "Paste to %@"), "TextEdit")
+        )
+
+        viewModel.setTargetApplication(nil)
+        XCTAssertNil(viewModel.targetAppName)
+        XCTAssertEqual(
+            viewModel.primaryActionTitle,
+            appLocalized("actions.paste", fallback: "Paste")
+        )
+
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 77, localizedName: "   "))
+        XCTAssertEqual(
+            viewModel.primaryActionTitle,
+            appLocalized("actions.paste", fallback: "Paste")
+        )
+
+        harness.trust.isTrusted = false
+        viewModel.refreshAccessibility()
+        viewModel.setTargetApplication(target)
+        XCTAssertEqual(
+            viewModel.primaryActionTitle,
+            appLocalized("history.action.copy", fallback: "Copy")
+        )
+    }
+
+    // MARK: - Paste, paste without formatting, copy (AE3)
+
+    @MainActor
+    func testPasteWithoutFormattingWritesPlainTextOnly() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+
+        let rtfData = Data("{\\rtf1\\ansi Formatted hello}".utf8)
+        let htmlData = Data("<b>Formatted hello</b>".utf8)
+        let item = try record(
+            PasteboardSnapshot(
+                plainText: "Formatted hello",
+                rtfData: rtfData,
+                htmlData: htmlData,
+                sourceApp: textEditSource,
+                pasteboardTypes: ["public.utf8-plain-text", "public.rtf", "public.html"]
+            ),
+            at: date(14, 0),
+            in: harness.store
+        )
+        XCTAssertNotNil(item.richText?.rtfBlobFilename)
+        XCTAssertNotNil(item.richText?.htmlBlobFilename)
+        viewModel.reloadItems()
+
+        let outcome = await viewModel.performPasteWithoutFormatting()
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(harness.writer.payloads.count, 1)
+        let plainPayload = try XCTUnwrap(harness.writer.payloads.first)
+        XCTAssertEqual(plainPayload.plainText, "Formatted hello")
+        XCTAssertNil(plainPayload.rtfData)
+        XCTAssertNil(plainPayload.htmlData)
+        XCTAssertEqual(harness.poster.postCount, 1)
+        XCTAssertEqual(harness.closePanel.count, 1)
+        XCTAssertEqual(harness.activator.requestedActivations.count, 1)
+
+        let primaryOutcome = await viewModel.performPrimaryAction()
+        XCTAssertEqual(primaryOutcome, .pasted)
+        XCTAssertEqual(harness.writer.payloads.count, 2)
+        let fullPayload = try XCTUnwrap(harness.writer.payloads.last)
+        XCTAssertEqual(fullPayload.plainText, "Formatted hello")
+        XCTAssertEqual(fullPayload.rtfData, rtfData)
+        XCTAssertEqual(fullPayload.htmlData, htmlData)
+        XCTAssertEqual(harness.poster.postCount, 2)
+    }
+
+    @MainActor
+    func testPasteWithoutFormattingIsContextualAndCopyAvoidsSyntheticPaste() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+
+        let link = try recordLink(
+            "https://example.com/a",
+            source: textEditSource,
+            at: date(14, 0),
+            in: harness.store
+        )
+        let image = try recordImage(width: 20, height: 10, source: nil, at: date(13, 0), in: harness.store)
+        let file = try recordFile(named: "note.txt", in: directory, at: date(12, 0), store: harness.store)
+        let color = try recordColor("rgb(10, 20, 30)", source: nil, at: date(11, 0), in: harness.store)
+        _ = (link, image, file, color)
+        viewModel.reloadItems()
+
+        viewModel.selectItem(link.id)
+        XCTAssertTrue(viewModel.availableActions.contains(where: { $0.kind == .pasteWithoutFormatting }))
+
+        let copyOutcome = await viewModel.performCopy()
+        XCTAssertEqual(copyOutcome, .copiedOnly)
+        XCTAssertEqual(harness.poster.postCount, 0)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "https://example.com/a")
+        XCTAssertEqual(harness.writer.payloads.last?.urlString, "https://example.com/a")
+        XCTAssertEqual(harness.closePanel.count, 1)
+        XCTAssertEqual(harness.activator.requestedActivations.count, 1)
+
+        viewModel.selectItem(image.id)
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .pasteWithoutFormatting }))
+        let imageOutcome = await viewModel.performPasteWithoutFormatting()
+        XCTAssertNil(imageOutcome)
+        XCTAssertEqual(harness.writer.payloads.count, 1)
+
+        viewModel.selectItem(file.id)
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .pasteWithoutFormatting }))
+
+        viewModel.selectItem(color.id)
+        XCTAssertTrue(viewModel.availableActions.contains(where: { $0.kind == .pasteWithoutFormatting }))
+    }
+
+    @MainActor
+    func testUntrustedPrimaryActionFallsBackToSilentCopyOnly() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+        _ = try recordText("Plain copy", source: textEditSource, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        let outcome = await viewModel.performPrimaryAction()
+        XCTAssertEqual(outcome, .copiedOnly)
+        XCTAssertEqual(harness.writer.payloads.count, 1)
+        XCTAssertEqual(harness.writer.payloads.first?.plainText, "Plain copy")
+        XCTAssertEqual(harness.poster.postCount, 0)
+        XCTAssertEqual(harness.closePanel.count, 1)
+        XCTAssertEqual(harness.activator.requestedActivations.count, 1)
+    }
+
+    // MARK: - Pin and unpin
+
+    @MainActor
+    func testPinAndUnpinMovesItemBetweenSectionsAndPreservesSelection() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        _ = try recordText("Newest", source: nil, at: date(14, 0), in: harness.store)
+        let targetItem = try recordText("Target", source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        viewModel.selectItem(targetItem.id)
+        XCTAssertTrue(viewModel.performTogglePin())
+        XCTAssertEqual(viewModel.selectedItemID, targetItem.id)
+        XCTAssertEqual(viewModel.sections.first?.kind, .pinned)
+        XCTAssertEqual(viewModel.sections.first?.items.map(\.id), [targetItem.id])
+        XCTAssertTrue(try XCTUnwrap(harness.store.items.first(where: { $0.id == targetItem.id })).isPinned)
+        let toggleAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .togglePin }))
+        XCTAssertEqual(toggleAction.title, appLocalized("actions.unpin", fallback: "Unpin"))
+
+        XCTAssertTrue(viewModel.performTogglePin())
+        XCTAssertEqual(viewModel.selectedItemID, targetItem.id)
+        XCTAssertFalse(try XCTUnwrap(harness.store.items.first(where: { $0.id == targetItem.id })).isPinned)
+        XCTAssertNotEqual(viewModel.sections.first?.kind, .pinned)
+        let pinAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .togglePin }))
+        XCTAssertEqual(pinAction.title, appLocalized("actions.pin", fallback: "Pin"))
+    }
+
+    // MARK: - Open link / show in Finder
+
+    @MainActor
+    func testOpenLinkOnlyForLinksAndShowInFinderOnlyForFiles() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let linkURL = "https://example.com/path?q=1"
+        let link = try recordLink(linkURL, source: nil, at: date(14, 0), in: harness.store)
+        let file = try recordFile(named: "sample.txt", in: directory, at: date(13, 0), store: harness.store)
+        let text = try recordText("Just text", source: nil, at: date(12, 0), in: harness.store)
+        let image = try recordImage(width: 16, height: 16, source: nil, at: date(11, 0), in: harness.store)
+        let color = try recordColor("#00FF00", source: nil, at: date(10, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        viewModel.selectItem(link.id)
+        let linkKinds = viewModel.availableActions.map(\.kind)
+        XCTAssertTrue(linkKinds.contains(.openLink))
+        XCTAssertFalse(linkKinds.contains(.revealInFinder))
+        viewModel.performOpenOrReveal()
+        XCTAssertEqual(harness.urlOpener.openedURLs, [try XCTUnwrap(URL(string: linkURL))])
+        XCTAssertTrue(harness.fileRevealer.revealed.isEmpty)
+        viewModel.performRevealInFinder()
+        XCTAssertTrue(harness.fileRevealer.revealed.isEmpty)
+
+        viewModel.selectItem(file.id)
+        let fileKinds = viewModel.availableActions.map(\.kind)
+        XCTAssertTrue(fileKinds.contains(.revealInFinder))
+        XCTAssertFalse(fileKinds.contains(.openLink))
+        viewModel.performOpenOrReveal()
+        XCTAssertEqual(harness.urlOpener.openedURLs.count, 1)
+        XCTAssertEqual(
+            harness.fileRevealer.revealed,
+            [[URL(fileURLWithPath: try XCTUnwrap(file.files.first).path)]]
+        )
+        viewModel.performOpenLink()
+        XCTAssertEqual(harness.urlOpener.openedURLs.count, 1)
+
+        for item in [text, image, color] {
+            viewModel.selectItem(item.id)
+            let kinds = viewModel.availableActions.map(\.kind)
+            XCTAssertFalse(kinds.contains(.openLink))
+            XCTAssertFalse(kinds.contains(.revealInFinder))
+            viewModel.performOpenOrReveal()
+        }
+        XCTAssertEqual(harness.urlOpener.openedURLs.count, 1)
+        XCTAssertEqual(harness.fileRevealer.revealed.count, 1)
+
+        viewModel.selectItem(link.id)
+        let actions = viewModel.availableActions
+        XCTAssertEqual(
+            actions.map(\.kind),
+            [.paste, .pasteWithoutFormatting, .copy, .togglePin, .openLink, .delete, .clearHistory]
+        )
+        XCTAssertEqual(actions.map(\.shortcutDisplay), ["↵", "⇧ ↵", "⌘ C", "⇧ ⌘ P", "⌘ O", "⌃ X", ""])
+        XCTAssertEqual(actions.filter(\.isDestructive).map(\.kind), [.delete, .clearHistory])
+    }
+
+    // MARK: - Delete
+
+    @MainActor
+    func testDeleteAdvancesSelectionAndUpdatesState() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let first = try recordText("First", source: nil, at: date(14, 0), in: harness.store)
+        let second = try recordText("Second", source: nil, at: date(13, 0), in: harness.store)
+        let third = try recordText("Third", source: nil, at: date(12, 0), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id, second.id, third.id])
+
+        viewModel.selectItem(second.id)
+        viewModel.performDeleteSelected()
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id, third.id])
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        XCTAssertEqual(harness.store.itemCount, 2)
+
+        viewModel.performDeleteSelected()
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id])
+        XCTAssertEqual(viewModel.selectedItemID, first.id)
+
+        viewModel.performDeleteSelected()
+        XCTAssertTrue(viewModel.sections.isEmpty)
+        XCTAssertNil(viewModel.selectedItemID)
+        XCTAssertEqual(viewModel.totalItemCount, 0)
+        XCTAssertTrue(viewModel.availableActions.isEmpty)
+        viewModel.performDeleteSelected()
+        XCTAssertNil(viewModel.selectedItemID)
+    }
+
+    // MARK: - Clear history (AE4)
+
+    @MainActor
+    func testClearHistoryConfirmationPreservesPinnedEntriesAndBlobs() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let pinnedImage = try recordImage(width: 24, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        let unpinnedImage = try recordImage(width: 32, height: 18, source: nil, at: date(13, 0), in: harness.store)
+        let unpinnedText = try recordText("Remove me", source: nil, at: date(12, 0), in: harness.store)
+        _ = try harness.store.togglePin(id: pinnedImage.id, now: date(14, 30))
+        viewModel.reloadItems()
+        viewModel.selectItem(unpinnedImage.id)
+
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let pinnedBlob = try XCTUnwrap(pinnedImage.image?.blobFilename)
+        let pinnedThumb = try XCTUnwrap(pinnedImage.image?.thumbnailFilename)
+        let unpinnedBlob = try XCTUnwrap(unpinnedImage.image?.blobFilename)
+        let unpinnedThumb = try XCTUnwrap(unpinnedImage.image?.thumbnailFilename)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(pinnedBlob).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(unpinnedBlob).path))
+        XCTAssertNotNil(viewModel.thumbnailImage(for: unpinnedImage))
+        XCTAssertNotNil(viewModel.fullImage(for: unpinnedImage))
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
+        XCTAssertEqual(viewModel.cachedImageCount, 1)
+
+        viewModel.requestClearHistory()
+        XCTAssertTrue(viewModel.isClearConfirmationPresented)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        viewModel.cancelClearHistory()
+        XCTAssertFalse(viewModel.isClearConfirmationPresented)
+        XCTAssertEqual(harness.store.itemCount, 3)
+
+        viewModel.requestClearHistory()
+        let removed = viewModel.confirmClearHistory()
+        XCTAssertEqual(removed, 2)
+        XCTAssertFalse(viewModel.isClearConfirmationPresented)
+        XCTAssertEqual(harness.store.items.map(\.id), [pinnedImage.id])
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [pinnedImage.id])
+        XCTAssertEqual(viewModel.selectedItemID, pinnedImage.id)
+        XCTAssertEqual(viewModel.totalItemCount, 1)
+        XCTAssertFalse(viewModel.sections.contains(where: { $0.items.contains(where: { $0.id == unpinnedText.id }) }))
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(pinnedBlob).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(pinnedThumb).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(unpinnedBlob).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(unpinnedThumb).path))
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 0)
+        XCTAssertEqual(viewModel.cachedImageCount, 0)
+    }
+
+    // MARK: - Command-digit triggers
+
+    @MainActor
+    func testCommandDigitTriggersNthVisibleEntry() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+
+        let first = try recordText("First entry", source: nil, at: date(14, 0), in: harness.store)
+        let second = try recordText("Second entry", source: nil, at: date(13, 0), in: harness.store)
+        let third = try recordText("Third entry", source: nil, at: date(12, 0), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.selectedItemID, first.id)
+
+        let triggered = await viewModel.triggerItemAtOneBasedIndex(2)
+        XCTAssertTrue(triggered)
+        XCTAssertEqual(viewModel.selectedItemID, second.id)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Second entry")
+        XCTAssertEqual(harness.closePanel.count, 1)
+
+        let triggeredThird = await viewModel.triggerItemAtOneBasedIndex(3)
+        XCTAssertTrue(triggeredThird)
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Third entry")
+
+        let zeroTrigger = await viewModel.triggerItemAtOneBasedIndex(0)
+        XCTAssertFalse(zeroTrigger)
+        let tenTrigger = await viewModel.triggerItemAtOneBasedIndex(10)
+        XCTAssertFalse(tenTrigger)
+        let outOfRangeTrigger = await viewModel.triggerItemAtOneBasedIndex(4)
+        XCTAssertFalse(outOfRangeTrigger)
+        XCTAssertEqual(harness.writer.payloads.count, 2)
+
+        viewModel.searchQuery = "First"
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id])
+        let filteredOutTrigger = await viewModel.triggerItemAtOneBasedIndex(2)
+        XCTAssertFalse(filteredOutTrigger)
+        XCTAssertEqual(harness.writer.payloads.count, 2)
+    }
+
+    // MARK: - Actions menu
+
+    @MainActor
+    func testActionsMenuKeyboardNavigationAndExecution() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let viewModel = harness.viewModel
+
+        let item = try recordText("Action target", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        XCTAssertEqual(
+            viewModel.availableActions.map(\.kind),
+            [.paste, .pasteWithoutFormatting, .copy, .togglePin, .delete, .clearHistory]
+        )
+        let menuActionWhileClosed = await viewModel.performSelectedMenuAction()
+        XCTAssertFalse(menuActionWhileClosed)
+
+        viewModel.toggleActionsMenu()
+        XCTAssertTrue(viewModel.isActionsMenuOpen)
+        XCTAssertEqual(viewModel.selectedActionIndex, 0)
+        viewModel.moveActionSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedActionIndex, 1)
+        viewModel.moveActionSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedActionIndex, 2)
+        viewModel.moveActionSelection(delta: -10)
+        XCTAssertEqual(viewModel.selectedActionIndex, 0)
+        viewModel.moveActionSelection(delta: 10)
+        XCTAssertEqual(viewModel.selectedActionIndex, 5)
+
+        viewModel.toggleActionsMenu()
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        viewModel.toggleActionsMenu()
+        XCTAssertEqual(viewModel.selectedActionIndex, 0)
+
+        let pinIndex = try XCTUnwrap(viewModel.availableActions.firstIndex(where: { $0.kind == .togglePin }))
+        for _ in 0..<pinIndex {
+            viewModel.moveActionSelection(delta: 1)
+        }
+        let executedPin = await viewModel.performSelectedMenuAction()
+        XCTAssertTrue(executedPin)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertTrue(try XCTUnwrap(harness.store.items.first(where: { $0.id == item.id })).isPinned)
+
+        viewModel.toggleActionsMenu()
+        let clearIndex = try XCTUnwrap(viewModel.availableActions.firstIndex(where: { $0.kind == .clearHistory }))
+        for _ in 0..<clearIndex {
+            viewModel.moveActionSelection(delta: 1)
+        }
+        let executedClear = await viewModel.performSelectedMenuAction()
+        XCTAssertTrue(executedClear)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertTrue(viewModel.isClearConfirmationPresented)
+        viewModel.cancelClearHistory()
+
+        viewModel.toggleActionsMenu()
+        let deleteIndex = try XCTUnwrap(viewModel.availableActions.firstIndex(where: { $0.kind == .delete }))
+        for _ in 0..<deleteIndex {
+            viewModel.moveActionSelection(delta: 1)
+        }
+        let executedDelete = await viewModel.performSelectedMenuAction()
+        XCTAssertTrue(executedDelete)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertEqual(harness.store.itemCount, 0)
+        XCTAssertTrue(viewModel.sections.isEmpty)
+    }
+
+    // MARK: - Empty and no-match states
+
+    @MainActor
+    func testEmptyHistoryAndNoMatchesStates() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+
+        XCTAssertTrue(viewModel.sections.isEmpty)
+        XCTAssertTrue(viewModel.flatItems.isEmpty)
+        XCTAssertNil(viewModel.selectedItem)
+        XCTAssertNil(viewModel.selectedItemID)
+        XCTAssertEqual(viewModel.totalItemCount, 0)
+        XCTAssertTrue(viewModel.availableActions.isEmpty)
+        XCTAssertEqual(
+            viewModel.primaryActionTitle,
+            String(format: appLocalized("history.action.pasteTo", fallback: "Paste to %@"), "TextEdit")
+        )
+
+        viewModel.moveSelection(delta: 1)
+        XCTAssertNil(viewModel.selectedItemID)
+        viewModel.toggleActionsMenu()
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        viewModel.moveActionSelection(delta: 1)
+        XCTAssertEqual(viewModel.selectedActionIndex, 0)
+        let emptyPrimary = await viewModel.performPrimaryAction()
+        XCTAssertNil(emptyPrimary)
+        let emptyPlain = await viewModel.performPasteWithoutFormatting()
+        XCTAssertNil(emptyPlain)
+        let emptyCopy = await viewModel.performCopy()
+        XCTAssertNil(emptyCopy)
+        XCTAssertFalse(viewModel.performTogglePin())
+        let emptyMenuAction = await viewModel.performSelectedMenuAction()
+        XCTAssertFalse(emptyMenuAction)
+        viewModel.performDeleteSelected()
+        viewModel.performOpenOrReveal()
+        XCTAssertEqual(viewModel.confirmClearHistory(), 0)
+        XCTAssertEqual(harness.writer.payloads.count, 0)
+
+        _ = try recordText("Only entry", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.flatItems.count, 1)
+
+        viewModel.searchQuery = "no-such-result"
+        XCTAssertTrue(viewModel.sections.isEmpty)
+        XCTAssertNil(viewModel.selectedItem)
+        XCTAssertNil(viewModel.selectedItemID)
+        XCTAssertEqual(viewModel.totalItemCount, 1)
+        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.clearHistory])
+        let noMatchPrimary = await viewModel.performPrimaryAction()
+        XCTAssertNil(noMatchPrimary)
+
+        viewModel.toggleActionsMenu()
+        XCTAssertTrue(viewModel.isActionsMenuOpen)
+        XCTAssertEqual(viewModel.availableActions.map(\.kind), [.clearHistory])
+        viewModel.toggleActionsMenu()
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+
+        viewModel.searchQuery = ""
+        XCTAssertEqual(viewModel.flatItems.count, 1)
+        XCTAssertNotNil(viewModel.selectedItemID)
+    }
+
+    // MARK: - Caches and presentation
+
+    @MainActor
+    func testThumbnailAndImageCachesLoadOnDemandAndClearOnDelete() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+
+        let item = try recordImage(width: 28, height: 22, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 0)
+        XCTAssertEqual(viewModel.cachedImageCount, 0)
+
+        let firstThumbnail = try XCTUnwrap(viewModel.thumbnailImage(for: item))
+        let secondThumbnail = try XCTUnwrap(viewModel.thumbnailImage(for: item))
+        XCTAssertTrue(firstThumbnail === secondThumbnail)
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
+
+        let firstFull = try XCTUnwrap(viewModel.fullImage(for: item))
+        let secondFull = try XCTUnwrap(viewModel.fullImage(for: item))
+        XCTAssertTrue(firstFull === secondFull)
+        XCTAssertEqual(viewModel.cachedImageCount, 1)
+
+        viewModel.performDeleteSelected()
+        XCTAssertEqual(viewModel.cachedThumbnailCount, 0)
+        XCTAssertEqual(viewModel.cachedImageCount, 0)
+        XCTAssertEqual(viewModel.cachedAppIconCount, 0)
+    }
+
+    @MainActor
+    func testPrepareForPresentationResetsTransientStateAndSelectsFirst() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let viewModel = harness.viewModel
+
+        let newest = try recordText("Newest", source: nil, at: date(14, 0), in: harness.store)
+        let older = try recordText("Older", source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(older.id)
+        viewModel.searchQuery = "text"
+        viewModel.selectedFilter = .text
+        viewModel.toggleActionsMenu()
+        viewModel.requestClearHistory()
+        let focusBefore = viewModel.searchFocusRequestID
+
+        viewModel.prepareForPresentation(
+            target: TargetApplication(
+                processIdentifier: 99,
+                bundleIdentifier: "com.apple.Notes",
+                localizedName: "Notes"
+            )
+        )
+
+        XCTAssertEqual(viewModel.searchQuery, "")
+        XCTAssertEqual(viewModel.selectedFilter, .all)
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertFalse(viewModel.isClearConfirmationPresented)
+        XCTAssertEqual(viewModel.selectedActionIndex, 0)
+        XCTAssertEqual(viewModel.selectedItemID, newest.id)
+        XCTAssertEqual(viewModel.targetAppName, "Notes")
+        XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
+        XCTAssertTrue(viewModel.isAccessibilityGranted)
+    }
+
+    @MainActor
+    func testLastCopiedFormattingUsesRelativeDayNames() {
+        let calendar = fixedCalendar()
+        let now = dayDate(day: 19, hour: 15)
+        let todayText = HistoryFormatting.lastCopiedText(
+            for: dayDate(day: 19, hour: 12, minute: 28, second: 54),
+            now: now,
+            calendar: calendar
+        )
+        XCTAssertTrue(todayText.hasPrefix(appLocalized("history.section.today", fallback: "Today")))
+        let yesterdayText = HistoryFormatting.lastCopiedText(
+            for: dayDate(day: 18, hour: 9),
+            now: now,
+            calendar: calendar
+        )
+        XCTAssertTrue(yesterdayText.hasPrefix(appLocalized("history.section.yesterday", fallback: "Yesterday")))
+        XCTAssertEqual(HistoryFormatting.typeTitle(.link), appLocalized("type.link", fallback: "Link"))
+    }
+
+    // MARK: - Helpers
+
+    private let textEditSource = ClipboardSourceApp(
+        bundleIdentifier: "com.apple.TextEdit",
+        name: "TextEdit"
+    )
+
+    private func makeDirectory() throws -> URL {
+        let directory = try makeTestDirectory(prefix: "BuferHistoryViewModelTests")
+        createdDirectories.append(directory)
+        return directory
+    }
+
+    private func dayDate(day: Int, hour: Int = 12, minute: Int = 0, second: Int = 0) -> Date {
+        fixedDate(
+            year: 2026,
+            month: 12,
+            day: day,
+            hour: hour,
+            minute: minute,
+            second: second
+        )
+    }
+
+    /// Default "now" for the view model: 2026-12-19 15:00 UTC.
+    private func date(_ hour: Int, _ minute: Int) -> Date {
+        dayDate(day: 19, hour: hour, minute: minute)
+    }
+
+    @MainActor
+    private func makeHarness(
+        directory: URL,
+        trustInitially: Bool = false
+    ) throws -> HistoryViewModelHarness {
+        let store = HistoryStore(directoryURL: directory)
+        let trust = FakeHistoryTrustChecker(isTrusted: trustInitially)
+        let writer = RecordingPasteboardWriter()
+        let activator = FakeHistoryActivator()
+        let modifierChecker = FakeHistoryModifierChecker()
+        let poster = FakeHistoryEventPoster()
+        let closePanel = ClosePanelRecorder()
+        let urlOpener = FakeHistoryURLOpener()
+        let fileRevealer = FakeHistoryFileRevealer()
+        let dispatcher = PasteDispatcher(
+            trustChecker: trust,
+            pasteboard: writer,
+            payloadLoader: HistoryStorePastePayloadLoader(store: store),
+            activator: activator,
+            modifierChecker: modifierChecker,
+            eventPoster: poster,
+            closePanel: {
+                closePanel.count += 1
+            },
+            suppressChangeCount: { _ in },
+            sleep: { _ in },
+            activationPollAttempts: 1,
+            activationPollInterval: .milliseconds(1),
+            modifierWaitAttempts: 1,
+            modifierPollInterval: .milliseconds(1)
+        )
+        let now = dayDate(day: 19, hour: 15)
+        let viewModel = HistoryViewModel(
+            store: store,
+            accessibilityChecker: trust,
+            pasteDispatcher: dispatcher,
+            urlOpener: urlOpener,
+            fileRevealer: fileRevealer,
+            now: { now },
+            calendar: fixedCalendar()
+        )
+        return HistoryViewModelHarness(
+            store: store,
+            viewModel: viewModel,
+            writer: writer,
+            trust: trust,
+            activator: activator,
+            poster: poster,
+            closePanel: closePanel,
+            urlOpener: urlOpener,
+            fileRevealer: fileRevealer
+        )
+    }
+
+    @MainActor
+    @discardableResult
+    private func record(
+        _ snapshot: PasteboardSnapshot,
+        at date: Date,
+        in store: HistoryStore
+    ) throws -> ClipboardItem {
+        let item = try store.record(snapshot: snapshot, config: .default, now: date)
+        return try XCTUnwrap(item)
+    }
+
+    @MainActor
+    @discardableResult
+    private func recordText(
+        _ text: String,
+        source: ClipboardSourceApp?,
+        at date: Date,
+        in store: HistoryStore
+    ) throws -> ClipboardItem {
+        try record(
+            PasteboardSnapshot(
+                plainText: text,
+                sourceApp: source,
+                pasteboardTypes: ["public.utf8-plain-text"]
+            ),
+            at: date,
+            in: store
+        )
+    }
+
+    @MainActor
+    @discardableResult
+    private func recordLink(
+        _ urlString: String,
+        source: ClipboardSourceApp?,
+        at date: Date,
+        in store: HistoryStore
+    ) throws -> ClipboardItem {
+        try record(
+            PasteboardSnapshot(
+                plainText: urlString,
+                urlString: urlString,
+                sourceApp: source,
+                pasteboardTypes: ["public.utf8-plain-text", "public.url"]
+            ),
+            at: date,
+            in: store
+        )
+    }
+
+    @MainActor
+    @discardableResult
+    private func recordImage(
+        width: Int,
+        height: Int,
+        source: ClipboardSourceApp?,
+        at date: Date,
+        in store: HistoryStore
+    ) throws -> ClipboardItem {
+        try record(
+            PasteboardSnapshot(
+                imageData: makeTestPNG(width: width, height: height),
+                imageIsPNG: true,
+                sourceApp: source,
+                pasteboardTypes: ["public.png"]
+            ),
+            at: date,
+            in: store
+        )
+    }
+
+    @MainActor
+    @discardableResult
+    private func recordFile(
+        named name: String,
+        source: ClipboardSourceApp? = nil,
+        in directory: URL,
+        at date: Date,
+        store: HistoryStore
+    ) throws -> ClipboardItem {
+        let fileURL = directory.appendingPathComponent(name, isDirectory: false)
+        try Data("sample file contents".utf8).write(to: fileURL)
+        return try record(
+            PasteboardSnapshot(
+                fileURLs: [fileURL],
+                sourceApp: source,
+                pasteboardTypes: ["public.file-url"]
+            ),
+            at: date,
+            in: store
+        )
+    }
+
+    @MainActor
+    @discardableResult
+    private func recordColor(
+        _ raw: String,
+        source: ClipboardSourceApp?,
+        at date: Date,
+        in store: HistoryStore
+    ) throws -> ClipboardItem {
+        try record(
+            PasteboardSnapshot(
+                plainText: raw,
+                sourceApp: source,
+                pasteboardTypes: ["public.utf8-plain-text"]
+            ),
+            at: date,
+            in: store
+        )
+    }
+}
+
+@MainActor
+private struct HistoryViewModelHarness {
+    let store: HistoryStore
+    let viewModel: HistoryViewModel
+    let writer: RecordingPasteboardWriter
+    let trust: FakeHistoryTrustChecker
+    let activator: FakeHistoryActivator
+    let poster: FakeHistoryEventPoster
+    let closePanel: ClosePanelRecorder
+    let urlOpener: FakeHistoryURLOpener
+    let fileRevealer: FakeHistoryFileRevealer
+}
+
+@MainActor
+private final class FakeHistoryTrustChecker: AccessibilityTrustChecking {
+    var isTrusted: Bool
+
+    init(isTrusted: Bool) {
+        self.isTrusted = isTrusted
+    }
+}
+
+@MainActor
+private final class RecordingPasteboardWriter: PasteboardWriting {
+    private(set) var payloads: [PasteboardPayload] = []
+    private(set) var changeCount: Int = 0
+
+    @discardableResult
+    func write(_ payload: PasteboardPayload) -> Int {
+        payloads.append(payload)
+        changeCount += 1
+        return changeCount
+    }
+}
+
+@MainActor
+private final class FakeHistoryActivator: TargetAppActivating {
+    private(set) var yieldedActivations: [TargetApplication] = []
+    private(set) var requestedActivations: [TargetApplication] = []
+    var frontmost = true
+    var terminated = false
+
+    func captureActiveTarget() -> TargetApplication? {
+        nil
+    }
+
+    func yieldActivation(to target: TargetApplication) {
+        yieldedActivations.append(target)
+    }
+
+    func requestActivation(of target: TargetApplication) {
+        requestedActivations.append(target)
+    }
+
+    func isTargetFrontmost(_ target: TargetApplication) -> Bool {
+        frontmost
+    }
+
+    func isTargetTerminated(_ target: TargetApplication) -> Bool {
+        terminated
+    }
+}
+
+@MainActor
+private final class FakeHistoryModifierChecker: ModifierStateChecking {
+    var hasHeldModifiers: Bool = false
+}
+
+@MainActor
+private final class FakeHistoryEventPoster: SyntheticPastePosting {
+    private(set) var postCount: Int = 0
+
+    func postCommandV() {
+        postCount += 1
+    }
+}
+
+@MainActor
+private final class ClosePanelRecorder {
+    var count: Int = 0
+}
+
+@MainActor
+private final class FakeHistoryURLOpener: URLOpening {
+    private(set) var openedURLs: [URL] = []
+
+    @discardableResult
+    func open(_ url: URL) -> Bool {
+        openedURLs.append(url)
+        return true
+    }
+}
+
+@MainActor
+private final class FakeHistoryFileRevealer: FileRevealing {
+    private(set) var revealed: [[URL]] = []
+
+    func reveal(files: [URL]) {
+        revealed.append(files)
+    }
+}

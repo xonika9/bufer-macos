@@ -49,6 +49,14 @@
 "entry.richText.badge" = "Форматированный текст";
 "entry.multiFileCount" = "Файлов: %d";
 "entry.multiFileMore" = "Ещё %d";
+"entry.imageTitle" = "Изображение (%d×%d)";
+"entry.files" = "Файлы";
+"entry.preview.unavailable" = "Превью недоступно";
+"entry.link.scheme" = "Схема";
+"entry.link.host" = "Хост";
+"entry.link.path" = "Путь";
+"entry.link.query" = "Параметры";
+"entry.link.fragment" = "Фрагмент";
 
 /* Меню действий */
 
