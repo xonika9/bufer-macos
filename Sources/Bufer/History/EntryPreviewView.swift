@@ -209,7 +209,8 @@ struct EntryPreviewView: View {
             Text(label)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(AppTheme.textFaint)
-                .frame(width: 58, alignment: .leading)
+                .lineLimit(1)
+                .frame(width: 82, alignment: .leading)
             Text(value)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(AppTheme.textSoft)
@@ -227,7 +228,7 @@ struct EntryPreviewView: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: 154)
                     .padding(8)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -379,23 +380,23 @@ struct EntryPreviewView: View {
         let rgb = payload?.rgbString ?? item.title
         let hsl = payload?.hslString ?? item.title
 
-        return VStack(alignment: .leading, spacing: 12) {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return VStack(alignment: .leading, spacing: 8) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha))
-                .frame(height: 126)
+                .frame(height: 62)
                 .frame(maxWidth: .infinity)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(AppTheme.lineStrong.opacity(0.75), lineWidth: 1)
                 )
 
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 colorFormatRow(label: "HEX", value: hex)
                 colorFormatRow(label: "RGB", value: rgb)
                 colorFormatRow(label: "HSL", value: hsl)
             }
         }
-        .padding(14)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -423,7 +424,7 @@ struct EntryPreviewView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .background(AppTheme.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }

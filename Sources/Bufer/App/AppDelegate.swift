@@ -374,18 +374,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showPopover() {
         guard !isTerminating else { return }
+        if panelController.isVisible {
+            panelController.hide(restoreFocus: false)
+        }
         installPopoverContentIfNeeded()
         if popover.isShown {
             popover.contentViewController?.view.window?.makeKey()
             return
         }
         guard let button = statusItem?.button else { return }
+        NSApp.activate(ignoringOtherApps: true)
         popover.show(
             relativeTo: button.bounds,
             of: button,
             preferredEdge: .minY
         )
-        popover.contentViewController?.view.window?.makeKey()
+        if let popoverWindow = popover.contentViewController?.view.window {
+            popoverWindow.makeKey()
+            popoverWindow.makeFirstResponder(nil)
+        }
     }
 
     func popoverWillShow(_ notification: Notification) {
@@ -551,6 +558,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if popover.isShown {
             popover.performClose(nil)
         }
+        if panelController.isVisible {
+            panelController.hide(restoreFocus: false)
+        }
         guard let statusItem, let button = statusItem.button else {
             return
         }
@@ -647,7 +657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             confirmed = clearHistoryConfirmation()
         } else {
             let alert = makeClearHistoryAlert()
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             alert.window.level = .modalPanel
             confirmed = alert.runModal() == .alertFirstButtonReturn
         }

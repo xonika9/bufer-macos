@@ -82,7 +82,7 @@ struct ActionsMenuView: View {
             }
         }
         .padding(6)
-        .frame(width: 258)
+        .frame(width: 316)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

@@ -15,7 +15,7 @@ final class ClipboardHistoryPanel: NSPanel {
     init(size: NSSize) {
         super.init(
             contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -56,6 +56,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private var appearanceMode: AppearanceMode
     private var previousApplication: NSRunningApplication?
     private var keyMonitor: Any?
+    private var resignActiveObserver: (any NSObjectProtocol)?
 
     init(
         store: HistoryStore,
@@ -121,14 +122,16 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         viewModel.prepareForPresentation(target: target)
         applyAppearance(appearanceMode)
         positionPanel()
+        NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
-        NSApp.activate()
         installKeyMonitor()
+        installResignActiveObserver()
         viewModel.requestSearchFocus()
     }
 
     func hide(restoreFocus: Bool = false) {
         removeKeyMonitor()
+        removeResignActiveObserver()
         viewModel.dismissOverlays()
         viewModel.releaseFullImageCache()
         panel.orderOut(nil)
@@ -214,7 +217,40 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard !viewModel.isClearConfirmationPresented else {
             return
         }
+        // In-app popups such as the Type Filter NSMenu briefly take key status
+        // while Bufer itself remains active; closing on external clicks is
+        // handled by didResignActiveNotification (and here once inactive).
+        if NSApp.isActive {
+            return
+        }
         hide(restoreFocus: false)
+    }
+
+    private func installResignActiveObserver() {
+        guard resignActiveObserver == nil else {
+            return
+        }
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.panel.isVisible,
+                      !self.viewModel.isClearConfirmationPresented else {
+                    return
+                }
+                self.hide(restoreFocus: false)
+            }
+        }
+    }
+
+    private func removeResignActiveObserver() {
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignActiveObserver = nil
+        }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

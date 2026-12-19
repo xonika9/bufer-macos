@@ -120,29 +120,22 @@ struct ClipboardHistoryView: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(filterTitle(model.selectedFilter))
-                    .font(.system(size: 12.5, weight: .medium))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            .foregroundStyle(AppTheme.textSoft)
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppTheme.surface.opacity(0.65))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(AppTheme.hairline, lineWidth: 1)
-            )
+            Label(filterTitle(model.selectedFilter), systemImage: "list.bullet")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(AppTheme.textSoft)
         }
         .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
         .fixedSize()
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AppTheme.surface.opacity(0.65))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(AppTheme.hairline, lineWidth: 1)
+        )
         .accessibilityIdentifier("history.typeFilter")
         .accessibilityLabel(Text(filterTitle(model.selectedFilter)))
     }
@@ -281,7 +274,8 @@ struct ClipboardHistoryView: View {
                 ScrollView {
                     EntryInformationView(item: item, model: model)
                 }
-                .frame(height: 162)
+                .scrollIndicators(.hidden)
+                .frame(height: 184)
             } else {
                 Spacer(minLength: 0)
             }

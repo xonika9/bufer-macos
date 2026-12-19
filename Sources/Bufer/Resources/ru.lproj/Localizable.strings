@@ -172,7 +172,7 @@
 "settings.updates.checkingButton" = "Проверяю…";
 "settings.updates.checkNow" = "Проверить обновления";
 "settings.updates.upToDateTitle" = "У вас последняя версия";
-"settings.updates.upToDateDetail" = "Bufer %@ — последняя доступная версия.";
+"settings.updates.upToDateDetail" = "Буфер %@ — последняя доступная версия.";
 "settings.updates.availableTitle" = "Доступно обновление";
 "settings.updates.availableDetail" = "Версия %@ готова к установке.";
 "settings.updates.downloadingTitle" = "Загружаю обновление…";
@@ -184,7 +184,7 @@
 "settings.updates.check" = "Проверить";
 
 "settings.footer.version" = "Версия %@";
-"settings.footer.quit" = "Завершить Bufer";
+"settings.footer.quit" = "Завершить Буфер";
 
 /* Подсказка в строке меню и контекстное меню */
 
@@ -196,7 +196,7 @@
 "menuBar.menu.resumeTracking" = "Возобновить отслеживание";
 "menuBar.menu.settings" = "Настройки…";
 "menuBar.menu.clearHistory" = "Очистить историю…";
-"menuBar.menu.quit" = "Завершить Bufer";
+"menuBar.menu.quit" = "Завершить Буфер";
 
 /* Подтверждение очистки истории */
 "menuBar.clearHistory.title" = "Очистить все незакреплённые записи?";
@@ -214,7 +214,7 @@
 
 /* Ошибки автозапуска и обновлений */
 
-"loginItem.error.applicationMustBeInstalled" = "Переместите Bufer в папку «Программы» и откройте его оттуда.";
+"loginItem.error.applicationMustBeInstalled" = "Переместите Буфер в папку «Программы» и откройте его оттуда.";
 "loginItem.error.foreignLaunchAgent" = "Файл автозапуска уже принадлежит другому приложению.";
 "loginItem.error.enableFailed" = "Не удалось включить автозапуск.";
 "loginItem.error.disableFailed" = "Не удалось выключить автозапуск.";

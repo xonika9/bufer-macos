@@ -13,24 +13,33 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             header
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let message = model.configErrorMessage {
-                        configErrorBanner(message)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("settings.scrollTop")
+                        if let message = model.configErrorMessage {
+                            configErrorBanner(message)
+                        }
+                        if model.pasteboardAccessNeedsAttention {
+                            pasteboardAccessBanner
+                        }
+                        trackingSection
+                        shortcutSection
+                        historySection
+                        excludedSection
+                        appearanceSection
+                        updatesSection
                     }
-                    if model.pasteboardAccessNeedsAttention {
-                        pasteboardAccessBanner
-                    }
-                    trackingSection
-                    shortcutSection
-                    historySection
-                    excludedSection
-                    appearanceSection
-                    updatesSection
+                    .padding(.top, PopoverLayout.contentTopInset)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 }
-                .padding(.top, PopoverLayout.contentTopInset)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .defaultScrollAnchor(.top)
+                .onAppear {
+                    proxy.scrollTo("settings.scrollTop", anchor: .top)
+                }
             }
 
             footer
@@ -55,15 +64,10 @@ struct SettingsView: View {
                     Button {
                         model.openHistory()
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 10, weight: .medium))
-                            Text(text("settings.openHistory", "Open History"))
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .padding(.horizontal, 5)
-                        .frame(height: 26)
-                        .contentShape(Rectangle())
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(QuietIconButtonStyle())
                     .help(text("settings.openHistory", "Open History"))
@@ -171,8 +175,8 @@ struct SettingsView: View {
 
                 Toggle(
                     isOn: Binding(
-                        get: { model.isTrackingPaused },
-                        set: { model.setTrackingPaused($0) }
+                        get: { !model.isTrackingPaused },
+                        set: { model.setTrackingPaused(!$0) }
                     )
                 ) {
                     EmptyView()
@@ -182,7 +186,7 @@ struct SettingsView: View {
                 .controlSize(.small)
                 .tint(AppTheme.accent)
                 .accessibilityIdentifier("settings.pauseTracking")
-                .accessibilityLabel(Text(text("settings.tracking.pause", "Pause Tracking")))
+                .accessibilityLabel(Text(text("settings.tracking.section", "Tracking")))
                 .accessibilityValue(Text(model.isTrackingPaused
                     ? text("settings.tracking.paused", "Tracking is paused")
                     : text("settings.tracking.active", "Tracking is active")))

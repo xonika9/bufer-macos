@@ -59,19 +59,19 @@ struct EntryInformationView: View {
     let model: HistoryViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(appLocalized("entry.information", fallback: "Information"))
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(AppTheme.textSoft)
 
-            VStack(spacing: 2) {
+            VStack(spacing: 1.5) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                     informationRow(row, isStriped: index % 2 == 0)
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("history.information")
     }
@@ -103,7 +103,7 @@ struct EntryInformationView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
