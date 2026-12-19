@@ -1556,6 +1556,231 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.cancelRename()
     }
 
+    @MainActor
+    func testSharePickerAndSavePanelDismissReconcileFocusAndVisibility() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        _ = try recordImage(width: 24, height: 24, source: nil, at: date(14, 0), in: store)
+
+        var appIsActive = false
+        var sawSavePanelPresentedDuringSave = false
+        var sawSuppressesAutoDismissDuringSave = false
+        var controllerRef: ClipboardPanelController?
+        let observerSaver = ClosureImageSaver {
+            sawSavePanelPresentedDuringSave = controllerRef?.viewModel.isSavePanelPresented ?? false
+            sawSuppressesAutoDismissDuringSave = controllerRef?.viewModel.suppressesAutoDismiss ?? false
+            return false
+        }
+
+        let controller = ClipboardPanelController(
+            store: store,
+            imageSaver: observerSaver,
+            linkMetadataFetcher: nil,
+            isAppActive: { appIsActive }
+        )
+        controllerRef = controller
+        defer { controller.hide() }
+
+        // Share picker cancelled while app became inactive -> hides panel
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        controller.viewModel.isSharePickerPresented = true
+        appIsActive = false
+        controller.handleSharePickerDismissed(choseService: false)
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertFalse(controller.viewModel.isSharePickerPresented)
+
+        // Share picker cancelled while app remains active -> keeps panel open & requests focus
+        controller.show(previousApplication: nil)
+        controller.viewModel.isSharePickerPresented = true
+        appIsActive = true
+        let shareFocusBefore = controller.viewModel.searchFocusRequestID
+        let shareGenBefore = controller.presentationGeneration
+        controller.handleSharePickerDismissed(choseService: false)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertFalse(controller.viewModel.isSharePickerPresented)
+        XCTAssertGreaterThan(controller.viewModel.searchFocusRequestID, shareFocusBefore)
+        XCTAssertGreaterThan(controller.presentationGeneration, shareGenBefore)
+
+        // Share picker chose a service -> hides panel even while app is active
+        controller.viewModel.isSharePickerPresented = true
+        controller.handleSharePickerDismissed(choseService: true)
+        XCTAssertFalse(controller.isVisible)
+
+        // Save panel cancelled while app became inactive -> hides panel
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        appIsActive = false
+        XCTAssertFalse(controller.viewModel.performSaveImage())
+        XCTAssertTrue(sawSavePanelPresentedDuringSave)
+        XCTAssertTrue(sawSuppressesAutoDismissDuringSave)
+        XCTAssertFalse(controller.viewModel.isSavePanelPresented)
+        XCTAssertFalse(controller.isVisible)
+
+        // Save panel dismissed while app remains active -> keeps panel open & requests focus
+        controller.show(previousApplication: nil)
+        appIsActive = true
+        let saveFocusBefore = controller.viewModel.searchFocusRequestID
+        let saveGenBefore = controller.presentationGeneration
+        XCTAssertFalse(controller.viewModel.performSaveImage())
+        XCTAssertFalse(controller.viewModel.isSavePanelPresented)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertGreaterThan(controller.viewModel.searchFocusRequestID, saveFocusBefore)
+        XCTAssertGreaterThan(controller.presentationGeneration, saveGenBefore)
+    }
+
+    @MainActor
+    func testReappearPreservingStateDropsTerminatedTargetAndRefreshesAccessibilityAndFocus() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        _ = try recordText("Keep me", source: nil, at: date(14, 0), in: store)
+
+        let trust = TestAccessibilityTrustChecker(trusted: false)
+        let controller = ClipboardPanelController(
+            store: store,
+            accessibilityChecker: trust,
+            linkMetadataFetcher: nil
+        )
+        defer { controller.hide() }
+
+        let targetApp = StubRunningApplication(
+            pid: 4242,
+            bundleID: "com.apple.Notes",
+            name: "Notes",
+            terminated: false
+        )
+
+        controller.show(previousApplication: targetApp)
+        controller.viewModel.searchQuery = "Keep"
+        XCTAssertEqual(controller.viewModel.targetAppName, "Notes")
+        XCTAssertFalse(controller.viewModel.isAccessibilityGranted)
+
+        // Alive target survives hide(restoreFocus: false) -> reappearPreservingState()
+        controller.hide(restoreFocus: false)
+        trust.trusted = true
+        let focusBeforeAlive = controller.viewModel.searchFocusRequestID
+        controller.reappearPreservingState()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.viewModel.searchQuery, "Keep")
+        XCTAssertEqual(controller.viewModel.targetAppName, "Notes")
+        XCTAssertTrue(controller.viewModel.isAccessibilityGranted)
+        XCTAssertGreaterThan(controller.viewModel.searchFocusRequestID, focusBeforeAlive)
+
+        // Terminated target is dropped on reappearPreservingState(), while Accessibility & focus refresh
+        controller.hide(restoreFocus: false)
+        targetApp.stubIsTerminated = true
+        trust.trusted = false
+        let focusBeforeTerminated = controller.viewModel.searchFocusRequestID
+        controller.reappearPreservingState()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertNil(controller.viewModel.targetApplication)
+        XCTAssertNil(controller.viewModel.targetAppName)
+        XCTAssertFalse(controller.viewModel.isAccessibilityGranted)
+        XCTAssertGreaterThan(controller.viewModel.searchFocusRequestID, focusBeforeTerminated)
+    }
+
+    @MainActor
+    func testStaleResignKeyTaskDoesNotHideFreshShow() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        defer { controller.hide() }
+
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        let firstGeneration = controller.presentationGeneration
+
+        // Queue a deferred resign-key Task for the first presentation, then immediately re-show.
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        controller.show(previousApplication: nil)
+        XCTAssertGreaterThan(controller.presentationGeneration, firstGeneration)
+
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertTrue(controller.isVisible)
+
+        // Positive control: a resign-key Task for the current generation still hides when non-key.
+        if NSApp.keyWindow == nil {
+            controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(25))
+            XCTAssertFalse(controller.isVisible)
+        }
+    }
+
+    @MainActor
+    func testNonDragMovePreservesSavedOriginAndDoubleClickResetsToCenter() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        var persistedOrigins: [PanelOrigin?] = []
+        let disconnectedOrigin = PanelOrigin(x: 18_000, y: 18_000)
+
+        let controller = ClipboardPanelController(
+            store: store,
+            initialPanelOrigin: disconnectedOrigin,
+            linkMetadataFetcher: nil,
+            onPanelOriginChanged: { origin in
+                persistedOrigins.append(origin)
+            }
+        )
+        defer { controller.hide() }
+
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.savedPanelOrigin, disconnectedOrigin)
+        XCTAssertNotEqual(
+            PanelOrigin(
+                x: Double(controller.panelFrame.origin.x.rounded()),
+                y: Double(controller.panelFrame.origin.y.rounded())
+            ),
+            disconnectedOrigin
+        )
+
+        // Non-drag windowDidMove (e.g. monitor disconnect / display change) must not overwrite savedPanelOrigin.
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
+        XCTAssertEqual(controller.savedPanelOrigin, disconnectedOrigin)
+        XCTAssertTrue(persistedOrigins.isEmpty)
+
+        // Queue a pending user-drag save, then resetPanelOriginToCenter() should clear & notify nil immediately.
+        controller.recordMovedOrigin(NSPoint(x: 245, y: 310))
+        XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 245, y: 310))
+        controller.resetPanelOriginToCenter()
+        XCTAssertNil(controller.savedPanelOrigin)
+        XCTAssertEqual(persistedOrigins, [nil])
+
+        // Hide must not flush the cancelled pre-reset origin.
+        controller.hide(restoreFocus: false)
+        XCTAssertEqual(persistedOrigins, [nil])
+
+        // Double-click in WindowDragArea.DragNSView requests origin reset on its ClipboardHistoryPanel.
+        let panel = ClipboardHistoryPanel(size: ClipboardPanelController.panelSize)
+        var resetRequests = 0
+        panel.onResetOriginRequested = {
+            resetRequests += 1
+        }
+        let dragView = WindowDragArea.DragNSView(frame: NSRect(origin: .zero, size: NSSize(width: 200, height: 40)))
+        panel.contentView?.addSubview(dragView)
+        let doubleClick = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 20, y: 20),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 2,
+                pressure: 1
+            )
+        )
+        dragView.mouseDown(with: doubleClick)
+        XCTAssertEqual(resetRequests, 1)
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(
@@ -1862,6 +2087,40 @@ private final class FakeImageSaver: ImageSaving {
         savedNames.append(suggestedName)
         return succeeds && !data.isEmpty
     }
+}
+
+@MainActor
+private final class ClosureImageSaver: ImageSaving {
+    private let handler: @MainActor () -> Bool
+
+    init(handler: @escaping @MainActor () -> Bool) {
+        self.handler = handler
+    }
+
+    func savePNG(_ data: Data, suggestedName: String) -> Bool {
+        _ = (data, suggestedName)
+        return handler()
+    }
+}
+
+private final class StubRunningApplication: NSRunningApplication, @unchecked Sendable {
+    private let stubPID: pid_t
+    private let stubBundleID: String?
+    private let stubLocalizedName: String?
+    var stubIsTerminated: Bool
+
+    init(pid: pid_t, bundleID: String?, name: String?, terminated: Bool) {
+        self.stubPID = pid
+        self.stubBundleID = bundleID
+        self.stubLocalizedName = name
+        self.stubIsTerminated = terminated
+        super.init()
+    }
+
+    override var processIdentifier: pid_t { stubPID }
+    override var bundleIdentifier: String? { stubBundleID }
+    override var localizedName: String? { stubLocalizedName }
+    override var isTerminated: Bool { stubIsTerminated }
 }
 
 @MainActor

@@ -14,6 +14,10 @@ struct WindowDragArea: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                (window as? ClipboardHistoryPanel)?.requestResetOrigin()
+                return
+            }
             window?.performDrag(with: event)
         }
     }

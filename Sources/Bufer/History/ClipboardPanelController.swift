@@ -4,12 +4,22 @@ import Foundation
 import SwiftUI
 
 final class ClipboardHistoryPanel: NSPanel {
+    private var activeDragDepth = 0
+    private var hasUnmatchedLeftMouseDown = false
+    var onResetOriginRequested: (() -> Void)?
+    var onUserDragDidFinish: ((NSPoint) -> Void)?
+
     override var canBecomeKey: Bool {
         true
     }
 
     override var canBecomeMain: Bool {
         false
+    }
+
+    var isActivelyUserDragging: Bool {
+        activeDragDepth > 0
+            || (hasUnmatchedLeftMouseDown && (NSEvent.pressedMouseButtons & 1) != 0)
     }
 
     init(size: NSSize) {
@@ -30,6 +40,47 @@ final class ClipboardHistoryPanel: NSPanel {
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         animationBehavior = .utilityWindow
+    }
+
+    func requestResetOrigin() {
+        hasUnmatchedLeftMouseDown = false
+        onResetOriginRequested?()
+    }
+
+    func resetDragTracking() {
+        hasUnmatchedLeftMouseDown = false
+    }
+
+    override func performDrag(with event: NSEvent) {
+        let originBefore = frame.origin
+        activeDragDepth += 1
+        defer {
+            activeDragDepth -= 1
+            hasUnmatchedLeftMouseDown = false
+            if frame.origin != originBefore {
+                onUserDragDidFinish?(frame.origin)
+            }
+        }
+        super.performDrag(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            hasUnmatchedLeftMouseDown = true
+            activeDragDepth += 1
+            defer { activeDragDepth -= 1 }
+            super.sendEvent(event)
+        case .leftMouseDragged:
+            activeDragDepth += 1
+            defer { activeDragDepth -= 1 }
+            super.sendEvent(event)
+        case .leftMouseUp:
+            hasUnmatchedLeftMouseDown = false
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
     }
 }
 
@@ -64,6 +115,22 @@ private final class PanelItemSharer: NSObject, ItemSharing, @MainActor NSSharing
 }
 
 @MainActor
+private final class PanelImageSaver: ImageSaving {
+    private let wrapped: any ImageSaving
+    weak var controller: ClipboardPanelController?
+
+    init(wrapped: any ImageSaving) {
+        self.wrapped = wrapped
+    }
+
+    func savePNG(_ data: Data, suggestedName: String) -> Bool {
+        let saved = wrapped.savePNG(data, suggestedName: suggestedName)
+        controller?.handleSavePanelDismissed()
+        return saved
+    }
+}
+
+@MainActor
 final class ClipboardPanelController: NSObject, NSWindowDelegate {
     static let panelSize = NSSize(width: 760, height: 490)
     static let cornerRadius: CGFloat = 22
@@ -74,9 +141,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private let visualEffectView: NSVisualEffectView
     private let panelCloser: PanelCloser?
     private let panelSharer: PanelItemSharer?
+    private let panelImageSaver: PanelImageSaver
     private let hostingView: NSHostingView<ClipboardHistoryView>
     private var appearanceMode: AppearanceMode
     private(set) var savedPanelOrigin: PanelOrigin?
+    private(set) var presentationGeneration: UInt64 = 0
+    private let isAppActive: () -> Bool
     private let onPanelOriginChanged: ((PanelOrigin?) -> Void)?
     private var isProgrammaticMove = false
     private var hasPendingOriginSave = false
@@ -104,10 +174,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         now: @escaping () -> Date = { Date() },
         calendar: Calendar = .current,
         configProvider: @escaping () -> BuferConfig = { .default },
+        isAppActive: @escaping () -> Bool = { NSApp?.isActive ?? false },
         onPanelOriginChanged: ((PanelOrigin?) -> Void)? = nil
     ) {
         self.appearanceMode = appearance
         self.savedPanelOrigin = initialPanelOrigin.flatMap { $0.isFinite ? $0 : nil }
+        self.isAppActive = isAppActive
         self.onPanelOriginChanged = onPanelOriginChanged
 
         let closer: PanelCloser? = pasteDispatcher == nil ? PanelCloser() : nil
@@ -122,13 +194,14 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             }
         )
         let defaultSharer: PanelItemSharer? = itemSharer == nil ? PanelItemSharer() : nil
+        let wrappedImageSaver = PanelImageSaver(wrapped: imageSaver)
         let model = HistoryViewModel(
             store: store,
             accessibilityChecker: accessibilityChecker,
             pasteDispatcher: resolvedDispatcher,
             urlOpener: urlOpener,
             fileRevealer: fileRevealer,
-            imageSaver: imageSaver,
+            imageSaver: wrappedImageSaver,
             imageAnnotator: imageAnnotator,
             itemSharer: itemSharer ?? defaultSharer ?? NoopItemSharer(),
             imageTextExtractor: imageTextExtractor,
@@ -140,6 +213,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         self.viewModel = model
         self.panelCloser = closer
         self.panelSharer = defaultSharer
+        self.panelImageSaver = wrappedImageSaver
 
         let panel = ClipboardHistoryPanel(size: Self.panelSize)
         self.panel = panel
@@ -152,6 +226,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
         closer?.controller = self
         defaultSharer?.controller = self
+        wrappedImageSaver.controller = self
         configurePanel(panel, effect: effect, hosting: hosting)
         applyAppearance(appearance)
     }
@@ -160,6 +235,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     var isVisible: Bool {
         panel.isVisible
+    }
+
+    var panelFrame: NSRect {
+        panel.frame
     }
 
     var panelAppearance: NSAppearance? {
@@ -195,13 +274,36 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         if previousApplication == nil {
             previousApplication = suspendedPreviousApplication
         }
-        if let prev = previousApplication {
+        if let prev = previousApplication, !prev.isTerminated {
             viewModel.setTargetApplication(TargetApplication(runningApplication: prev))
+        } else {
+            previousApplication = nil
+            suspendedPreviousApplication = nil
+            viewModel.setTargetApplication(nil)
         }
+        viewModel.refreshAccessibility()
         presentPanel()
+        if viewModel.activeOverlay == nil {
+            viewModel.requestSearchFocus()
+        }
+    }
+
+    func bringToFront() {
+        guard panel.isVisible else {
+            return
+        }
+        presentationGeneration &+= 1
+        applyAppearance(appearanceMode)
+        viewModel.refreshAccessibility()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        if viewModel.activeOverlay == nil {
+            viewModel.requestSearchFocus()
+        }
     }
 
     private func presentPanel() {
+        presentationGeneration &+= 1
         applyAppearance(appearanceMode)
         positionPanel()
         panel.invalidateShadow()
@@ -213,6 +315,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
 
     func hide(restoreFocus: Bool = false) {
+        presentationGeneration &+= 1
+        panel.resetDragTracking()
         removeKeyMonitor()
         removeOutsideClickMonitor()
         removeResignActiveObserver()
@@ -261,6 +365,39 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         activeSharePicker = nil
         if choseService {
             hide(restoreFocus: false)
+        } else {
+            reconcileVisibilityAfterTransientSystemUI()
+        }
+    }
+
+    func handleSavePanelDismissed() {
+        reconcileVisibilityAfterTransientSystemUI()
+    }
+
+    private func reconcileVisibilityAfterTransientSystemUI() {
+        guard panel.isVisible else {
+            return
+        }
+        if isAppActive() {
+            presentationGeneration &+= 1
+            panel.makeKeyAndOrderFront(nil)
+            if viewModel.activeOverlay == nil {
+                viewModel.requestSearchFocus()
+            }
+        } else {
+            hide(restoreFocus: false)
+        }
+    }
+
+    func resetPanelOriginToCenter() {
+        pendingOriginSaveTask?.cancel()
+        pendingOriginSaveTask = nil
+        hasPendingOriginSave = false
+        savedPanelOrigin = nil
+        onPanelOriginChanged?(nil)
+        positionPanel()
+        if panel.isVisible {
+            panel.invalidateShadow()
         }
     }
 
@@ -296,6 +433,15 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         hosting: NSHostingView<ClipboardHistoryView>
     ) {
         panel.delegate = self
+        panel.onResetOriginRequested = { [weak self] in
+            self?.resetPanelOriginToCenter()
+        }
+        panel.onUserDragDidFinish = { [weak self] origin in
+            guard let self, !self.isProgrammaticMove, self.panel.isVisible else {
+                return
+            }
+            self.recordMovedOrigin(origin)
+        }
         panel.contentView = effect
         panel.setContentSize(Self.panelSize)
 
@@ -361,7 +507,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             preferredVisibleFrame: preferredVisibleFrame
         )
         isProgrammaticMove = true
-        panel.setFrame(frame, display: false)
+        panel.setFrame(frame, display: panel.isVisible)
         isProgrammaticMove = false
     }
 
@@ -430,7 +576,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) {
         _ = notification
-        guard !isProgrammaticMove, panel.isVisible else {
+        guard !isProgrammaticMove, panel.isVisible, panel.isActivelyUserDragging else {
             return
         }
         recordMovedOrigin(panel.frame.origin)
@@ -460,10 +606,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard !viewModel.suppressesAutoDismiss else {
             return
         }
+        let generation = presentationGeneration
         // Delay one turn so an in-app popup (e.g. Share picker or Settings popover)
         // finishes updating `suppressesAutoDismiss` or taking key window first.
         Task { @MainActor [weak self] in
             guard let self,
+                  self.presentationGeneration == generation,
                   self.panel.isVisible,
                   !self.viewModel.suppressesAutoDismiss,
                   NSApp.keyWindow !== self.panel else {

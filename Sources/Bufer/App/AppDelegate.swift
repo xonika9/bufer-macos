@@ -339,7 +339,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if popover.isShown {
             popover.performClose(nil)
         }
-        if !panelController.isVisible {
+        if panelController.isVisible {
+            panelController.bringToFront()
+        } else {
             panelController.show(previousApplication: currentExternalApplication())
         }
     }
