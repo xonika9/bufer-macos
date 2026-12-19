@@ -517,6 +517,54 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: historyURL), corruptData)
         XCTAssertEqual(posixPermissions(at: historyURL), 0o600)
+        XCTAssertEqual(store.cleanupOrphanBlobs(), 0)
+    }
+
+    func testCleanupOrphanBlobsPreservesBlobsWhenCorruptOrUnreadableManifestExists() throws {
+        let (initialStore, directory) = try makeStore()
+        let imageItem = try XCTUnwrap(
+            try initialStore.record(
+                snapshot: PasteboardSnapshot(imageData: makeTestPNG(), imageIsPNG: true),
+                config: .default,
+                now: fixedDate()
+            )
+        )
+        let blobsDirectory = directory.appendingPathComponent("blobs")
+        let savedBlobs = Set(directoryEntryNames(at: blobsDirectory))
+        XCTAssertEqual(savedBlobs.count, 2)
+        XCTAssertNotNil(imageItem.image)
+
+        let historyURL = directory.appendingPathComponent("history.json")
+        try Data("{corrupt".utf8).write(to: historyURL)
+
+        let recoveredStore = HistoryStore(directoryURL: directory)
+        XCTAssertTrue(recoveredStore.items.isEmpty)
+        XCTAssertEqual(recoveredStore.cleanupOrphanBlobs(), 0)
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), savedBlobs)
+
+        // Subsequent launch while history.corrupt-*.json is still present must also skip deletion.
+        let nextLaunchStore = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(nextLaunchStore.cleanupOrphanBlobs(), 0)
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), savedBlobs)
+
+        // Even when backup rename fails (unreadable manifest in place), blobs stay intact.
+        let blockedDirectory = try makeDirectory()
+        let blockedInitial = HistoryStore(directoryURL: blockedDirectory)
+        _ = try blockedInitial.record(
+            snapshot: PasteboardSnapshot(imageData: makeTestPNG(), imageIsPNG: true),
+            config: .default,
+            now: fixedDate()
+        )
+        let blockedBlobsDir = blockedDirectory.appendingPathComponent("blobs")
+        let blockedBlobs = Set(directoryEntryNames(at: blockedBlobsDir))
+        XCTAssertEqual(blockedBlobs.count, 2)
+        try Data("{corrupt".utf8).write(to: blockedDirectory.appendingPathComponent("history.json"))
+        let blockedStore = HistoryStore(
+            directoryURL: blockedDirectory,
+            fileManager: RefusingMoveFileManager()
+        )
+        XCTAssertEqual(blockedStore.cleanupOrphanBlobs(), 0)
+        XCTAssertEqual(Set(directoryEntryNames(at: blockedBlobsDir)), blockedBlobs)
     }
 
     // MARK: - Clear generation

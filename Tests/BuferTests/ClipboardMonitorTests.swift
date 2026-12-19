@@ -520,6 +520,55 @@ final class ClipboardMonitorTests: XCTestCase {
         let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
     }
+
+    func testConsecutiveCapturesPreserveCopyOrderEvenWhenFirstIsDelayed() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorFIFO")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let app = FakeFrontmostAppProvider()
+
+        let rtfFirst = Data("{\\rtf1\\ansi first-style}".utf8)
+        let rtfSecond = Data("{\\rtf1\\ansi second-style}".utf8)
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+
+        let monitor = ClipboardMonitor(
+            reader: reader,
+            frontmostAppProvider: app,
+            store: store,
+            recordCapture: { snapshot, config, generation in
+                if snapshot.rtfData == rtfFirst {
+                    firstStarted.signal()
+                    releaseFirst.wait()
+                }
+                _ = try? store.record(
+                    snapshot: snapshot,
+                    config: config,
+                    expectedClearGeneration: generation
+                )
+            }
+        )
+        defer { monitor.stop() }
+        monitor.start()
+
+        reader.changeCount = 1
+        reader.snapshot = PasteboardSnapshot(plainText: "same text", rtfData: rtfFirst)
+        monitor.pollOnce()
+        XCTAssertEqual(firstStarted.wait(timeout: .now() + 2), .success)
+
+        reader.changeCount = 2
+        reader.snapshot = PasteboardSnapshot(plainText: "same text", rtfData: rtfSecond)
+        monitor.pollOnce()
+
+        releaseFirst.signal()
+        await monitor.flushPendingCaptures()
+
+        XCTAssertEqual(store.items.count, 1)
+        let item = try XCTUnwrap(store.items.first)
+        XCTAssertEqual(item.timesCopied, 2)
+        XCTAssertEqual(store.readRTFData(for: item), rtfSecond)
+    }
 }
 
 @MainActor

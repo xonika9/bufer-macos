@@ -367,6 +367,7 @@ public enum ContentClassifier {
         if resolvedText == nil,
            let rtfData,
            let extracted = NSAttributedString(rtf: rtfData, documentAttributes: nil)?.string,
+           extracted.utf8.count <= BuferConstants.maxTextPayloadBytes,
            !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             resolvedText = extracted
         }

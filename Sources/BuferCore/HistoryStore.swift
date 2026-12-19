@@ -323,9 +323,14 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     /// Deletes blob files on disk that are not referenced by any stored item.
+    /// Skips deletion whenever an unreadable or preserved corrupt manifest exists so
+    /// blobs needed to recover a broken history file are never wiped automatically.
     @discardableResult
     public func cleanupOrphanBlobs() -> Int {
         lock.withLock {
+            guard !hasUnreadableManifest, !hasPreservedCorruptManifestLocked() else {
+                return 0
+            }
             let referenced = referencedBlobNamesLocked()
             guard let entries = try? fileManager.contentsOfDirectory(atPath: blobsDirectoryURL.path) else {
                 return 0
@@ -337,6 +342,15 @@ public final class HistoryStore: @unchecked Sendable {
                 }
             }
             return removed
+        }
+    }
+
+    private func hasPreservedCorruptManifestLocked() -> Bool {
+        guard let entries = try? fileManager.contentsOfDirectory(atPath: directoryURL.path) else {
+            return true
+        }
+        return entries.contains { name in
+            name.hasPrefix("history.corrupt-") && name.hasSuffix(".json")
         }
     }
 

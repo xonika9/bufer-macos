@@ -839,6 +839,7 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.cachedImageCount, 1)
     }
 
+    @MainActor
     func testPreviewDisplayTextCapsLongTextAndKeepsShortText() {
         let short = "short"
         let shortResult = EntryPreviewView.previewDisplayText(for: short)

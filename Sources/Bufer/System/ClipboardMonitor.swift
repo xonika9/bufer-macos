@@ -191,6 +191,7 @@ final class ClipboardMonitor {
 
     private var suppressedChangeCounts: Set<Int> = []
     private var pendingCaptures: [UUID: Task<Void, Never>] = [:]
+    private var lastCaptureTask: Task<Void, Never>?
 
     init(
         reader: any PasteboardReading = SystemPasteboardReader(),
@@ -370,15 +371,21 @@ final class ClipboardMonitor {
         let generation = store.currentClearGeneration()
         let config = config
         let recordCapture = recordCapture
+        let previousTask = lastCaptureTask
         let task = Task.detached(priority: .utility) { [weak self] in
+            await previousTask?.value
             recordCapture(snapshot, config, generation)
             await self?.finishCapture(id: captureID)
         }
+        lastCaptureTask = task
         pendingCaptures[captureID] = task
     }
 
     private func finishCapture(id: UUID) {
         pendingCaptures.removeValue(forKey: id)
+        if pendingCaptures.isEmpty {
+            lastCaptureTask = nil
+        }
         onItemsChanged?()
     }
 }

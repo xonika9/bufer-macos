@@ -12,7 +12,8 @@ require_strictly_increasing_version || exit 1
 notes=$(extract_release_notes) || exit 1
 
 validate_release_directory() {
-  local target=$release_dir
+  local target=${1:-$release_dir}
+  local check_protected=${2:-1}
   if [[ -L "$target" ]]; then
     fail "Refusing to replace symlinked release directory: $target"
   fi
@@ -22,14 +23,16 @@ validate_release_directory() {
   [[ -e "$target" ]] || return 0
 
   local canonical_target=${target:A}
-  local canonical_home=${HOME:A}
-  local canonical_repo=${release_repo_root:A}
-  if [[ -z "$canonical_target" \
-    || "$canonical_target" == "/" \
-    || "$canonical_target" == "$canonical_home" \
-    || "$canonical_target" == "$canonical_repo" \
-    || "$canonical_repo" == "$canonical_target"/* ]]; then
-    fail "Refusing to replace protected directory: $target"
+  if (( check_protected )); then
+    local canonical_home=${HOME:A}
+    local canonical_repo=${release_repo_root:A}
+    if [[ -z "$canonical_target" \
+      || "$canonical_target" == "/" \
+      || "$canonical_target" == "$canonical_home" \
+      || "$canonical_target" == "$canonical_repo" \
+      || "$canonical_repo" == "$canonical_target"/* ]]; then
+      fail "Refusing to replace protected directory: $target"
+    fi
   fi
 
   local -a entries
@@ -37,6 +40,9 @@ validate_release_directory() {
   local entry name
   for entry in "${entries[@]}"; do
     name=${entry:t}
+    if [[ -L "$entry" || ! -f "$entry" ]]; then
+      fail "Refusing to replace release directory containing non-file entry '$name': $target"
+    fi
     if [[ "$name" == Bufer-*.dmg \
       || "$name" == "appcast.xml" \
       || "$name" == "SHA256SUMS" \
@@ -47,7 +53,7 @@ validate_release_directory() {
     fail "Refusing to replace release directory containing unrelated entry '$name': $target"
   done
 }
-validate_release_directory
+validate_release_directory "$release_dir" 1
 
 release_parent=${release_dir:h}
 install -d "$release_parent"
@@ -118,6 +124,12 @@ if [[ -e "$release_dir" ]]; then
   backup_root=$(mktemp -d "$release_parent/.release-backup.XXXXXX")
   backup_dir="$backup_root/release"
   mv "$release_dir" "$backup_dir"
+  if ! ( validate_release_directory "$backup_dir" 0 ); then
+    mv "$backup_dir" "$release_dir" \
+      || fail "Refusing to remove $backup_dir containing unexpected entries; could not restore to $release_dir"
+    backup_dir=
+    fail "Refusing to replace $release_dir because unexpected entries appeared during build"
+  fi
   if ! mv "$staging_dir" "$release_dir"; then
     mv "$backup_dir" "$release_dir" \
       || fail "Failed to replace $release_dir and could not restore previous artifacts from $backup_dir"

@@ -307,6 +307,18 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(result.contentHash, ContentClassifier.hashData(rtf))
     }
 
+    func testRTFOnlyOversizedExtractedTextIsNotStoredAsPlainText() throws {
+        let oversizedBody = String(repeating: "a", count: BuferConstants.maxTextPayloadBytes + 1024)
+        let rtf = Data("{\\rtf1\\ansi \(oversizedBody)}".utf8)
+        let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: rtf)))
+        XCTAssertEqual(result.type, .text)
+        XCTAssertEqual(result.rtfData, rtf)
+        XCTAssertNil(result.plainText)
+        XCTAssertEqual(result.title, "")
+        XCTAssertEqual(result.characterCount, 0)
+        XCTAssertEqual(result.wordCount, 0)
+    }
+
     func testHTMLOnlySnapshotHasEmptyTitleInsteadOfHardcodedRichText() throws {
         let html = Data("<p>Hello</p>".utf8)
         let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: html)))

@@ -1231,6 +1231,20 @@ exec /bin/mv "$@"
         self.assertEqual(sorted(path.name for path in release.iterdir()), ["unrelated.txt"])
         self.assert_no_staging_leftovers()
 
+        dir_named_like_artifact = self.root / "dist/dir-artifact-release"
+        fake_dmg_dir = dir_named_like_artifact / "Bufer-backup.dmg"
+        fake_dmg_dir.mkdir(parents=True)
+        nested_file = fake_dmg_dir / "precious.txt"
+        nested_file.write_text("do not delete\n")
+        result = self.run_script(
+            "build-release-artifacts.sh",
+            env=dict(base_env, BUFER_RELEASE_DIR=str(dir_named_like_artifact)),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("non-file entry", result.stderr)
+        self.assertEqual(nested_file.read_text(), "do not delete\n")
+        self.assert_no_staging_leftovers()
+
         victim = self.root / "victim-dir"
         victim.mkdir()
         victim_sentinel = victim / "victim.txt"
