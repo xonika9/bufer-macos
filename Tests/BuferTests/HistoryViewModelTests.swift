@@ -777,7 +777,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.setTargetApplication(
             TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
         )
-        let html = Data("<p>Only HTML</p>".utf8)
+        let html = Data("<div><!-- markup only --></div>".utf8)
         let item = try record(PasteboardSnapshot(htmlData: html), at: date(14, 0), in: harness.store)
         XCTAssertEqual(item.type, .text)
         XCTAssertNil(item.plainText)

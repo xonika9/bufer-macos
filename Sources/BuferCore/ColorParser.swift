@@ -19,12 +19,30 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
     public let alpha: Double
     public let rawValue: String
 
+    private enum CodingKeys: String, CodingKey {
+        case red
+        case green
+        case blue
+        case alpha
+        case rawValue
+    }
+
     public init(red: Double, green: Double, blue: Double, alpha: Double, rawValue: String) {
         self.red = ColorParser.clamp(red)
         self.green = ColorParser.clamp(green)
         self.blue = ColorParser.clamp(blue)
         self.alpha = ColorParser.clamp(alpha)
         self.rawValue = rawValue
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let red = try container.decode(Double.self, forKey: .red)
+        let green = try container.decode(Double.self, forKey: .green)
+        let blue = try container.decode(Double.self, forKey: .blue)
+        let alpha = try container.decode(Double.self, forKey: .alpha)
+        let rawValue = try container.decode(String.self, forKey: .rawValue)
+        self.init(red: red, green: green, blue: blue, alpha: alpha, rawValue: rawValue)
     }
 
     public func formatted(_ format: ColorFormat) -> String {
@@ -185,53 +203,45 @@ public enum ColorParser {
 
     private static func parseRGBFunction(_ raw: String) -> ColorPayload? {
         let isRGBA = raw.lowercased().hasPrefix("rgba(")
-        guard let tokens = parseFunctionArguments(
+        guard let parsed = parseColorFunctionArguments(
             raw,
             prefix: isRGBA ? "rgba(" : "rgb(",
-            expectedCount: isRGBA ? 4 : 3
+            requiresAlphaWithoutSlash: isRGBA
         ) else {
             return nil
         }
 
-        guard let red = parseRGBChannel(tokens[0]),
-              let green = parseRGBChannel(tokens[1]),
-              let blue = parseRGBChannel(tokens[2]),
-              let alpha = parseOptionalAlpha(from: tokens, hasAlpha: isRGBA) else {
+        guard let red = parseRGBChannel(parsed.channels[0]),
+              let green = parseRGBChannel(parsed.channels[1]),
+              let blue = parseRGBChannel(parsed.channels[2]) else {
             return nil
         }
 
-        return ColorPayload(red: red, green: green, blue: blue, alpha: alpha, rawValue: raw)
+        return ColorPayload(red: red, green: green, blue: blue, alpha: parsed.alpha, rawValue: raw)
     }
 
     private static func parseHSLFunction(_ raw: String) -> ColorPayload? {
         let isHSLA = raw.lowercased().hasPrefix("hsla(")
-        guard let tokens = parseFunctionArguments(
+        guard let parsed = parseColorFunctionArguments(
             raw,
             prefix: isHSLA ? "hsla(" : "hsl(",
-            expectedCount: isHSLA ? 4 : 3
+            requiresAlphaWithoutSlash: isHSLA
         ) else {
             return nil
         }
 
-        var hueToken = tokens[0].trimmingCharacters(in: .whitespaces).lowercased()
-        if hueToken.hasSuffix("deg") {
-            hueToken = String(hueToken.dropLast(3))
-        }
-        guard let rawHue = Double(hueToken), rawHue.isFinite,
-              let saturation = parsePercentage(tokens[1]),
-              let lightness = parsePercentage(tokens[2]),
-              let alpha = parseOptionalAlpha(from: tokens, hasAlpha: isHSLA) else {
+        guard let normalizedHue = parseAngleDegrees(parsed.channels[0]),
+              let saturation = parsePercentage(parsed.channels[1]),
+              let lightness = parsePercentage(parsed.channels[2]) else {
             return nil
         }
 
-        let normalizedHue = ((rawHue.truncatingRemainder(dividingBy: 360)) + 360)
-            .truncatingRemainder(dividingBy: 360)
         let rgb = hslToRGB(hue: normalizedHue, saturation: saturation, lightness: lightness)
         return ColorPayload(
             red: rgb.red,
             green: rgb.green,
             blue: rgb.blue,
-            alpha: alpha,
+            alpha: parsed.alpha,
             rawValue: raw
         )
     }
@@ -317,29 +327,45 @@ public enum ColorParser {
             .truncatingRemainder(dividingBy: 360)
     }
 
-    private static func parseFunctionArguments(
+    private static func parseColorFunctionArguments(
         _ raw: String,
         prefix: String,
-        expectedCount: Int
-    ) -> [String]? {
+        requiresAlphaWithoutSlash: Bool
+    ) -> (channels: [String], alpha: Double)? {
         let openLength = prefix.count
         guard raw.hasSuffix(")"), raw.count > openLength + 1 else {
             return nil
         }
         let start = raw.index(raw.startIndex, offsetBy: openLength)
-        let inner = raw[start..<raw.index(before: raw.endIndex)]
-        let tokens = splitArguments(String(inner))
-        guard tokens.count == expectedCount else {
+        let inner = String(raw[start..<raw.index(before: raw.endIndex)])
+
+        if let slashIndex = inner.firstIndex(of: "/") {
+            let colorPart = String(inner[..<slashIndex])
+            let alphaPart = String(inner[inner.index(after: slashIndex)...])
+            guard !alphaPart.contains("/"),
+                  !colorPart.contains(","),
+                  !alphaPart.contains(","),
+                  let parsedAlpha = parseUnitValue(alphaPart) else {
+                return nil
+            }
+            let channels = colorPart.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            guard channels.count == 3 else {
+                return nil
+            }
+            return (channels, parsedAlpha)
+        }
+
+        let tokens = splitArguments(inner)
+        if requiresAlphaWithoutSlash {
+            guard tokens.count == 4, let parsedAlpha = parseUnitValue(tokens[3]) else {
+                return nil
+            }
+            return (Array(tokens[0..<3]), parsedAlpha)
+        }
+        guard tokens.count == 3 else {
             return nil
         }
-        return tokens
-    }
-
-    private static func parseOptionalAlpha(from tokens: [String], hasAlpha: Bool) -> Double? {
-        guard hasAlpha else {
-            return 1
-        }
-        return parseUnitValue(tokens[3])
+        return (tokens, 1)
     }
 
     private static func splitArguments(_ inner: String) -> [String] {
@@ -419,25 +445,30 @@ public enum ColorParser {
     }
 
     static func rgbToHSL(red: Double, green: Double, blue: Double) -> (hue: Double, saturation: Double, lightness: Double) {
-        let maxComponent = max(red, green, blue)
-        let minComponent = min(red, green, blue)
+        let r = clamp(red)
+        let g = clamp(green)
+        let b = clamp(blue)
+        let maxComponent = max(r, g, b)
+        let minComponent = min(r, g, b)
         let delta = maxComponent - minComponent
-        let lightness = (maxComponent + minComponent) / 2
+        let lightness = clamp((maxComponent + minComponent) / 2)
 
         guard delta > 0.0000001 else {
             return (0, 0, lightness)
         }
 
-        let saturation = delta / (1 - abs(2 * lightness - 1))
+        let denominator = 1 - abs(2 * lightness - 1)
+        let saturation = denominator > 0 ? clamp(delta / denominator) : 0
         let hue: Double
-        if maxComponent == red {
-            hue = 60 * (((green - blue) / delta).truncatingRemainder(dividingBy: 6))
-        } else if maxComponent == green {
-            hue = 60 * (((blue - red) / delta) + 2)
+        if maxComponent == r {
+            hue = 60 * (((g - b) / delta).truncatingRemainder(dividingBy: 6))
+        } else if maxComponent == g {
+            hue = 60 * (((b - r) / delta) + 2)
         } else {
-            hue = 60 * (((red - green) / delta) + 4)
+            hue = 60 * (((r - g) / delta) + 4)
         }
-        let normalizedHue = hue < 0 ? hue + 360 : hue
+        let wrappedHue = hue < 0 ? hue + 360 : hue
+        let normalizedHue = wrappedHue >= 360 ? 0 : wrappedHue
         return (normalizedHue, saturation, lightness)
     }
 
