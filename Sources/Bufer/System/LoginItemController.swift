@@ -74,6 +74,13 @@ final class MainAppLoginItemService: LoginItemServicing {
     private let service: any SystemLoginItemServicing
     private let fallback: LaunchAgentLoginItemService?
 
+    static func defaultLaunchAgentPlistURL(bundleIdentifier: String) -> URL {
+        BuferConstants.realHomeDirectoryURL()
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("LaunchAgents", isDirectory: true)
+            .appendingPathComponent("\(bundleIdentifier).plist", isDirectory: false)
+    }
+
     convenience init(
         bundle: Bundle = .main,
         fileManager: FileManager = .default
@@ -82,9 +89,7 @@ final class MainAppLoginItemService: LoginItemServicing {
         if let executableURL = bundle.executableURL,
            bundle.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/") {
             let identifier = bundle.bundleIdentifier ?? BuferConstants.appBundleIdentifier
-            let plistURL = fileManager.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-                .appendingPathComponent("\(identifier).plist")
+            let plistURL = Self.defaultLaunchAgentPlistURL(bundleIdentifier: identifier)
             fallback = LaunchAgentLoginItemService(
                 plistURL: plistURL,
                 executableURL: executableURL,
@@ -165,21 +170,25 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
         case foreign
     }
 
+    private enum DirectoryLookup {
+        case opened(Int32)
+        case missing
+        case invalid(Int32)
+    }
+
     private let plistURL: URL
     private let executableURL: URL
     private let bundleIdentifier: String
-    private let fileManager: FileManager
 
     init(
         plistURL: URL,
         executableURL: URL,
         bundleIdentifier: String,
-        fileManager: FileManager = .default
+        fileManager _: FileManager = .default
     ) {
         self.plistURL = plistURL
         self.executableURL = executableURL
         self.bundleIdentifier = bundleIdentifier
-        self.fileManager = fileManager
     }
 
     var status: LoginItemController.Status {
@@ -189,8 +198,199 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
         return .enabled
     }
 
+    private var directoryURL: URL {
+        plistURL.deletingLastPathComponent()
+    }
+
+    private var plistFileName: String? {
+        let name = plistURL.lastPathComponent
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+            return nil
+        }
+        return name
+    }
+
+    private static func normalizedDirectoryPath(for directoryURL: URL) -> String? {
+        var path = directoryURL.standardizedFileURL.path
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        guard !path.isEmpty, path != "/" else {
+            return nil
+        }
+        return path
+    }
+
+    private static func openDirectoryNoFollow(_ path: String) -> Int32 {
+        var descriptor: Int32
+        repeat {
+            descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        } while descriptor < 0 && errno == EINTR
+        return descriptor
+    }
+
+    private static func openDirectoryAtNoFollow(_ parentDescriptor: Int32, name: String) -> Int32 {
+        var descriptor: Int32
+        repeat {
+            descriptor = openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        } while descriptor < 0 && errno == EINTR
+        return descriptor
+    }
+
+    private static func verifyDirectoryDescriptor(
+        _ descriptor: Int32,
+        requireCurrentUserOwnership: Bool
+    ) -> Int32? {
+        var directoryStat = stat()
+        guard fstat(descriptor, &directoryStat) == 0 else {
+            return errno
+        }
+        guard (directoryStat.st_mode & S_IFMT) == S_IFDIR else {
+            return ENOTDIR
+        }
+        if requireCurrentUserOwnership, directoryStat.st_uid != getuid() {
+            return EACCES
+        }
+        return nil
+    }
+
+    private func openVerifiedExistingDirectory() -> DirectoryLookup {
+        guard let path = Self.normalizedDirectoryPath(for: directoryURL) else {
+            return .invalid(EINVAL)
+        }
+
+        let descriptor = Self.openDirectoryNoFollow(path)
+        guard descriptor >= 0 else {
+            let code = errno
+            return code == ENOENT ? .missing : .invalid(code)
+        }
+
+        if let errorCode = Self.verifyDirectoryDescriptor(descriptor, requireCurrentUserOwnership: true) {
+            close(descriptor)
+            return .invalid(errorCode)
+        }
+
+        return .opened(descriptor)
+    }
+
+    private func openOrCreateVerifiedDirectory() throws -> Int32 {
+        guard let targetPath = Self.normalizedDirectoryPath(for: directoryURL) else {
+            throw POSIXError(.EINVAL)
+        }
+
+        let directDescriptor = Self.openDirectoryNoFollow(targetPath)
+        if directDescriptor >= 0 {
+            if let errorCode = Self.verifyDirectoryDescriptor(
+                directDescriptor,
+                requireCurrentUserOwnership: true
+            ) {
+                close(directDescriptor)
+                throw POSIXError(POSIXErrorCode(rawValue: errorCode) ?? .EACCES)
+            }
+            return directDescriptor
+        }
+
+        let initialError = errno
+        guard initialError == ENOENT else {
+            throw POSIXError(POSIXErrorCode(rawValue: initialError) ?? .EACCES)
+        }
+
+        // Walk upward with O_NOFOLLOW to anchor on the deepest existing real directory,
+        // then create missing components via mkdirat/openat without following symlinks.
+        var missingComponents: [String] = []
+        var ancestorURL = URL(fileURLWithPath: targetPath, isDirectory: true)
+        var currentDescriptor: Int32 = -1
+
+        while true {
+            let component = ancestorURL.lastPathComponent
+            let parentURL = ancestorURL.deletingLastPathComponent()
+            guard !component.isEmpty, component != "/", parentURL.path != ancestorURL.path else {
+                throw POSIXError(.ENOENT)
+            }
+            missingComponents.append(component)
+            ancestorURL = parentURL
+
+            let candidatePath = Self.normalizedDirectoryPath(for: ancestorURL) ?? "/"
+            let descriptor = Self.openDirectoryNoFollow(candidatePath)
+            if descriptor >= 0 {
+                if let errorCode = Self.verifyDirectoryDescriptor(
+                    descriptor,
+                    requireCurrentUserOwnership: false
+                ) {
+                    close(descriptor)
+                    throw POSIXError(POSIXErrorCode(rawValue: errorCode) ?? .EACCES)
+                }
+                currentDescriptor = descriptor
+                break
+            }
+
+            let errorCode = errno
+            if errorCode != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errorCode) ?? .EACCES)
+            }
+            if candidatePath == "/" {
+                throw POSIXError(.ENOENT)
+            }
+        }
+
+        for (index, component) in missingComponents.reversed().enumerated() {
+            let isLeaf = index == missingComponents.count - 1
+            let mode: mode_t = isLeaf ? 0o700 : 0o755
+            if mkdirat(currentDescriptor, component, mode) != 0 {
+                let createError = errno
+                if createError != EEXIST {
+                    close(currentDescriptor)
+                    throw POSIXError(POSIXErrorCode(rawValue: createError) ?? .EIO)
+                }
+            }
+
+            let nextDescriptor = Self.openDirectoryAtNoFollow(currentDescriptor, name: component)
+            let openError = errno
+            close(currentDescriptor)
+            guard nextDescriptor >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: openError) ?? .EACCES)
+            }
+
+            if let verifyError = Self.verifyDirectoryDescriptor(
+                nextDescriptor,
+                requireCurrentUserOwnership: isLeaf
+            ) {
+                close(nextDescriptor)
+                throw POSIXError(POSIXErrorCode(rawValue: verifyError) ?? .EACCES)
+            }
+            currentDescriptor = nextDescriptor
+        }
+
+        return currentDescriptor
+    }
+
     private func inspectExistingPlist() -> ExistingPlistState {
-        let descriptor = open(plistURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard let fileName = plistFileName else {
+            return .foreign
+        }
+        switch openVerifiedExistingDirectory() {
+        case .missing:
+            return .missing
+        case .invalid:
+            return .foreign
+        case let .opened(directoryDescriptor):
+            defer { close(directoryDescriptor) }
+            return inspectExistingPlist(in: directoryDescriptor, fileName: fileName)
+        }
+    }
+
+    private func inspectExistingPlist(
+        in directoryDescriptor: Int32,
+        fileName: String
+    ) -> ExistingPlistState {
+        var descriptor: Int32
+        repeat {
+            descriptor = openat(
+                directoryDescriptor,
+                fileName,
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+            )
+        } while descriptor < 0 && errno == EINTR
         guard descriptor >= 0 else {
             return errno == ENOENT ? .missing : .foreign
         }
@@ -251,11 +451,8 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     func register() throws {
-        switch inspectExistingPlist() {
-        case .missing, .owned:
-            break
-        case .foreign:
-            throw LoginItemError.foreignLaunchAgent
+        guard let fileName = plistFileName else {
+            throw POSIXError(.EINVAL)
         }
 
         let definition: [String: Any] = [
@@ -269,22 +466,27 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             format: .xml,
             options: 0
         )
-        let directory = plistURL.deletingLastPathComponent()
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
 
-        let tempURL = directory.appendingPathComponent(
-            ".\(plistURL.lastPathComponent).\(UUID().uuidString).tmp",
-            isDirectory: false
-        )
-        let descriptor = open(
-            tempURL.path,
-            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
-            0o600
-        )
+        let directoryDescriptor = try openOrCreateVerifiedDirectory()
+        defer { close(directoryDescriptor) }
+
+        switch inspectExistingPlist(in: directoryDescriptor, fileName: fileName) {
+        case .missing, .owned:
+            break
+        case .foreign:
+            throw LoginItemError.foreignLaunchAgent
+        }
+
+        let tempName = ".\(fileName).\(UUID().uuidString).tmp"
+        var descriptor: Int32
+        repeat {
+            descriptor = openat(
+                directoryDescriptor,
+                tempName,
+                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                0o600
+            )
+        } while descriptor < 0 && errno == EINTR
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
@@ -292,33 +494,47 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
         var shouldRemoveTemp = true
         defer {
             if shouldRemoveTemp {
-                unlink(tempURL.path)
+                unlinkat(directoryDescriptor, tempName, 0)
             }
         }
 
-        let writeSucceeded = fchmod(descriptor, 0o600) == 0 && BuferConstants.writeAll(data, to: descriptor)
-        let writeErrno = errno
-        let closeResult = close(descriptor)
-        let closeErrno = errno
-        guard writeSucceeded else {
-            throw POSIXError(POSIXErrorCode(rawValue: writeErrno) ?? .EIO)
+        var writeError: Int32?
+        if fchmod(descriptor, 0o600) != 0 {
+            writeError = errno
+        } else if !BuferConstants.writeAll(data, to: descriptor) {
+            writeError = errno
         }
-        guard closeResult == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: closeErrno) ?? .EIO)
+        if close(descriptor) != 0, writeError == nil {
+            writeError = errno
+        }
+        if let writeError {
+            throw POSIXError(POSIXErrorCode(rawValue: writeError) ?? .EIO)
         }
 
-        guard rename(tempURL.path, plistURL.path) == 0 else {
+        guard renameat(directoryDescriptor, tempName, directoryDescriptor, fileName) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         shouldRemoveTemp = false
     }
 
     func unregister() throws {
-        guard case .owned = inspectExistingPlist() else {
-            return
+        guard let fileName = plistFileName else {
+            throw POSIXError(.EINVAL)
         }
-        if unlink(plistURL.path) != 0 && errno != ENOENT {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+
+        switch openVerifiedExistingDirectory() {
+        case .missing:
+            return
+        case let .invalid(code):
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EACCES)
+        case let .opened(directoryDescriptor):
+            defer { close(directoryDescriptor) }
+            guard case .owned = inspectExistingPlist(in: directoryDescriptor, fileName: fileName) else {
+                return
+            }
+            if unlinkat(directoryDescriptor, fileName, 0) != 0 && errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
         }
     }
 

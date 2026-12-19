@@ -1,3 +1,4 @@
+import BuferCore
 import Darwin
 import Foundation
 import ServiceManagement
@@ -235,6 +236,167 @@ final class LoginItemControllerTests: XCTestCase {
         let mainController = LoginItemController(service: mainService)
         try mainController.setEnabled(true)
         XCTAssertEqual(systemService.registerCount, 1)
+    }
+
+    private func assertSymlinkDirectoryRejected(
+        _ error: Error,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let code = (error as? POSIXError)?.code
+        XCTAssertTrue(
+            code == .ELOOP || code == .ENOTDIR,
+            "Expected ELOOP or ENOTDIR for symlinked directory, got \(error)",
+            file: file,
+            line: line
+        )
+    }
+
+    func testSymlinkedLaunchAgentsDirectoryWithOwnedPlistIsRejectedWithoutReadingWritingOrUnlinkingTarget() throws {
+        let root = try makeTestDirectory(prefix: "BuferLoginItemSymlinkDirOwned")
+        defer { removeTestDirectory(root) }
+
+        let targetDir = root.appendingPathComponent("Target", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: targetDir.path)
+
+        let launchAgentsLink = root.appendingPathComponent("LaunchAgents", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: launchAgentsLink, withDestinationURL: targetDir)
+
+        let (service, plistURL, executableURL) = makeService(in: launchAgentsLink)
+        let targetPlistURL = targetDir.appendingPathComponent(plistURL.lastPathComponent, isDirectory: false)
+        let ownedData = try encodePlist([
+            "Label": bundleIdentifier,
+            "ProgramArguments": [executableURL.path],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua"
+        ])
+        try ownedData.write(to: targetPlistURL, options: .atomic)
+
+        var beforeStat = stat()
+        XCTAssertEqual(lstat(targetPlistURL.path, &beforeStat), 0)
+
+        XCTAssertEqual(service.status, .disabled)
+
+        XCTAssertThrowsError(try service.register()) { error in
+            assertSymlinkDirectoryRejected(error)
+        }
+        XCTAssertEqual(directoryEntryNames(at: targetDir), [plistURL.lastPathComponent])
+        XCTAssertEqual(try Data(contentsOf: targetPlistURL), ownedData)
+        XCTAssertEqual(posixPermissions(at: targetDir), 0o755)
+
+        XCTAssertThrowsError(try service.unregister()) { error in
+            assertSymlinkDirectoryRejected(error)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetPlistURL.path))
+        XCTAssertEqual(try Data(contentsOf: targetPlistURL), ownedData)
+
+        var afterStat = stat()
+        XCTAssertEqual(lstat(targetPlistURL.path, &afterStat), 0)
+        XCTAssertEqual(afterStat.st_ino, beforeStat.st_ino)
+
+        var linkStat = stat()
+        XCTAssertEqual(lstat(launchAgentsLink.path, &linkStat), 0)
+        XCTAssertEqual(linkStat.st_mode & S_IFMT, S_IFLNK)
+    }
+
+    func testSymlinkedEmptyAndDanglingLaunchAgentsDirectoryIsRejectedWithoutWritingTarget() throws {
+        let root = try makeTestDirectory(prefix: "BuferLoginItemSymlinkDirEmpty")
+        defer { removeTestDirectory(root) }
+
+        let emptyTarget = root.appendingPathComponent("EmptyTarget", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyTarget, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: emptyTarget.path)
+        let emptyLink = root.appendingPathComponent("LaunchAgentsEmpty", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: emptyLink, withDestinationURL: emptyTarget)
+
+        let (emptyService, _, _) = makeService(in: emptyLink)
+        XCTAssertEqual(emptyService.status, .disabled)
+        XCTAssertThrowsError(try emptyService.register()) { error in
+            assertSymlinkDirectoryRejected(error)
+        }
+        XCTAssertThrowsError(try emptyService.unregister()) { error in
+            assertSymlinkDirectoryRejected(error)
+        }
+        XCTAssertTrue(directoryEntryNames(at: emptyTarget).isEmpty)
+        XCTAssertEqual(posixPermissions(at: emptyTarget), 0o755)
+
+        let missingTarget = root.appendingPathComponent("MissingTarget", isDirectory: true)
+        let danglingLink = root.appendingPathComponent("LaunchAgentsDangling", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: danglingLink, withDestinationURL: missingTarget)
+
+        let (danglingService, _, _) = makeService(in: danglingLink)
+        XCTAssertEqual(danglingService.status, .disabled)
+        XCTAssertThrowsError(try danglingService.register()) { error in
+            assertSymlinkDirectoryRejected(error)
+        }
+        XCTAssertThrowsError(try danglingService.unregister()) { error in
+            assertSymlinkDirectoryRejected(error)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTarget.path))
+    }
+
+    func testSymlinkedParentDirectoryRefusesCreatingLaunchAgentsInsideTarget() throws {
+        let root = try makeTestDirectory(prefix: "BuferLoginItemSymlinkParent")
+        defer { removeTestDirectory(root) }
+
+        let victimDir = root.appendingPathComponent("Victim", isDirectory: true)
+        try FileManager.default.createDirectory(at: victimDir, withIntermediateDirectories: true)
+        let libraryLink = root.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: libraryLink, withDestinationURL: victimDir)
+
+        let launchAgents = libraryLink.appendingPathComponent("LaunchAgents", isDirectory: true)
+        let (service, _, _) = makeService(in: launchAgents)
+
+        XCTAssertEqual(service.status, .disabled)
+        XCTAssertThrowsError(try service.register()) { error in
+            assertSymlinkDirectoryRejected(error)
+        }
+        XCTAssertTrue(directoryEntryNames(at: victimDir).isEmpty)
+    }
+
+    func testRegisterCreatesMissingIntermediateParentsAndPreservesExistingDirectoryMode() throws {
+        let root = try makeTestDirectory(prefix: "BuferLoginItemParents")
+        defer { removeTestDirectory(root) }
+
+        let nestedLaunchAgents = root
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("LaunchAgents", isDirectory: true)
+        let (nestedService, nestedPlistURL, _) = makeService(in: nestedLaunchAgents)
+
+        XCTAssertEqual(nestedService.status, .disabled)
+        try nestedService.register()
+        XCTAssertEqual(nestedService.status, .enabled)
+        XCTAssertEqual(posixPermissions(at: nestedLaunchAgents), 0o700)
+        XCTAssertEqual(posixPermissions(at: nestedPlistURL), 0o600)
+
+        try nestedService.unregister()
+        XCTAssertEqual(nestedService.status, .disabled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nestedPlistURL.path))
+
+        let existingLaunchAgents = root.appendingPathComponent("ExistingLaunchAgents", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingLaunchAgents, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: existingLaunchAgents.path)
+        let (existingService, existingPlistURL, _) = makeService(in: existingLaunchAgents)
+
+        try existingService.register()
+        XCTAssertEqual(existingService.status, .enabled)
+        XCTAssertEqual(posixPermissions(at: existingLaunchAgents), 0o755)
+        XCTAssertEqual(posixPermissions(at: existingPlistURL), 0o600)
+
+        try existingService.unregister()
+        XCTAssertEqual(existingService.status, .disabled)
+    }
+
+    func testDefaultLaunchAgentPlistURLUsesRealHomeDirectory() {
+        let expected = BuferConstants.realHomeDirectoryURL()
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("LaunchAgents", isDirectory: true)
+            .appendingPathComponent("\(bundleIdentifier).plist", isDirectory: false)
+        XCTAssertEqual(
+            MainAppLoginItemService.defaultLaunchAgentPlistURL(bundleIdentifier: bundleIdentifier),
+            expected
+        )
     }
 
     func testLoginItemErrorDescriptionsAreLocalizedFallbacks() {
