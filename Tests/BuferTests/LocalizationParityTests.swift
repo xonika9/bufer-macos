@@ -78,8 +78,8 @@ final class LocalizationParityTests: XCTestCase {
 
         let russian = loadStrings(from: resources.appendingPathComponent("ru.lproj/InfoPlist.strings"))
         let english = loadStrings(from: resources.appendingPathComponent("en.lproj/InfoPlist.strings"))
-        XCTAssertEqual(russian["CFBundleDisplayName"], "Буфер")
-        XCTAssertEqual(russian["CFBundleName"], "Буфер")
+        XCTAssertEqual(russian["CFBundleDisplayName"], "Bufer")
+        XCTAssertEqual(russian["CFBundleName"], "Bufer")
         XCTAssertEqual(english["CFBundleDisplayName"], "Bufer")
         XCTAssertEqual(english["CFBundleName"], "Bufer")
     }

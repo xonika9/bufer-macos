@@ -1,13 +1,13 @@
 ---
 name: release
-description: Use for this repository when the owner asks to prepare or publish a version of «Буфер» (Bufer) — «подготовь релиз», «сделай релиз», «выпусти релиз», "prepare a release", "publish the release". Do not use for an ordinary changelog edit, commit, push, build, packaging run, or check that is not explicitly a release.
+description: Use for this repository when the owner asks to prepare or publish a version of Bufer — «подготовь релиз», «сделай релиз», «выпусти релиз», "prepare a release", "publish the release". Do not use for an ordinary changelog edit, commit, push, build, packaging run, or check that is not explicitly a release.
 metadata:
   internal: "true"
 ---
 
 # Release
 
-Prepare or publish a version of «Буфер» (Bufer) from the complete repository state. The latest public tag, the full diff to the release candidate, `CHANGELOG.md`, `Bufer-Info.plist`, the release scripts and the update channel are the sources of truth; never infer release scope from the current conversation or the newest commits alone.
+Prepare or publish a version of Bufer from the complete repository state. The latest public tag, the full diff to the release candidate, `CHANGELOG.md`, `Bufer-Info.plist`, the release scripts and the update channel are the sources of truth; never infer release scope from the current conversation or the newest commits alone.
 
 This is a private repository-local skill for Claude Code and Codex. Its canonical source is `.claude/skills/release`; `.agents/skills/release` exposes that source through a repository-relative symlink. It must never reach the application bundle or the published artifacts.
 

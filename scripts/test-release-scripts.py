@@ -35,11 +35,11 @@ REPOSITORY_URL = "https://github.com/xonika9/bufer-macos"
 DMG_NAME = f"Bufer-{HOST_VERSION}.dmg"
 
 LOCALIZATION_TABLES = {
-    ("ru", "Localizable.strings"): '"host.title" = "Буфер";\n',
-    ("en", "Localizable.strings"): '"host.title" = "Bufer";\n',
+    ("ru", "Localizable.strings"): '"history.title" = "История буфера обмена";\n',
+    ("en", "Localizable.strings"): '"history.title" = "Clipboard History";\n',
     ("ru", "InfoPlist.strings"): (
-        '"CFBundleDisplayName" = "Буфер";\n'
-        '"CFBundleName" = "Буфер";\n'
+        '"CFBundleDisplayName" = "Bufer";\n'
+        '"CFBundleName" = "Bufer";\n'
     ),
     ("en", "InfoPlist.strings"): (
         '"CFBundleDisplayName" = "Bufer";\n'
@@ -1835,8 +1835,8 @@ exec /bin/mv "$@"
             ("swapped-localizable", "ru", "Localizable.strings",
              LOCALIZATION_TABLES[("en", "Localizable.strings")],
              "does not match source table", None),
-            ("swapped-infoplist", "en", "InfoPlist.strings",
-             LOCALIZATION_TABLES[("ru", "InfoPlist.strings")],
+            ("mutated-infoplist", "en", "InfoPlist.strings",
+             '"CFBundleDisplayName" = "Bufer";\n"CFBundleName" = "Mutated";\n',
              "does not match source table", None),
         )
         for name, language, filename, content, message, _ in cases:
@@ -1850,7 +1850,7 @@ exec /bin/mv "$@"
                 self.assertIn(message, result.stderr)
 
     def test_bundle_rejects_wrong_localized_display_name(self):
-        for language, expected in (("ru", "Буфер"), ("en", "Bufer")):
+        for language, expected in (("ru", "Bufer"), ("en", "Bufer")):
             with self.subTest(language=language):
                 source = (
                     self.root / f"Sources/Bufer/Resources/{language}.lproj/InfoPlist.strings"

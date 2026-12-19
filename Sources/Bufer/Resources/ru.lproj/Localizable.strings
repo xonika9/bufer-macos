@@ -83,7 +83,7 @@
 
 /* Поповер настроек */
 
-"settings.appName" = "Буфер";
+"settings.appName" = "Bufer";
 "settings.title" = "Настройки";
 "settings.subtitle" = "Буфер обмена в строке меню";
 "settings.openHistory" = "Открыть историю";
@@ -125,13 +125,13 @@
 "settings.accessibility.title" = "Универсальный доступ";
 "settings.accessibility.granted" = "Разрешён";
 "settings.accessibility.denied" = "Не разрешён";
-"settings.accessibility.grantedDetail" = "Буфер сможет автоматически вставлять выбранное в активное приложение.";
+"settings.accessibility.grantedDetail" = "Bufer сможет автоматически вставлять выбранное в активное приложение.";
 "settings.accessibility.deniedDetail" = "Без доступа выбранное копируется в буфер обмена, а вставка остаётся за вами.";
 "settings.accessibility.openSettings" = "Открыть системные настройки";
 "settings.accessibility.refresh" = "Обновить";
 "settings.pasteboard.title" = "Доступ к буферу обмена";
 "settings.pasteboard.allowed" = "Разрешён";
-"settings.pasteboard.allowedDetail" = "Буфер может читать новые копии из буфера обмена.";
+"settings.pasteboard.allowedDetail" = "Bufer может читать новые копии из буфера обмена.";
 "settings.pasteboard.denied" = "Запрещён";
 "settings.pasteboard.deniedDetail" = "macOS запрещает приложению читать буфер обмена. Разрешите доступ в системных настройках.";
 "settings.pasteboard.ask" = "Требуется подтверждение";
@@ -172,7 +172,7 @@
 "settings.updates.checkingButton" = "Проверяю…";
 "settings.updates.checkNow" = "Проверить обновления";
 "settings.updates.upToDateTitle" = "У вас последняя версия";
-"settings.updates.upToDateDetail" = "Буфер %@ — последняя доступная версия.";
+"settings.updates.upToDateDetail" = "Bufer %@ — последняя доступная версия.";
 "settings.updates.availableTitle" = "Доступно обновление";
 "settings.updates.availableDetail" = "Версия %@ готова к установке.";
 "settings.updates.downloadingTitle" = "Загружаю обновление…";
@@ -184,19 +184,19 @@
 "settings.updates.check" = "Проверить";
 
 "settings.footer.version" = "Версия %@";
-"settings.footer.quit" = "Завершить Буфер";
+"settings.footer.quit" = "Завершить Bufer";
 
 /* Подсказка в строке меню и контекстное меню */
 
-"menuBar.tooltip" = "Буфер — история буфера обмена";
-"menuBar.tooltip.paused" = "Буфер — отслеживание приостановлено";
-"menuBar.menu.versionFormat" = "Буфер %@";
+"menuBar.tooltip" = "Bufer — история буфера обмена";
+"menuBar.tooltip.paused" = "Bufer — отслеживание приостановлено";
+"menuBar.menu.versionFormat" = "Bufer %@";
 "menuBar.menu.openHistory" = "Открыть историю";
 "menuBar.menu.pauseTracking" = "Приостановить отслеживание";
 "menuBar.menu.resumeTracking" = "Возобновить отслеживание";
 "menuBar.menu.settings" = "Настройки…";
 "menuBar.menu.clearHistory" = "Очистить историю…";
-"menuBar.menu.quit" = "Завершить Буфер";
+"menuBar.menu.quit" = "Завершить Bufer";
 
 /* Подтверждение очистки истории */
 "menuBar.clearHistory.title" = "Очистить все незакреплённые записи?";
@@ -214,7 +214,7 @@
 
 /* Ошибки автозапуска и обновлений */
 
-"loginItem.error.applicationMustBeInstalled" = "Переместите Буфер в папку «Программы» и откройте его оттуда.";
+"loginItem.error.applicationMustBeInstalled" = "Переместите Bufer в папку «Программы» и откройте его оттуда.";
 "loginItem.error.foreignLaunchAgent" = "Файл автозапуска уже принадлежит другому приложению.";
 "loginItem.error.enableFailed" = "Не удалось включить автозапуск.";
 "loginItem.error.disableFailed" = "Не удалось выключить автозапуск.";

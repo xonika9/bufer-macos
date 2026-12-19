@@ -219,7 +219,6 @@ verify_localization_bundle() {
     "${label}/Localizable.strings"
 
   local expected_display_name=Bufer
-  [[ "$language" == "ru" ]] && expected_display_name=Буфер
   local display_name
   display_name=$(plutil -extract CFBundleDisplayName raw -o - "$lproj_dir/InfoPlist.strings" 2>/dev/null) \
     || fail "${label}/InfoPlist.strings is missing CFBundleDisplayName"
