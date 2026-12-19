@@ -58,6 +58,7 @@ struct ActionsMenuView: View {
 
     var body: some View {
         let actions = model.filteredActions
+        let targetIcon = model.targetAppIcon
         let dividerCount = zip(actions, actions.dropFirst()).count(where: { $0.0.group != $0.1.group })
         let contentHeight: CGFloat = actions.isEmpty
             ? 64
@@ -91,7 +92,7 @@ struct ActionsMenuView: View {
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                 }
-                                actionRow(action, index: index)
+                                actionRow(action, index: index, targetIcon: targetIcon)
                                     .id(index)
                             }
                         }
@@ -168,14 +169,14 @@ struct ActionsMenuView: View {
         }
     }
 
-    private func actionRow(_ action: HistoryActionItem, index: Int) -> some View {
+    private func actionRow(_ action: HistoryActionItem, index: Int, targetIcon: NSImage?) -> some View {
         Button {
             Task { @MainActor in
                 await model.performAction(action.kind)
             }
         } label: {
             HStack(spacing: 9) {
-                actionIcon(for: action)
+                actionIcon(for: action, targetIcon: targetIcon)
                     .frame(width: 17, height: 17)
 
                 Text(action.title)
@@ -207,15 +208,15 @@ struct ActionsMenuView: View {
         .accessibilityIdentifier("history.action.\(action.id)")
         .accessibilityLabel(Text(action.title))
         .onHover { hovering in
-            if hovering && hoverArmed {
+            if hovering && hoverArmed && model.selectedActionIndex != index {
                 model.selectedActionIndex = index
             }
         }
     }
 
     @ViewBuilder
-    private func actionIcon(for action: HistoryActionItem) -> some View {
-        if action.usesTargetAppIcon, let targetIcon = model.targetAppIcon {
+    private func actionIcon(for action: HistoryActionItem, targetIcon: NSImage?) -> some View {
+        if action.usesTargetAppIcon, let targetIcon {
             Image(nsImage: targetIcon)
                 .resizable()
                 .interpolation(.high)
@@ -273,7 +274,7 @@ struct TypeFilterMenuView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("history.filterOption.\(filter.rawValue)")
                 .onHover { hovering in
-                    if hovering && hoverArmed {
+                    if hovering && hoverArmed && model.selectedFilterIndex != index {
                         model.selectedFilterIndex = index
                     }
                 }

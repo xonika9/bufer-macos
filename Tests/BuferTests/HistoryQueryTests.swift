@@ -305,4 +305,251 @@ final class HistoryQueryTests: XCTestCase {
             [email.id]
         )
     }
+
+    func testThousandItemMultiTermCrossFieldDiacriticSearchPerformance() {
+        let filler = String(repeating: "Swift clipboard history benchmark payload line.\n", count: 80) // ~3.8 KB
+        let apps = [
+            ClipboardSourceApp(bundleIdentifier: "com.apple.Safari", name: "Safari"),
+            ClipboardSourceApp(bundleIdentifier: "com.apple.Notes", name: "Notes"),
+            ClipboardSourceApp(bundleIdentifier: "com.apple.dt.Xcode", name: "Xcode"),
+            ClipboardSourceApp(bundleIdentifier: "com.apple.Terminal", name: "Terminal")
+        ]
+        var items: [ClipboardItem] = []
+        items.reserveCapacity(1_000)
+
+        for index in 0..<1_000 {
+            let timestamp = now.addingTimeInterval(-Double(index * 60))
+            let app = apps[index % apps.count]
+            switch index % 20 {
+            case 0, 1:
+                let hex = String(format: "#%02X%02X%02X", (index * 37) % 256, (index * 73) % 256, (index * 19) % 256)
+                items.append(
+                    makeItem(
+                        type: .color,
+                        title: hex,
+                        plainText: hex,
+                        color: ColorParser.parse(hex),
+                        sourceApp: app,
+                        lastCopiedAt: timestamp
+                    )
+                )
+            case 2, 3, 4:
+                let url = "https://example.com/docs/article-\(index)"
+                var link = makeItem(
+                    type: .link,
+                    title: url,
+                    plainText: url,
+                    urlString: url,
+                    sourceApp: app,
+                    lastCopiedAt: timestamp
+                )
+                link.linkMetadata = LinkPreviewMetadata(
+                    pageTitle: index % 40 == 4 ? "Café Guide \(index)" : "Reference Page \(index)",
+                    fetchedAt: timestamp
+                )
+                items.append(link)
+            case 5:
+                items.append(
+                    makeItem(
+                        type: .image,
+                        title: "1920×1080",
+                        sourceApp: app,
+                        lastCopiedAt: timestamp
+                    )
+                )
+            case 6:
+                items.append(
+                    makeItem(
+                        type: .file,
+                        title: "document-\(index).pdf",
+                        files: [
+                            FileEntryMetadata(
+                                path: "/Users/example/Documents/project-\(index)/document-\(index).pdf",
+                                name: "document-\(index).pdf",
+                                byteSize: 4096
+                            )
+                        ],
+                        sourceApp: app,
+                        lastCopiedAt: timestamp
+                    )
+                )
+            default:
+                let isTarget = (index % 50 == 7)
+                let body = isTarget
+                    ? "Header note \(index)\n\(filler)\nRésumé at Café naïve \(index)"
+                    : "Note \(index)\n\(filler)"
+                items.append(
+                    makeItem(
+                        type: .text,
+                        title: isTarget ? "Header note \(index)" : "Note \(index)",
+                        plainText: body,
+                        sourceApp: app,
+                        lastCopiedAt: timestamp
+                    )
+                )
+            }
+        }
+
+        // Warm up once
+        let initialMatches = HistoryQuery.filteredItems(from: items, searchText: "cafe resume terminal")
+        XCTAssertEqual(initialMatches.count, 10)
+        XCTAssertTrue(initialMatches.allSatisfy { $0.sourceApp?.name == "Terminal" })
+
+        let iterations = 10
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            for _ in 0..<iterations {
+                let matches = HistoryQuery.filteredItems(from: items, searchText: "cafe resume terminal")
+                XCTAssertEqual(matches.count, 10)
+            }
+        }
+        let totalMs = Double(elapsed.components.seconds) * 1_000.0
+            + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+        XCTAssertGreaterThanOrEqual(totalMs, 0)
+        XCTAssertLessThan(totalMs, 10_000)
+    }
+
+    func testImageSearchMatchesASCIIXDimensions() {
+        let titleOnlyImage = makeItem(
+            type: .image,
+            title: "320×160",
+            lastCopiedAt: date(day: 19, hour: 10)
+        )
+        let metadataImage = ClipboardItem(
+            type: .image,
+            contentHash: testSHA256Hex("img-1920x1080"),
+            title: "1920×1080",
+            customTitle: "Hero Screenshot",
+            image: ImageMetadata(
+                width: 1920,
+                height: 1080,
+                byteSize: 2048,
+                blobFilename: "img.png",
+                thumbnailFilename: "thumb.png"
+            ),
+            sourceApp: ClipboardSourceApp(bundleIdentifier: "com.apple.screencaptureui", name: "Screenshot"),
+            firstCopiedAt: date(day: 19, hour: 11),
+            lastCopiedAt: date(day: 19, hour: 11)
+        )
+        let textItem = makeItem(
+            type: .text,
+            title: "320×160 note",
+            plainText: "320×160 note",
+            lastCopiedAt: date(day: 19, hour: 9)
+        )
+        let items = [titleOnlyImage, metadataImage, textItem]
+
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "320x160").map(\.id),
+            [titleOnlyImage.id]
+        )
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "320X160").map(\.id),
+            [titleOnlyImage.id]
+        )
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "1920x1080").map(\.id),
+            [metadataImage.id]
+        )
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "hero 1920x1080 screenshot").map(\.id),
+            [metadataImage.id]
+        )
+        XCTAssertEqual(
+            HistoryQuery.filteredItems(from: items, searchText: "320×160").map(\.id),
+            [titleOnlyImage.id, textItem.id]
+        )
+    }
+
+    func testFutureClockSkewUnpinnedItemsBucketIntoToday() {
+        let futureTomorrow = makeItem(
+            title: "Future tomorrow",
+            lastCopiedAt: date(day: 21, hour: 15)
+        )
+        let futureLaterToday = makeItem(
+            title: "Future later today",
+            lastCopiedAt: date(day: 19, hour: 23, minute: 30)
+        )
+        let normalToday = makeItem(
+            title: "Normal today",
+            lastCopiedAt: date(day: 19, hour: 10)
+        )
+        let yesterday = makeItem(
+            title: "Yesterday",
+            lastCopiedAt: date(day: 18, hour: 14)
+        )
+        let pinnedFuture = makeItem(
+            title: "Pinned future",
+            lastCopiedAt: date(day: 25, hour: 9),
+            pinned: true,
+            pinnedAt: date(day: 25, hour: 9)
+        )
+
+        let sections = HistoryQuery.sections(
+            from: [normalToday, yesterday, futureTomorrow, futureLaterToday, pinnedFuture],
+            now: now,
+            calendar: calendar
+        )
+
+        XCTAssertEqual(sections.map(\.kind), [.pinned, .today, .yesterday])
+        XCTAssertEqual(sections[0].items.map(\.id), [pinnedFuture.id])
+        XCTAssertEqual(
+            sections[1].items.map(\.id),
+            [futureTomorrow.id, futureLaterToday.id, normalToday.id]
+        )
+        XCTAssertEqual(sections[2].items.map(\.id), [yesterday.id])
+    }
+
+    func testSectionIDsUseDSTSafeCalendarYYYYMMDD() throws {
+        var nyCalendar = Calendar(identifier: .gregorian)
+        nyCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+
+        func nyDate(year: Int, month: Int, day: Int, hour: Int) -> Date {
+            DateComponents(
+                calendar: nyCalendar,
+                timeZone: nyCalendar.timeZone,
+                year: year,
+                month: month,
+                day: day,
+                hour: hour
+            ).date!
+        }
+
+        // Fall-back DST transition in America/New_York happens on 2026-11-01
+        let nyNow = nyDate(year: 2026, month: 11, day: 5, hour: 12)
+        let pinned = makeItem(title: "Pinned", lastCopiedAt: nyDate(year: 2026, month: 10, day: 1, hour: 9), pinned: true)
+        let today = makeItem(title: "Today", lastCopiedAt: nyDate(year: 2026, month: 11, day: 5, hour: 9))
+        let yesterday = makeItem(title: "Yesterday", lastCopiedAt: nyDate(year: 2026, month: 11, day: 4, hour: 9))
+        let fallBackDay = makeItem(title: "Fall back", lastCopiedAt: nyDate(year: 2026, month: 11, day: 1, hour: 10))
+        let springForwardDay = makeItem(title: "Spring forward", lastCopiedAt: nyDate(year: 2026, month: 3, day: 8, hour: 10))
+
+        let sections = HistoryQuery.sections(
+            from: [springForwardDay, fallBackDay, yesterday, today, pinned],
+            now: nyNow,
+            calendar: nyCalendar
+        )
+
+        XCTAssertEqual(
+            sections.map(\.id),
+            ["pinned", "today", "yesterday", "date-2026-11-01", "date-2026-03-08"]
+        )
+
+        // Same local calendar day in UTC produces the exact same YYYY-MM-DD section ID
+        let utcFallBack = HistorySection(
+            kind: .date(fixedCalendar().startOfDay(for: fixedDate(year: 2026, month: 11, day: 1, hour: 10))),
+            items: [fallBackDay],
+            calendar: fixedCalendar()
+        )
+        XCTAssertEqual(utcFallBack.id, "date-2026-11-01")
+    }
+
+    func testEqualTimestampTieBreakerMatchesUUIDStringOrder() {
+        let sameDate = date(day: 19, hour: 10)
+        let items = (0..<25).map { index in
+            makeItem(title: "Tie \(index)", lastCopiedAt: sameDate)
+        }
+        let sorted = HistoryQuery.filteredItems(from: items)
+        let expected = items.sorted { $0.id.uuidString < $1.id.uuidString }
+        XCTAssertEqual(sorted.map(\.id), expected.map(\.id))
+    }
 }

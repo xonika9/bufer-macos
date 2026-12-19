@@ -1556,6 +1556,256 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.cancelRename()
     }
 
+    @MainActor
+    func testTypingInSearchQueryTriggersZeroLinkPrefetchesAndZeroMediaCachePrunes() async throws {
+        let directory = try makeDirectory()
+        let fetcher = FakeLinkMetadataFetcher(
+            result: LinkMetadataResult(pageTitle: "Fetched Title", previewImageData: nil, faviconData: nil)
+        )
+        let harness = try makeHarness(directory: directory, linkMetadataFetcher: fetcher)
+        let viewModel = harness.viewModel
+
+        // Record 10 links so links beyond the initial 8-item prefetch wave remain unfetched.
+        for index in 1...10 {
+            _ = try recordLink(
+                "https://example.com/item-\(index)",
+                source: textEditSource,
+                at: date(14, index),
+                in: harness.store
+            )
+        }
+        viewModel.reloadItems()
+        await viewModel.flushPendingLinkMetadataFetches()
+
+        let requestsAfterReload = fetcher.requestedURLs.count
+        XCTAssertEqual(requestsAfterReload, HistoryViewModel.maxLinkMetadataPrefetchBatch)
+        let pruneCountAfterReload = viewModel.mediaCachePruneCount
+        XCTAssertGreaterThan(pruneCountAfterReload, 0)
+
+        // Type search queries (including matching unfetched item-1 and item-2) and change filters.
+        viewModel.searchQuery = "item"
+        viewModel.searchQuery = "item-1"
+        viewModel.searchQuery = "item-2"
+        viewModel.searchQuery = "no-match-xyz"
+        viewModel.searchQuery = ""
+        viewModel.selectedFilter = .link
+        viewModel.selectedFilter = .text
+        viewModel.selectedFilter = .all
+        await viewModel.flushPendingLinkMetadataFetches()
+
+        XCTAssertEqual(fetcher.requestedURLs.count, requestsAfterReload)
+        XCTAssertEqual(viewModel.mediaCachePruneCount, pruneCountAfterReload)
+    }
+
+    @MainActor
+    func testEightFailedLinksDoNotStarveNinthLink() async throws {
+        let directory = try makeDirectory()
+        let fetcher = ConditionalLinkMetadataFetcher { urlString in
+            if urlString.hasSuffix("/good-9") {
+                return LinkMetadataResult(pageTitle: "Ninth Link Title", previewImageData: nil, faviconData: nil)
+            }
+            return nil
+        }
+        let harness = try makeHarness(directory: directory, linkMetadataFetcher: fetcher)
+        let viewModel = harness.viewModel
+
+        // Ninth link is older so the 8 failing links appear above it in newest-first order.
+        let ninthLink = try recordLink("https://example.com/good-9", source: nil, at: date(13, 0), in: harness.store)
+        for index in 1...8 {
+            _ = try recordLink("https://example.com/fail-\(index)", source: nil, at: date(13, index), in: harness.store)
+        }
+
+        // First reload attempts the top 8 failing links.
+        viewModel.reloadItems()
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(fetcher.requestedURLs.count, 8)
+        XCTAssertNil(harness.store.items.first(where: { $0.id == ninthLink.id })?.linkMetadata)
+
+        // Subsequent reload / presentation skips the 8 attempted links without counting them toward the budget and fetches the 9th.
+        viewModel.reloadItems()
+        await viewModel.flushPendingLinkMetadataFetches()
+
+        XCTAssertTrue(fetcher.requestedURLs.contains("https://example.com/good-9"))
+        let updatedNinth = try XCTUnwrap(harness.store.items.first(where: { $0.id == ninthLink.id }))
+        XCTAssertEqual(updatedNinth.linkMetadata?.pageTitle, "Ninth Link Title")
+    }
+
+    @MainActor
+    func testLinkMetadataRetriesAfterFiveMinuteCooldownViaInjectedNow() async throws {
+        let directory = try makeDirectory()
+        var currentNow = dayDate(day: 19, hour: 15, minute: 0)
+        let fetcher = ConditionalLinkMetadataFetcher(enabled: false) { urlString in
+            LinkMetadataResult(pageTitle: "Online: \(urlString)", previewImageData: nil, faviconData: nil)
+        }
+        let harness = try makeHarness(
+            directory: directory,
+            linkMetadataFetcher: fetcher,
+            nowProvider: { currentNow }
+        )
+        let viewModel = harness.viewModel
+
+        let firstLink = try recordLink("https://example.com/offline-1", source: nil, at: date(14, 1), in: harness.store)
+        let secondLink = try recordLink("https://example.com/offline-2", source: nil, at: date(14, 0), in: harness.store)
+
+        // Initial offline attempt fails for both links.
+        viewModel.reloadItems()
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(fetcher.requestedURLs.count, 2)
+        XCTAssertNil(viewModel.selectedItem?.linkMetadata)
+
+        // Before 5-minute cooldown expires (4m59s), neither selection nor presentation retries.
+        fetcher.isEnabled = true
+        currentNow = currentNow.addingTimeInterval(HistoryViewModel.linkMetadataRetryCooldown - 1)
+        viewModel.selectItem(secondLink.id)
+        viewModel.prepareForPresentation(target: nil)
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(fetcher.requestedURLs.count, 2)
+
+        // At 5 minutes exactly, selection retries the selected link and presentation retries remaining links.
+        currentNow = currentNow.addingTimeInterval(1)
+        viewModel.selectItem(secondLink.id)
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(
+            harness.store.items.first(where: { $0.id == secondLink.id })?.linkMetadata?.pageTitle,
+            "Online: https://example.com/offline-2"
+        )
+
+        viewModel.prepareForPresentation(target: nil)
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(
+            harness.store.items.first(where: { $0.id == firstLink.id })?.linkMetadata?.pageTitle,
+            "Online: https://example.com/offline-1"
+        )
+    }
+
+    @MainActor
+    func testLinkMetadataConcurrencyStaysWithinCap() async throws {
+        let directory = try makeDirectory()
+        let gatedFetcher = ConcurrencyTrackingLinkMetadataFetcher()
+        let harness = try makeHarness(directory: directory, linkMetadataFetcher: gatedFetcher)
+        let viewModel = harness.viewModel
+
+        var links: [ClipboardItem] = []
+        for index in 1...10 {
+            links.append(
+                try recordLink("https://example.com/concurrent-\(index)", source: nil, at: date(13, index), in: harness.store)
+            )
+        }
+
+        viewModel.reloadItems()
+        await gatedFetcher.waitForActiveCount(HistoryViewModel.maxConcurrentLinkMetadataFetches)
+
+        // Rapidly selecting all remaining links while at cap must never exceed concurrency cap.
+        for link in links {
+            viewModel.selectItem(link.id)
+        }
+        XCTAssertEqual(gatedFetcher.activeCount, HistoryViewModel.maxConcurrentLinkMetadataFetches)
+        XCTAssertEqual(gatedFetcher.maxObservedConcurrency, HistoryViewModel.maxConcurrentLinkMetadataFetches)
+
+        // Complete the first 6 -> remaining 2 from the 8-item prefetch batch start, still <= 6 concurrent.
+        let firstBatch = gatedFetcher.inFlightURLs
+        XCTAssertEqual(firstBatch.count, HistoryViewModel.maxConcurrentLinkMetadataFetches)
+        for url in firstBatch {
+            gatedFetcher.complete(url: url, title: "Title for \(url)")
+        }
+        await gatedFetcher.waitForTotalStarted(HistoryViewModel.maxLinkMetadataPrefetchBatch)
+        XCTAssertLessThanOrEqual(gatedFetcher.maxObservedConcurrency, HistoryViewModel.maxConcurrentLinkMetadataFetches)
+
+        for url in gatedFetcher.inFlightURLs {
+            gatedFetcher.complete(url: url, title: "Title for \(url)")
+        }
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertLessThanOrEqual(gatedFetcher.maxObservedConcurrency, HistoryViewModel.maxConcurrentLinkMetadataFetches)
+
+        // Links 9 and 10 (oldest, indices 0 and 1 in `links`) were throttled earlier, not marked attempted, so selecting them now fetches them.
+        viewModel.selectItem(links[0].id)
+        await gatedFetcher.waitForStart(url: "https://example.com/concurrent-1")
+        gatedFetcher.complete(url: "https://example.com/concurrent-1", title: "Recovered 1")
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(
+            harness.store.items.first(where: { $0.id == links[0].id })?.linkMetadata?.pageTitle,
+            "Recovered 1"
+        )
+    }
+
+    @MainActor
+    func testDeleteRecentSnapshotsCountsOnOpenAndActionsMenuCachesWhileOpen() throws {
+        let directory = try makeDirectory()
+        let fixedNow = dayDate(day: 19, hour: 15, minute: 0)
+        let harness = try makeHarness(directory: directory, trustInitially: false, nowProvider: { fixedNow })
+        let viewModel = harness.viewModel
+
+        XCTAssertEqual(viewModel.currentDate, fixedNow)
+        XCTAssertEqual(viewModel.calendar, fixedCalendar())
+
+        let within5m = try recordText("2 min ago", source: nil, at: fixedNow.addingTimeInterval(-2 * 60), in: harness.store)
+        _ = try recordText("10 min ago", source: nil, at: fixedNow.addingTimeInterval(-10 * 60), in: harness.store)
+        _ = try recordText("30 min ago", source: nil, at: fixedNow.addingTimeInterval(-30 * 60), in: harness.store)
+        _ = try recordText("5 hours ago", source: nil, at: fixedNow.addingTimeInterval(-5 * 3600), in: harness.store)
+        _ = try recordText("2 days ago", source: nil, at: fixedNow.addingTimeInterval(-48 * 3600), in: harness.store)
+        let pinnedRecent = try recordText("Pinned recent", source: nil, at: fixedNow.addingTimeInterval(-60), in: harness.store)
+        _ = try harness.store.togglePin(id: pinnedRecent.id, now: fixedNow)
+        viewModel.reloadItems()
+
+        // Snapshot delete-recent counts once on open.
+        viewModel.requestDeleteRecent()
+        XCTAssertTrue(viewModel.isDeleteRecentPresented)
+        for window in RecentDeleteWindow.allCases {
+            XCTAssertEqual(
+                viewModel.deleteRecentCount(for: window),
+                viewModel.countRecentEntries(in: window)
+            )
+        }
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 1)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fifteenMinutes), 2)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .oneHour), 3)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .twentyFourHours), 4)
+
+        // Mutating the store directly does not alter the snapshot while hovering rows.
+        _ = try recordText("Just arrived", source: nil, at: fixedNow, in: harness.store)
+        viewModel.selectedDeleteRecentIndex = 1
+        viewModel.selectedDeleteRecentIndex = 2
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 1)
+        viewModel.cancelDeleteRecent()
+        XCTAssertTrue(viewModel.deleteRecentCounts.isEmpty)
+
+        // Actions menu caches availableActions while open across hover index changes and action search.
+        viewModel.reloadItems()
+        viewModel.selectItem(within5m.id)
+        viewModel.toggleActionsMenu()
+        XCTAssertTrue(viewModel.isActionsMenuOpen)
+
+        let initialActions = viewModel.filteredActions
+        XCTAssertFalse(initialActions.isEmpty)
+        let buildsAfterFirstRead = viewModel.availableActionsBuildCount
+
+        viewModel.selectedActionIndex = 1
+        _ = viewModel.filteredActions
+        viewModel.selectedActionIndex = 2
+        _ = viewModel.availableActions
+        viewModel.selectedActionIndex = 3
+        _ = viewModel.filteredActions
+        XCTAssertEqual(viewModel.availableActionsBuildCount, buildsAfterFirstRead)
+
+        // Searching actions reuses cached availableActions without rebuilding it.
+        viewModel.actionSearchQuery = "pin"
+        XCTAssertEqual(viewModel.filteredActions.map(\.kind), [.togglePin])
+        XCTAssertEqual(viewModel.availableActionsBuildCount, buildsAfterFirstRead)
+
+        // Accessibility change invalidates cached availableActions.
+        viewModel.actionSearchQuery = ""
+        harness.trust.trusted = true
+        viewModel.refreshAccessibility()
+        XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .enableAutoPaste }))
+        XCTAssertEqual(viewModel.availableActionsBuildCount, buildsAfterFirstRead + 1)
+
+        // Changing selection invalidates cached availableActions.
+        viewModel.selectItem(pinnedRecent.id)
+        let togglePin = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .togglePin }))
+        XCTAssertEqual(togglePin.title, appLocalized("actions.unpin", fallback: "Unpin"))
+        XCTAssertEqual(viewModel.availableActionsBuildCount, buildsAfterFirstRead + 2)
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(
@@ -1596,7 +1846,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         imageAnnotator: any ImageAnnotating = FakeImageAnnotator(),
         itemSharer: any ItemSharing = FakeItemSharer(),
         imageTextExtractor: any ImageTextExtracting = FakeImageTextExtractor(),
-        linkMetadataFetcher: (any LinkMetadataFetching)? = nil
+        linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
+        nowProvider: (() -> Date)? = nil
     ) throws -> HistoryViewModelHarness {
         let store = HistoryStore(directoryURL: directory)
         let trust = TestAccessibilityTrustChecker(trusted: trustInitially)
@@ -1628,6 +1879,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             modifierPollInterval: .milliseconds(1)
         )
         let now = defaultNow
+        let resolvedNow = nowProvider ?? { now }
         let viewModel = HistoryViewModel(
             store: store,
             accessibilityChecker: trust,
@@ -1639,7 +1891,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             itemSharer: itemSharer,
             imageTextExtractor: imageTextExtractor,
             linkMetadataFetcher: linkMetadataFetcher,
-            now: { now },
+            now: resolvedNow,
             calendar: fixedCalendar(),
             configProvider: configProvider
         )
@@ -2006,5 +2258,148 @@ private final class GatedImageTextExtractor: ImageTextExtracting, @unchecked Sen
             return current
         }
         cont?.resume(returning: text)
+    }
+}
+
+private final class ConditionalLinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [String] = []
+    private var enabled: Bool
+    private let handler: @Sendable (String) -> LinkMetadataResult?
+
+    init(enabled: Bool = true, handler: @escaping @Sendable (String) -> LinkMetadataResult?) {
+        self.enabled = enabled
+        self.handler = handler
+    }
+
+    var isEnabled: Bool {
+        get { lock.withLock { enabled } }
+        set { lock.withLock { enabled = newValue } }
+    }
+
+    var requestedURLs: [String] {
+        lock.withLock { urls }
+    }
+
+    func fetchMetadata(for urlString: String) async -> LinkMetadataResult? {
+        let shouldReturn: Bool = lock.withLock {
+            urls.append(urlString)
+            return enabled
+        }
+        guard shouldReturn else {
+            return nil
+        }
+        return handler(urlString)
+    }
+}
+
+private final class ConcurrencyTrackingLinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var startedURLs: [String] = []
+    private var pendingFetches: [String: CheckedContinuation<LinkMetadataResult?, Never>] = [:]
+    private var currentActive = 0
+    private var maxActive = 0
+    private var activeWaiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var totalStartedWaiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var urlStartWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    var activeCount: Int {
+        lock.withLock { currentActive }
+    }
+
+    var maxObservedConcurrency: Int {
+        lock.withLock { maxActive }
+    }
+
+    var inFlightURLs: [String] {
+        lock.withLock { Array(pendingFetches.keys) }
+    }
+
+    func fetchMetadata(for urlString: String) async -> LinkMetadataResult? {
+        await withCheckedContinuation { continuation in
+            let waitersToResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+                startedURLs.append(urlString)
+                pendingFetches[urlString] = continuation
+                currentActive += 1
+                if currentActive > maxActive {
+                    maxActive = currentActive
+                }
+                var ready: [CheckedContinuation<Void, Never>] = urlStartWaiters.removeValue(forKey: urlString) ?? []
+                activeWaiters.removeAll { waiter in
+                    if currentActive >= waiter.target {
+                        ready.append(waiter.continuation)
+                        return true
+                    }
+                    return false
+                }
+                totalStartedWaiters.removeAll { waiter in
+                    if startedURLs.count >= waiter.target {
+                        ready.append(waiter.continuation)
+                        return true
+                    }
+                    return false
+                }
+                return ready
+            }
+            for waiter in waitersToResume {
+                waiter.resume()
+            }
+        }
+    }
+
+    func waitForActiveCount(_ target: Int) async {
+        await withCheckedContinuation { continuation in
+            let satisfied: Bool = lock.withLock {
+                if currentActive >= target {
+                    return true
+                }
+                activeWaiters.append((target: target, continuation: continuation))
+                return false
+            }
+            if satisfied {
+                continuation.resume()
+            }
+        }
+    }
+
+    func waitForTotalStarted(_ target: Int) async {
+        await withCheckedContinuation { continuation in
+            let satisfied: Bool = lock.withLock {
+                if startedURLs.count >= target {
+                    return true
+                }
+                totalStartedWaiters.append((target: target, continuation: continuation))
+                return false
+            }
+            if satisfied {
+                continuation.resume()
+            }
+        }
+    }
+
+    func waitForStart(url: String) async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted: Bool = lock.withLock {
+                if startedURLs.contains(url) {
+                    return true
+                }
+                urlStartWaiters[url, default: []].append(continuation)
+                return false
+            }
+            if alreadyStarted {
+                continuation.resume()
+            }
+        }
+    }
+
+    func complete(url: String, title: String) {
+        let cont: CheckedContinuation<LinkMetadataResult?, Never>? = lock.withLock {
+            guard let continuation = pendingFetches.removeValue(forKey: url) else {
+                return nil
+            }
+            currentActive -= 1
+            return continuation
+        }
+        cont?.resume(returning: LinkMetadataResult(pageTitle: title, previewImageData: nil, faviconData: nil))
     }
 }

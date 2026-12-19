@@ -46,6 +46,7 @@ final class HistoryMediaCache {
     private var appIconCache: [String: NSImage?] = [:]
     private var fileIconCache: [String: NSImage?] = [:]
     private var fileTextPreviewCache: [UUID: String?] = [:]
+    private(set) var pruneCount: Int = 0
 
     init(store: HistoryStore) {
         self.store = store
@@ -59,8 +60,13 @@ final class HistoryMediaCache {
         fullImageCacheKeys.count(where: { fullImageCache.object(forKey: $0 as NSUUID) != nil })
     }
 
-    func prune(keeping items: [ClipboardItem], activeTargetBundleID: String? = nil) {
-        let validIDs = Set(items.map(\.id))
+    func prune(
+        keeping items: [ClipboardItem],
+        validIDs: Set<UUID>? = nil,
+        activeTargetBundleID: String? = nil
+    ) {
+        pruneCount += 1
+        let validIDs = validIDs ?? Set(items.map(\.id))
         var validBundleIDs: Set<String> = []
         var validFilePaths: Set<String> = []
         if let activeTargetBundleID, !activeTargetBundleID.isEmpty {
