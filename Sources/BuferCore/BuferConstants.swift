@@ -508,7 +508,7 @@ public enum BuferPrivateStorage {
         }
         guard directoryDescriptor >= 0 else {
             let code = errno
-            if code == ENOENT || code == ENOTDIR {
+            if code == ENOENT {
                 return (false, true)
             }
             return (false, false)
@@ -524,7 +524,7 @@ public enum BuferPrivateStorage {
             return (true, true)
         }
         let code = errno
-        if code == ENOENT || code == ENOTDIR {
+        if code == ENOENT {
             return (false, true)
         }
         return (true, true)
