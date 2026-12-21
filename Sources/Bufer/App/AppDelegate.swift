@@ -12,9 +12,9 @@ protocol UpdaterStarting: UpdateChecking {
 extension SparkleUpdaterService: UpdaterStarting {}
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     enum StatusItemClickAction: Equatable {
-        case togglePopover
+        case togglePanel
         case showContextMenu
     }
 
@@ -39,7 +39,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let settings: SettingsViewModel
     let historyViewModel: HistoryViewModel
     let panelController: ClipboardPanelController
-    let popover: NSPopover
     var statusItem: NSStatusItem?
 
     private let singleInstanceGate: SingleInstanceGate
@@ -197,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let panelController = ClipboardPanelController(
             store: historyStore,
+            settingsViewModel: settings,
             appearance: settings.appearance,
             initialPanelOrigin: settings.config.panelOrigin,
             accessibilityChecker: accessibilityChecker,
@@ -219,12 +219,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.panelController = panelController
         self.historyViewModel = panelController.viewModel
         self.settings = settings
-        let popover = NSPopover()
-        self.popover = popover
 
         super.init()
 
-        configurePopover()
         applyAppearance(settings.appearance)
         wireCallbacks()
         observeWorkspaceActivations(in: resolvedNotificationCenter)
@@ -238,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         configureMainMenu()
         configureStatusItem()
         singleInstanceGate.onActivationRequest = { [weak self] in
-            self?.showSettings()
+            self?.openHistory()
         }
         scheduleUpdaterStartup()
         runMaintenanceInBackground()
@@ -259,9 +256,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         historyViewModel.cancelBackgroundWork()
         clipboardMonitor.stop()
         hotkeyManager.removeEventHandler()
-        if popover.isShown {
-            popover.performClose(nil)
-        }
         if panelController.isVisible {
             panelController.hide(restoreFocus: false)
         }
@@ -287,9 +281,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         historyViewModel.cancelBackgroundWork()
         clipboardMonitor.stop()
         hotkeyManager.unregister()
-        if popover.isShown {
-            popover.performClose(nil)
-        }
         if panelController.isVisible {
             panelController.hide(restoreFocus: false)
         }
@@ -354,7 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = sender
         _ = flag
         guard !isTerminating else { return false }
-        showSettings()
+        openHistory()
         return true
     }
 
@@ -416,11 +407,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         settings.onFetchLinkPreviewsChanged = { [weak self] enabled in
             self?.historyViewModel.handleFetchLinkPreviewsSettingChanged(enabled)
         }
+        settings.onResetPanelOrigin = { [weak self] in
+            self?.panelController.resetPanelOriginToCenter()
+        }
         settings.onOpenHistory = { [weak self] in
             self?.openHistory()
         }
         historyViewModel.onOpenSettings = { [weak self] in
             self?.showSettings()
+        }
+        panelController.onAddExcludedApp = { [weak self] in
+            _ = self?.presentExcludedAppPicker()
+        }
+        panelController.onQuit = { [weak self] in
+            self?.quit()
+        }
+        panelController.isClickInsideStatusItem = { [weak self] screenPoint in
+            guard let button = self?.statusItem?.button,
+                  let window = button.window else {
+                return false
+            }
+            return window.frame.contains(screenPoint)
         }
         hotkeyManager.onTrigger = { [weak self] in
             self?.handleHotkeyTriggered()
@@ -429,73 +436,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func handleHotkeyTriggered() {
         guard !isTerminating, !settings.isRecordingShortcut else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        }
         panelController.toggle(previousApplication: currentExternalApplication())
     }
 
-    private func openHistory() {
+    func openHistory() {
         guard !isTerminating else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        }
-        if panelController.isVisible {
-            panelController.bringToFront()
-        } else {
-            panelController.show(previousApplication: currentExternalApplication())
-        }
+        panelController.showHistory(previousApplication: currentExternalApplication())
     }
 
-    // MARK: - Popover and appearance
-
-    private func configurePopover() {
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        popover.contentSize = NSSize(
-            width: PopoverLayout.width,
-            height: PopoverLayout.height
-        )
-    }
-
-    private func installPopoverContentIfNeeded() {
-        guard popover.contentViewController == nil else { return }
-        let controller = NSHostingController(
-            rootView: SettingsView(
-                model: settings,
-                onAddExcludedApp: { [weak self] in
-                    _ = self?.presentExcludedAppPicker()
-                },
-                onQuit: { [weak self] in
-                    self?.quit()
-                }
-            )
-        )
-        controller.view.appearance = settings.appearance.nsAppearance
-        popover.contentViewController = controller
-    }
+    // MARK: - Panel and appearance
 
     @discardableResult
     func presentExcludedAppPicker() -> Bool {
-        popover.behavior = .applicationDefined
-        defer {
-            popover.behavior = .transient
-            if popover.isShown {
-                popover.contentViewController?.view.window?.makeKey()
+        panelController.withExternalModalPresented {
+            defer {
+                if panelController.isVisible {
+                    panelController.bringToFront()
+                }
             }
-        }
 
-        let selectedURL: URL?
-        if let excludedAppPicker {
-            selectedURL = excludedAppPicker()
-        } else {
-            selectedURL = Self.runExcludedAppOpenPanel()
+            let selectedURL: URL?
+            if let excludedAppPicker {
+                selectedURL = excludedAppPicker()
+            } else {
+                selectedURL = Self.runExcludedAppOpenPanel()
+            }
+            guard let selectedURL else {
+                return false
+            }
+            return settings.addExcludedApp(at: selectedURL)
         }
-        guard let selectedURL else {
-            return false
-        }
-        return settings.addExcludedApp(at: selectedURL)
     }
 
     private static func runExcludedAppOpenPanel() -> URL? {
@@ -516,51 +486,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applyAppearance(_ mode: AppearanceMode) {
-        let appearance = mode.nsAppearance
-        popover.appearance = appearance
-        popover.contentViewController?.view.appearance = appearance
         panelController.applyAppearance(mode)
     }
 
     func showSettings() {
         guard !isTerminating else { return }
-        showPopover()
+        panelController.showSettings(previousApplication: currentExternalApplication())
     }
 
-    private func togglePopover() {
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            showSettings()
-        }
-    }
-
-    private func showPopover() {
+    private func togglePanel() {
         guard !isTerminating else { return }
-        if panelController.isVisible {
-            panelController.hide(restoreFocus: false)
-        }
-        installPopoverContentIfNeeded()
-        if popover.isShown {
-            popover.contentViewController?.view.window?.makeKey()
-            return
-        }
-        guard let button = statusItem?.button else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        popover.show(
-            relativeTo: button.bounds,
-            of: button,
-            preferredEdge: .minY
-        )
-        if let popoverWindow = popover.contentViewController?.view.window {
-            popoverWindow.makeKey()
-            popoverWindow.makeFirstResponder(nil)
-        }
-    }
-
-    func popoverWillShow(_ notification: Notification) {
-        _ = notification
-        settings.refreshStatus()
+        panelController.toggle(previousApplication: currentExternalApplication())
     }
 
     func quit() {
@@ -699,7 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     static func statusItemClickAction(for event: NSEvent?) -> StatusItemClickAction {
         guard let event else {
-            return .togglePopover
+            return .togglePanel
         }
 
         switch event.type {
@@ -708,7 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         case .leftMouseUp where event.modifierFlags.contains(.control):
             return .showContextMenu
         default:
-            return .togglePopover
+            return .togglePanel
         }
     }
 
@@ -718,15 +654,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         switch Self.statusItemClickAction(for: NSApplication.shared.currentEvent) {
         case .showContextMenu:
             showContextMenu()
-        case .togglePopover:
-            togglePopover()
+        case .togglePanel:
+            togglePanel()
         }
     }
 
     private func showContextMenu() {
-        if popover.isShown {
-            popover.performClose(nil)
-        }
         if panelController.isVisible {
             panelController.hide(restoreFocus: false)
         }

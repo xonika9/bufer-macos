@@ -3640,6 +3640,58 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testWindowServerDragRecordsMovedOriginDuringDragAndPostReleaseGraceThenIgnoresStaleMoves() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        var persistedOrigins: [PanelOrigin?] = []
+        var pressedButtons = 0
+        var uptime: TimeInterval = 100.0
+
+        let controller = ClipboardPanelController(
+            store: store,
+            linkMetadataFetcher: nil,
+            onPanelOriginChanged: { origin in
+                persistedOrigins.append(origin)
+            }
+        )
+        defer { controller.hide() }
+
+        controller.panel.pressedMouseButtonsProvider = { pressedButtons }
+        controller.panel.uptimeProvider = { uptime }
+
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertNil(controller.savedPanelOrigin)
+
+        // Start async WindowServer drag, then move while left button is held.
+        pressedButtons = 1
+        controller.panel.noteWindowServerDragStarted()
+
+        let duringDragOrigin = NSPoint(x: 320, y: 240)
+        controller.panel.setFrameOrigin(duringDragOrigin)
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
+        XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 320, y: 240))
+
+        // Mouse button released, final windowDidMove arrives within grace interval.
+        pressedButtons = 0
+        uptime += 0.05
+        let finalDragOrigin = NSPoint(x: 365, y: 275)
+        controller.panel.setFrameOrigin(finalDragOrigin)
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
+        XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 365, y: 275))
+
+        // After grace interval expires, non-drag move (e.g. display change) must not overwrite saved origin.
+        uptime += ClipboardHistoryPanel.postDragMoveGraceInterval + 0.5
+        controller.panel.setFrameOrigin(NSPoint(x: 10, y: 10))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
+        XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 365, y: 275))
+
+        controller.hide(restoreFocus: false)
+        XCTAssertEqual(persistedOrigins, [PanelOrigin(x: 365, y: 275)])
+    }
+
+    @MainActor
     func testSingleLineSearchFieldBailsDuringIMEMarkedTextAndSelectsAllOnFocus() throws {
         _ = NSApplication.shared
         let window = NSWindow(

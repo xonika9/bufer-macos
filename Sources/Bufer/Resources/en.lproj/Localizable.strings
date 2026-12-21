@@ -153,15 +153,19 @@
 "confirm.cancel" = "Cancel";
 "alert.ok" = "OK";
 
-/* Settings popover */
+/* Settings */
 
 "settings.appName" = "Bufer";
 "settings.title" = "Settings";
 "settings.subtitle" = "Clipboard history in your menu bar";
 "settings.openHistory" = "Open History";
+"settings.backToHistory" = "History";
+"settings.backToHistoryHint" = "Return to clipboard history (Esc)";
 "settings.saveError" = "Couldn't save settings.";
 
 "settings.tracking.section" = "Tracking";
+"settings.tracking.saveHistory" = "Save Clipboard History";
+"settings.tracking.activeDetail" = "New copies are saved to history automatically.";
 "settings.tracking.pause" = "Pause Tracking";
 "settings.tracking.resume" = "Resume Tracking";
 "settings.tracking.paused" = "Tracking is paused";
@@ -234,6 +238,11 @@
 "settings.appearance.label" = "Theme";
 
 "settings.general.section" = "System";
+"settings.general.panelPosition" = "Panel Position";
+"settings.general.panelPosition.centered" = "Centered on screen";
+"settings.general.panelPosition.custom" = "Custom position saved";
+"settings.general.panelPosition.reset" = "Center";
+"settings.general.panelPosition.resetAccessibility" = "Reset panel position to center";
 "settings.general.linkPreviews" = "Fetch Link Previews";
 "settings.general.linkPreviewsDetail" = "Load page title, preview image, and icon for public web links.";
 "settings.general.launchAtLogin" = "Launch at Login";

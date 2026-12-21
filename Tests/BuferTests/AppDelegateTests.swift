@@ -10,8 +10,8 @@ final class AppDelegateTests: XCTestCase {
 
     func testStatusItemClickActionRouting() throws {
         let cases: [(NSEvent?, AppDelegate.StatusItemClickAction)] = [
-            (nil, .togglePopover),
-            (try makeMouseEvent(type: .leftMouseUp, modifiers: []), .togglePopover),
+            (nil, .togglePanel),
+            (try makeMouseEvent(type: .leftMouseUp, modifiers: []), .togglePanel),
             (try makeMouseEvent(type: .rightMouseUp, modifiers: []), .showContextMenu),
             (try makeMouseEvent(type: .leftMouseUp, modifiers: [.control]), .showContextMenu)
         ]
@@ -172,22 +172,25 @@ final class AppDelegateTests: XCTestCase {
         try FileManager.default.removeItem(at: historyDirectory)
         try Data("not a directory".utf8).write(to: historyDirectory)
 
-        XCTAssertNil(delegate.popover.contentViewController)
+        XCTAssertFalse(delegate.panelController.isVisible)
         context.confirmationBox.result = true
         delegate.contextClearHistory()
 
         XCTAssertNotNil(delegate.settings.configErrorMessage)
-        XCTAssertNotNil(delegate.popover.contentViewController)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
         XCTAssertEqual(context.historyStore.itemCount, 1)
     }
 
-    func testPresentExcludedAppPickerPreservesPopoverBehaviorAndRejectsBundlelessApp() throws {
+    func testPresentExcludedAppPickerPreservesSettingsPanelAndRejectsBundlelessApp() throws {
         let pickerBox = AppDelegateExcludedAppPickerBox()
         let context = try makeContext(excludedAppPicker: pickerBox)
         defer { cleanUp(context) }
         let delegate = context.delegate
 
-        XCTAssertEqual(delegate.popover.behavior, .transient)
+        delegate.showSettings()
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
 
         let validAppURL = context.directory.appendingPathComponent("Vault.app", isDirectory: true)
         let validContents = validAppURL.appendingPathComponent("Contents", isDirectory: true)
@@ -202,15 +205,11 @@ final class AppDelegateTests: XCTestCase {
         )
         try validPlist.write(to: validContents.appendingPathComponent("Info.plist"))
 
-        var observedBehaviorDuringPick: NSPopover.Behavior?
-        pickerBox.handler = { [weak delegate] in
-            observedBehaviorDuringPick = delegate?.popover.behavior
-            return validAppURL
-        }
+        pickerBox.handler = { validAppURL }
 
         XCTAssertTrue(delegate.presentExcludedAppPicker())
-        XCTAssertEqual(observedBehaviorDuringPick, .applicationDefined)
-        XCTAssertEqual(delegate.popover.behavior, .transient)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
         XCTAssertTrue(
             delegate.settings.excludedApps.contains(
                 ExcludedApp(bundleIdentifier: "com.example.Vault", displayName: "Vault")
@@ -219,31 +218,23 @@ final class AppDelegateTests: XCTestCase {
 
         let bundlelessURL = context.directory.appendingPathComponent("NoID.app", isDirectory: false)
         try Data("plain".utf8).write(to: bundlelessURL)
-        observedBehaviorDuringPick = nil
-        pickerBox.handler = { [weak delegate] in
-            observedBehaviorDuringPick = delegate?.popover.behavior
-            return bundlelessURL
-        }
+        pickerBox.handler = { bundlelessURL }
 
         let countBeforeReject = delegate.settings.excludedApps.count
         XCTAssertFalse(delegate.presentExcludedAppPicker())
-        XCTAssertEqual(observedBehaviorDuringPick, .applicationDefined)
-        XCTAssertEqual(delegate.popover.behavior, .transient)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
         XCTAssertEqual(delegate.settings.excludedApps.count, countBeforeReject)
         XCTAssertNotNil(delegate.settings.excludedAppErrorMessage)
 
-        observedBehaviorDuringPick = nil
-        pickerBox.handler = { [weak delegate] in
-            observedBehaviorDuringPick = delegate?.popover.behavior
-            return nil
-        }
+        pickerBox.handler = { nil }
 
         XCTAssertFalse(delegate.presentExcludedAppPicker())
-        XCTAssertEqual(observedBehaviorDuringPick, .applicationDefined)
-        XCTAssertEqual(delegate.popover.behavior, .transient)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
     }
 
-    func testPopoverWillShowRefreshesAccessibilityLoginItemAndUnpinnedCount() throws {
+    func testShowSettingsRefreshesAccessibilityLoginItemAndUnpinnedCount() throws {
         let context = try makeContext()
         defer { cleanUp(context) }
         let delegate = context.delegate
@@ -255,11 +246,56 @@ final class AppDelegateTests: XCTestCase {
             config: .default
         )
 
-        delegate.popoverWillShow(Notification(name: NSPopover.willShowNotification))
+        delegate.showSettings()
 
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
         XCTAssertFalse(delegate.settings.isAccessibilityGranted)
         XCTAssertEqual(delegate.settings.loginItemStatus, .requiresApproval)
         XCTAssertEqual(delegate.settings.unpinnedItemCount, 1)
+    }
+
+    func testSettingsModeDismissesOnFocusLossUnlessExternalModalOrRecordingAndSupportsShortcuts() async throws {
+        _ = NSApplication.shared
+        let context = try makeContext()
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        delegate.showSettings()
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
+
+        // Focus loss while an external modal (e.g. NSOpenPanel) is open must not dismiss the panel.
+        delegate.panelController.withExternalModalPresented {
+            delegate.panelController.windowDidResignKey(
+                Notification(name: NSWindow.didResignKeyNotification)
+            )
+        }
+        XCTAssertTrue(delegate.panelController.isVisible)
+
+        // Esc returns from Settings to History without closing the panel.
+        XCTAssertTrue(delegate.panelController.handleSettingsKeyDown(keyCode: 53, modifiers: []))
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .history)
+
+        // Re-enter Settings and verify Cmd+W closes the panel.
+        delegate.showSettings()
+        XCTAssertEqual(delegate.panelController.mode, .settings)
+        XCTAssertTrue(delegate.panelController.handleSettingsKeyDown(keyCode: 13, modifiers: .command))
+        XCTAssertFalse(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .history)
+
+        // Normal focus loss in Settings dismisses the panel (when no modal/recording is active).
+        delegate.showSettings()
+        XCTAssertTrue(delegate.panelController.isVisible)
+        delegate.panelController.windowDidResignKey(
+            Notification(name: NSWindow.didResignKeyNotification)
+        )
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+        if NSApp.keyWindow !== delegate.panelController.panel {
+            XCTAssertFalse(delegate.panelController.isVisible)
+        }
     }
 
     // MARK: - Status item appearance
@@ -626,32 +662,21 @@ final class AppDelegateTests: XCTestCase {
         defer { cleanUp(context) }
         let delegate = context.delegate
         let activeID = try XCTUnwrap(context.registrar.activeIDs.last)
-        delegate.popover.animates = false
-
-        let anchorWindow = NSWindow(
-            contentRect: NSRect(x: -4000, y: -4000, width: 160, height: 120),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        anchorWindow.isReleasedWhenClosed = false
-        let anchorView = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 120))
-        anchorWindow.contentView = anchorView
-        anchorWindow.orderFront(nil)
-        defer { anchorWindow.close() }
 
         delegate.showSettings()
-        delegate.popover.show(
-            relativeTo: anchorView.bounds,
-            of: anchorView,
-            preferredEdge: .minY
-        )
-        XCTAssertTrue(delegate.popover.isShown)
-
-        delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
-        XCTAssertFalse(delegate.popover.isShown)
         XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
 
+        // Hotkey toggles the open panel closed.
+        delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
+        XCTAssertFalse(delegate.panelController.isVisible)
+
+        // Hotkey opens the panel in history mode.
+        delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .history)
+
+        // Unknown hotkey ID is ignored.
         delegate.hotkeyManager.handleHotKeyPressed(id: activeID &+ 99)
         XCTAssertTrue(delegate.panelController.isVisible)
 
@@ -701,29 +726,25 @@ final class AppDelegateTests: XCTestCase {
         )
     }
 
-    func testAppearancePropagationUpdatesPopoverPanelAndContent() throws {
+    func testAppearancePropagationUpdatesPanelAndContent() throws {
         let context = try makeContext(initialConfig: BuferConfig(appearanceMode: .light))
         defer { cleanUp(context) }
         let delegate = context.delegate
 
-        XCTAssertEqual(delegate.popover.appearance?.name, .aqua)
         XCTAssertEqual(delegate.panelController.panelAppearance?.name, .aqua)
 
         delegate.settings.setAppearance(.dark)
         XCTAssertEqual(delegate.settings.appearance, .dark)
-        XCTAssertEqual(delegate.popover.appearance?.name, .darkAqua)
         XCTAssertEqual(delegate.panelController.panelAppearance?.name, .darkAqua)
 
         delegate.showSettings()
-        XCTAssertEqual(delegate.popover.contentViewController?.view.appearance?.name, .darkAqua)
+        XCTAssertEqual(delegate.panelController.panelAppearance?.name, .darkAqua)
 
         delegate.settings.setAppearance(.system)
-        XCTAssertNil(delegate.popover.appearance)
         XCTAssertNil(delegate.panelController.panelAppearance)
-        XCTAssertNil(delegate.popover.contentViewController?.view.appearance)
     }
 
-    func testSecondaryInstanceActivationAndReopenShowSettingsIdempotently() throws {
+    func testSecondaryInstanceActivationAndReopenShowPanelIdempotently() throws {
         _ = NSApplication.shared
         let context = try makeContext(
             initialConfig: BuferConfig(isTrackingPaused: true),
@@ -731,59 +752,34 @@ final class AppDelegateTests: XCTestCase {
         )
         defer { cleanUp(context) }
         let delegate = context.delegate
-        delegate.popover.animates = false
-
-        let anchorWindow = NSWindow(
-            contentRect: NSRect(x: -4000, y: -4000, width: 160, height: 120),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        anchorWindow.isReleasedWhenClosed = false
-        let anchorView = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 120))
-        anchorWindow.contentView = anchorView
-        anchorWindow.orderFront(nil)
-        defer { anchorWindow.close() }
 
         XCTAssertEqual(context.gate.claimSession(), .primary)
         delegate.applicationDidFinishLaunching(
             Notification(name: NSApplication.didFinishLaunchingNotification)
         )
 
-        delegate.panelController.show(previousApplication: nil)
-        XCTAssertTrue(delegate.panelController.isVisible)
-        delegate.popover.contentViewController = nil
+        XCTAssertFalse(delegate.panelController.isVisible)
 
         context.channel.trigger()
-        XCTAssertFalse(delegate.panelController.isVisible)
-        XCTAssertNotNil(delegate.popover.contentViewController)
-
-        delegate.panelController.show(previousApplication: nil)
         XCTAssertTrue(delegate.panelController.isVisible)
-        delegate.popover.contentViewController = nil
-        XCTAssertTrue(
-            delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false)
-        )
+        XCTAssertEqual(delegate.panelController.mode, .history)
+
+        delegate.panelController.hide(restoreFocus: false)
         XCTAssertFalse(delegate.panelController.isVisible)
-        XCTAssertNotNil(delegate.popover.contentViewController)
-
-        delegate.popover.show(
-            relativeTo: anchorView.bounds,
-            of: anchorView,
-            preferredEdge: .minY
-        )
-        XCTAssertTrue(delegate.popover.isShown)
-
-        context.channel.trigger()
-        XCTAssertTrue(delegate.popover.isShown)
 
         XCTAssertTrue(
             delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false)
         )
-        XCTAssertTrue(delegate.popover.isShown)
-        delegate.popover.animates = false
-        delegate.popover.performClose(nil)
-        XCTAssertFalse(delegate.popover.isShown)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .history)
+
+        context.channel.trigger()
+        XCTAssertTrue(delegate.panelController.isVisible)
+
+        XCTAssertTrue(
+            delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false)
+        )
+        XCTAssertTrue(delegate.panelController.isVisible)
     }
 
     func testLaunchMaintenanceAppliesRetentionReloadsModelAndCleansOrphans() async throws {

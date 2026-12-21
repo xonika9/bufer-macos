@@ -57,7 +57,9 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         defer { sut.monitor.stop() }
 
         XCTAssertNil(sut.configStore.load().panelOrigin)
+        XCTAssertFalse(sut.model.hasCustomPanelOrigin)
         sut.model.setPanelOrigin(PanelOrigin(x: 245, y: 311))
+        XCTAssertTrue(sut.model.hasCustomPanelOrigin)
         XCTAssertEqual(sut.model.config.panelOrigin, PanelOrigin(x: 245, y: 311))
         XCTAssertEqual(sut.configStore.load().panelOrigin, PanelOrigin(x: 245, y: 311))
 
@@ -65,8 +67,12 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(sut.configStore.load().appearanceMode, .dark)
         XCTAssertEqual(sut.configStore.load().panelOrigin, PanelOrigin(x: 245, y: 311))
 
-        sut.model.setPanelOrigin(nil)
+        var resetCallbacks = 0
+        sut.model.onResetPanelOrigin = { resetCallbacks += 1 }
+        sut.model.resetPanelOrigin()
+        XCTAssertFalse(sut.model.hasCustomPanelOrigin)
         XCTAssertNil(sut.configStore.load().panelOrigin)
+        XCTAssertEqual(resetCallbacks, 1)
     }
 
     @MainActor
@@ -703,35 +709,21 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         }
 
         let activeID = try XCTUnwrap(registrar.activeIDs.last)
-        delegate.popover.animates = false
-        let anchorWindow = NSWindow(
-            contentRect: NSRect(x: -4000, y: -4000, width: 160, height: 120),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        anchorWindow.isReleasedWhenClosed = false
-        let anchorView = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 120))
-        anchorWindow.contentView = anchorView
-        anchorWindow.orderFront(nil)
-        defer { anchorWindow.close() }
 
         delegate.showSettings()
-        delegate.popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
-        XCTAssertTrue(delegate.popover.isShown)
-        XCTAssertFalse(delegate.panelController.isVisible)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
 
         delegate.settings.setRecordingShortcut(true)
         XCTAssertTrue(delegate.settings.isRecordingShortcut)
         delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
-        XCTAssertTrue(delegate.popover.isShown)
-        XCTAssertFalse(delegate.panelController.isVisible)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
 
         delegate.settings.setRecordingShortcut(false)
         XCTAssertFalse(delegate.settings.isRecordingShortcut)
         delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
-        XCTAssertFalse(delegate.popover.isShown)
-        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertFalse(delegate.panelController.isVisible)
     }
 
     // MARK: - Navigation

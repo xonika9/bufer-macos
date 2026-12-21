@@ -2,23 +2,265 @@ import AppKit
 import BuferCore
 import SwiftUI
 
+private struct SettingsSectionOffsetKey: PreferenceKey {
+    static let defaultValue: [SettingsView.Section: CGFloat] = [:]
+
+    static func reduce(
+        value: inout [SettingsView.Section: CGFloat],
+        nextValue: () -> [SettingsView.Section: CGFloat]
+    ) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct SettingsView: View {
+    enum Section: String, CaseIterable, Identifiable {
+        case general
+        case shortcut
+        case storage
+        case excluded
+        case updates
+
+        var id: String { rawValue }
+
+        var symbolName: String {
+            switch self {
+            case .general: return "gearshape"
+            case .shortcut: return "command"
+            case .storage: return "internaldrive"
+            case .excluded: return "nosign"
+            case .updates: return "arrow.down.circle"
+            }
+        }
+    }
+
     let model: SettingsViewModel
+    var onBack: () -> Void = {}
     var onAddExcludedApp: () -> Void = {}
     var onQuit: () -> Void = {}
 
+    @State private var selectedSection: Section = .general
+    @State private var hoveredSection: Section?
+    @State private var isBackHovering = false
     @State private var isConfirmingClearHistory = false
+    @State private var scrollTargetSection: Section?
+    @State private var scrollTargetRequestID = 0
+    @State private var programmaticScrollTask: Task<Void, Never>?
 
     var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 214)
+
+            Rectangle()
+                .fill(AppTheme.hairline)
+                .frame(width: 1)
+
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(
+            width: ClipboardPanelController.panelSize.width,
+            height: ClipboardPanelController.panelSize.height
+        )
+        .background(AppTheme.glassTint)
+        .preferredColorScheme(model.appearance.preferredColorScheme)
+        .onAppear {
+            isConfirmingClearHistory = false
+            selectedSection = .general
+        }
+        .onDisappear {
+            isConfirmingClearHistory = false
+            programmaticScrollTask?.cancel()
+            programmaticScrollTask = nil
+        }
+        .onChange(of: model.unpinnedItemCount) { _, count in
+            if count == 0 {
+                isConfirmingClearHistory = false
+            }
+        }
+    }
+
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
         VStack(spacing: 0) {
-            header
+            HStack(spacing: 6) {
+                Button {
+                    onBack()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.textSoft)
+
+                        Text(text("settings.backToHistory", "History"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(AppTheme.text)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        HistoryKeycapView(text: "Esc")
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isBackHovering ? AppTheme.hoverTint : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .onHover { hovering in
+                    isBackHovering = hovering
+                }
+                .help(text("settings.backToHistoryHint", "Return to clipboard history (Esc)"))
+                .accessibilityIdentifier("settings.backToHistory")
+                .accessibilityLabel(Text(text("settings.backToHistory", "History")))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 54)
+            .background(WindowDragArea())
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(AppTheme.hairline)
+                    .frame(height: 1)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Section.allCases) { section in
+                    sidebarRow(for: section)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+
+            WindowDragArea()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            sidebarFooter
+        }
+    }
+
+    private func sidebarRow(for section: Section) -> some View {
+        let isSelected = selectedSection == section
+        let isHovered = hoveredSection == section
+        let attentionColor = attentionDotColor(for: section)
+
+        return Button {
+            selectedSection = section
+            scrollTargetSection = section
+            scrollTargetRequestID += 1
+            programmaticScrollTask?.cancel()
+            programmaticScrollTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                programmaticScrollTask = nil
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: section.symbolName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.textSoft)
+                    .frame(width: 16)
+
+                Text(sectionTitle(for: section))
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(AppTheme.text)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let attentionColor {
+                    Circle()
+                        .fill(attentionColor)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? AppTheme.accentSoft
+                            : (isHovered ? AppTheme.hoverTint : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .onHover { hovering in
+            hoveredSection = hovering ? section : (hoveredSection == section ? nil : hoveredSection)
+        }
+        .accessibilityIdentifier("settings.section.\(section.rawValue)")
+        .accessibilityLabel(Text(sectionTitle(for: section)))
+    }
+
+    private var sidebarFooter: some View {
+        HStack(spacing: 8) {
+            Text(AppMetadata.menuHeader)
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textFaint)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button(text("settings.footer.quit", "Quit Bufer")) {
+                onQuit()
+            }
+            .buttonStyle(QuietQuitButtonStyle())
+            .accessibilityIdentifier("settings.quit")
+            .accessibilityLabel(Text(text("settings.footer.quit", "Quit Bufer")))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(AppTheme.hairline)
+                .frame(height: 1)
+        }
+    }
+
+    // MARK: - Detail pane
+
+    private var detailPane: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(text("settings.title", "Settings"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppTheme.text)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    model.refreshStatus()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(QuietIconButtonStyle())
+                .help(text("settings.accessibility.refresh", "Refresh"))
+                .accessibilityIdentifier("settings.refreshPermissions")
+                .accessibilityLabel(Text(text("settings.accessibility.refresh", "Refresh")))
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 54)
+            .background(WindowDragArea())
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(AppTheme.hairline)
+                    .frame(height: 1)
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Color.clear
-                            .frame(height: 0)
-                            .id("settings.scrollTop")
+                    VStack(alignment: .leading, spacing: 18) {
                         if let message = model.configErrorMessage {
                             configErrorBanner(message)
                         }
@@ -28,81 +270,101 @@ struct SettingsView: View {
                         if model.pasteboardAccessNeedsAttention {
                             pasteboardAccessBanner
                         }
-                        trackingSection
-                        shortcutSection
-                        historySection
-                        excludedSection
-                        appearanceSection
-                        updatesSection
-                    }
-                    .padding(.top, PopoverLayout.contentTopInset)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
-                }
-                .defaultScrollAnchor(.top)
-                .onAppear {
-                    proxy.scrollTo("settings.scrollTop", anchor: .top)
-                }
-            }
 
-            footer
-        }
-        .frame(
-            width: PopoverLayout.width,
-            height: PopoverLayout.height,
-            alignment: .top
-        )
-        .background(AppTheme.window)
-        .preferredColorScheme(model.appearance.preferredColorScheme)
-        .onAppear {
-            isConfirmingClearHistory = false
-        }
-        .onDisappear {
-            isConfirmingClearHistory = false
-        }
-        .onChange(of: model.unpinnedItemCount) { _, count in
-            if count == 0 {
-                isConfirmingClearHistory = false
+                        ForEach(Section.allCases) { section in
+                            VStack(alignment: .leading, spacing: 14) {
+                                sectionContent(for: section)
+                            }
+                            .id(section)
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: SettingsSectionOffsetKey.self,
+                                        value: [section: geo.frame(in: .named("settingsScroll")).minY]
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                }
+                .coordinateSpace(name: "settingsScroll")
+                .defaultScrollAnchor(.top)
+                .onPreferenceChange(SettingsSectionOffsetKey.self) { offsets in
+                    guard programmaticScrollTask == nil else {
+                        return
+                    }
+                    let threshold: CGFloat = 48
+                    let passed = Section.allCases.filter { section in
+                        guard let minY = offsets[section] else { return false }
+                        return minY <= threshold
+                    }
+                    let active = passed.last ?? Section.allCases.first ?? .general
+                    if selectedSection != active {
+                        selectedSection = active
+                    }
+                }
+                .onChange(of: scrollTargetRequestID) { _, _ in
+                    guard let target = scrollTargetSection else { return }
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
             }
         }
     }
 
-    // MARK: - Header
+    @ViewBuilder
+    private func sectionContent(for section: Section) -> some View {
+        switch section {
+        case .general:
+            appearanceSection
+        case .shortcut:
+            shortcutSection
+        case .storage:
+            historySection
+        case .excluded:
+            excludedSection
+        case .updates:
+            updatesSection
+        }
+    }
 
-    private var header: some View {
-        ScreenHeader(
-            title: text("settings.appName", "Bufer"),
-            subtitle: text("settings.subtitle", "Clipboard history in your menu bar"),
-            trailing: {
-                HStack(spacing: 2) {
-                    Button {
-                        model.openHistory()
-                    } label: {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuietIconButtonStyle())
-                    .help(text("settings.openHistory", "Open History"))
-                    .accessibilityIdentifier("settings.openHistory")
-                    .accessibilityLabel(Text(text("settings.openHistory", "Open History")))
+    private func sectionTitle(for section: Section) -> String {
+        switch section {
+        case .general:
+            return text("settings.general.section", "System")
+        case .shortcut:
+            return text("settings.shortcut.section", "Global Shortcut")
+        case .storage:
+            return text("settings.storage.section", "Storage")
+        case .excluded:
+            return text("settings.excluded.section", "Excluded Applications")
+        case .updates:
+            return text("settings.updates.section", "Updates")
+        }
+    }
 
-                    Button {
-                        model.refreshStatus()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuietIconButtonStyle())
-                    .help(text("settings.accessibility.refresh", "Refresh"))
-                    .accessibilityIdentifier("settings.refreshPermissions")
-                    .accessibilityLabel(Text(text("settings.accessibility.refresh", "Refresh")))
-                }
+    private func attentionDotColor(for section: Section) -> Color? {
+        switch section {
+        case .general:
+            return model.configErrorMessage != nil ? AppTheme.danger : nil
+        case .shortcut:
+            if model.pasteboardAccessNeedsAttention {
+                return AppTheme.warning
             }
-        )
+            return model.isAccessibilityGranted ? nil : AppTheme.warning
+        case .storage:
+            return model.hasDegradedHistoryStorage ? AppTheme.danger : nil
+        case .excluded:
+            return nil
+        case .updates:
+            if case .available = model.updates.state {
+                return AppTheme.accent
+            }
+            return nil
+        }
     }
 
     // MARK: - Banners
@@ -220,53 +482,49 @@ struct SettingsView: View {
 
     // MARK: - Tracking
 
-    private var trackingSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            sectionHeader(text("settings.tracking.section", "Tracking"))
+    private var trackingRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text("settings.tracking.saveHistory", "Save Clipboard History"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
 
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.isTrackingPaused
-                        ? text("settings.tracking.paused", "Tracking is paused")
-                        : text("settings.tracking.active", "Tracking is active"))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AppTheme.text)
-
-                    if model.isTrackingPaused {
-                        Text(text(
-                            "settings.tracking.pauseDetail",
-                            "New copies are not saved while tracking is paused."
-                        ))
-                        .font(.system(size: 10))
-                        .foregroundStyle(AppTheme.textSoft)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Spacer(minLength: 6)
-
-                Toggle(
-                    isOn: Binding(
-                        get: { !model.isTrackingPaused },
-                        set: { model.setTrackingPaused(!$0) }
+                Text(model.isTrackingPaused
+                    ? text(
+                        "settings.tracking.pauseDetail",
+                        "New copies are not saved while tracking is paused."
                     )
-                ) {
-                    EmptyView()
-                }
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(AppTheme.accent)
-                .accessibilityIdentifier("settings.pauseTracking")
-                .accessibilityLabel(Text(text("settings.tracking.section", "Tracking")))
-                .accessibilityValue(Text(model.isTrackingPaused
-                    ? text("settings.tracking.paused", "Tracking is paused")
-                    : text("settings.tracking.active", "Tracking is active")))
+                    : text(
+                        "settings.tracking.activeDetail",
+                        "New copies are saved to history automatically."
+                    ))
+                .font(.system(size: 10))
+                .foregroundStyle(model.isTrackingPaused ? AppTheme.textSoft : AppTheme.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+
+            Spacer(minLength: 6)
+
+            Toggle(
+                isOn: Binding(
+                    get: { !model.isTrackingPaused },
+                    set: { model.setTrackingPaused(!$0) }
+                )
+            ) {
+                EmptyView()
+            }
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(AppTheme.accent)
+            .accessibilityIdentifier("settings.pauseTracking")
+            .accessibilityLabel(Text(text("settings.tracking.saveHistory", "Save Clipboard History")))
+            .accessibilityValue(Text(model.isTrackingPaused
+                ? text("settings.tracking.paused", "Tracking is paused")
+                : text("settings.tracking.active", "Tracking is active")))
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
     }
 
     // MARK: - Shortcut and Auto-Paste
@@ -667,6 +925,10 @@ struct SettingsView: View {
             sectionHeader(text("settings.general.section", "System"))
 
             VStack(spacing: 0) {
+                trackingRow
+
+                cardDivider
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text(text("settings.appearance.label", "Theme"))
                         .font(.system(size: 12, weight: .medium))
@@ -697,6 +959,10 @@ struct SettingsView: View {
 
                 cardDivider
 
+                panelPositionRow
+
+                cardDivider
+
                 linkPreviewsRow
 
                 cardDivider
@@ -705,6 +971,40 @@ struct SettingsView: View {
             }
             .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+
+    private var panelPositionRow: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text("settings.general.panelPosition", "Panel Position"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.text)
+
+                Text(
+                    model.hasCustomPanelOrigin
+                        ? text("settings.general.panelPosition.custom", "Custom position saved")
+                        : text("settings.general.panelPosition.centered", "Centered on screen")
+                )
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 6)
+
+            Button(text("settings.general.panelPosition.reset", "Center")) {
+                model.resetPanelOrigin()
+            }
+            .buttonStyle(PopoverSecondaryButtonStyle())
+            .disabled(!model.hasCustomPanelOrigin)
+            .accessibilityIdentifier("settings.resetPanelPosition")
+            .accessibilityLabel(Text(text(
+                "settings.general.panelPosition.resetAccessibility",
+                "Reset panel position to center"
+            )))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
     }
 
     private var linkPreviewsRow: some View {
@@ -925,32 +1225,6 @@ struct SettingsView: View {
             )
         case let .failed(message):
             return message
-        }
-    }
-
-    // MARK: - Footer
-
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Text(AppMetadata.menuHeader)
-                .font(.system(size: 10))
-                .foregroundStyle(AppTheme.textFaint)
-
-            Spacer()
-
-            Button(text("settings.footer.quit", "Quit Bufer")) {
-                onQuit()
-            }
-            .buttonStyle(QuietQuitButtonStyle())
-            .accessibilityIdentifier("settings.quit")
-            .accessibilityLabel(Text(text("settings.footer.quit", "Quit Bufer")))
-        }
-        .padding(.horizontal, 16)
-        .frame(height: PopoverLayout.footerHeight)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(AppTheme.hairline)
-                .frame(height: 1)
         }
     }
 

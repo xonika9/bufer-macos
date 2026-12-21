@@ -239,12 +239,12 @@ sparkle_autoupdate="$staged_sparkle/Versions/B/Autoupdate"
   exit 1
 }
 sign_identity=${BUFER_SIGN_IDENTITY:--}
-if [[ "$sign_identity" == "-" ]]; then
-  helper_sign_flags=(--force --sign "$sign_identity" --timestamp=none --options runtime)
-  outer_sign_flags=(--force --sign "$sign_identity" --timestamp=none)
-else
+if [[ "$sign_identity" == "Developer ID Application:"* ]]; then
   helper_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
   outer_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
+else
+  helper_sign_flags=(--force --sign "$sign_identity" --timestamp=none --options runtime)
+  outer_sign_flags=(--force --sign "$sign_identity" --timestamp=none)
 fi
 
 codesign "${helper_sign_flags[@]}" "$sparkle_xpc_downloader"

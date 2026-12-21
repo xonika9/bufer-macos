@@ -153,15 +153,19 @@
 "confirm.cancel" = "Отмена";
 "alert.ok" = "ОК";
 
-/* Поповер настроек */
+/* Настройки */
 
 "settings.appName" = "Bufer";
 "settings.title" = "Настройки";
 "settings.subtitle" = "Буфер обмена в строке меню";
 "settings.openHistory" = "Открыть историю";
+"settings.backToHistory" = "История";
+"settings.backToHistoryHint" = "Вернуться к истории буфера (Esc)";
 "settings.saveError" = "Не удалось сохранить настройки.";
 
 "settings.tracking.section" = "Отслеживание";
+"settings.tracking.saveHistory" = "Сохранять историю буфера";
+"settings.tracking.activeDetail" = "Новые копии автоматически добавляются в историю.";
 "settings.tracking.pause" = "Приостановить отслеживание";
 "settings.tracking.resume" = "Возобновить отслеживание";
 "settings.tracking.paused" = "Отслеживание приостановлено";
@@ -234,6 +238,11 @@
 "settings.appearance.label" = "Тема";
 
 "settings.general.section" = "Система";
+"settings.general.panelPosition" = "Позиция окна";
+"settings.general.panelPosition.centered" = "По центру экрана";
+"settings.general.panelPosition.custom" = "Сохранена своя позиция";
+"settings.general.panelPosition.reset" = "По центру";
+"settings.general.panelPosition.resetAccessibility" = "Сбросить позицию окна по центру";
 "settings.general.linkPreviews" = "Загружать превью ссылок";
 "settings.general.linkPreviewsDetail" = "Загружать заголовок, картинку и значок сайта для публичных ссылок.";
 "settings.general.launchAtLogin" = "Запускать при входе";

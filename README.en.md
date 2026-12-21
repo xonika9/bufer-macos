@@ -14,7 +14,7 @@ Clipboard history in the macOS menu bar: a native glass panel with instant searc
 - Six entry types: text (including formatted text), links, emails, images, files and colors (`hex`, `rgb`, `hsl`, `oklch`). Each type has its own preview and `Information` table.
 - By default `⌥V` (`Option + V`) opens and closes the floating history panel. Search is focused immediately, with a type filter (`⌘P`), date grouping and a pinned section.
 - `⌘K` opens a searchable actions menu: paste, paste and keep window open (`⌥↵`), paste without formatting or as PNG (`⇧↵`), copy (including `HEX`/`RGB`/`HSL`/`OKLCH`), Share…, extract text (`⌥⌘C`) or QR codes (`⌥⇧⌘C`) from images offline via Apple Vision, save images (`⌘S`), annotate in Preview (`⇧⌘A`), Quick Look (`⌘Y`), edit content (`⌘E`), rename (`⇧⌘R`), pin (`⇧⌘P`), open links, compose email or reveal files in Finder (`⌘O`), delete entries (`⌃X`), delete recent entries (`⇧⌘X`) and clear history (`⌃⇧X`). The bottom-left `Bufer` pill opens Settings (`⌘,`).
-- The menu-bar icon opens a compact Settings popover: pause tracking, change the shortcut, Accessibility status, storage limits, excluded applications, theme, Launch at Login and updates.
+- Clicking the menu-bar icon opens and closes the clipboard history panel; right-clicking opens a quick menu (pause tracking, settings, clear history, quit). Settings open inside the main window via the bottom-left `Bufer` pill or `⌘,`.
 - The interface follows the system Light or Dark appearance (or the one chosen in Settings), and strings are localized into Russian and English.
 - Updates arrive through [Sparkle](https://sparkle-project.org) over HTTPS with EdDSA signature verification.
 
@@ -34,7 +34,7 @@ The application carries a local ad-hoc signature and no Apple Developer ID certi
 
 After that it opens on a double click like anything else. The limits of this arrangement are described under [Signing and Gatekeeper](#signing-and-gatekeeper).
 
-Accessibility permission is needed only for automatic pasting. Without it Bufer still works: `↵` copies the selected entry to the clipboard, closes the panel and returns focus to the previous application, and you paste it yourself. If you want `↵` to paste right away, grant access in System Settings → Privacy & Security → Accessibility. The status and an "Open System Settings" button are in the Settings popover. The application shows no permission prompts at launch.
+Accessibility permission is needed only for automatic pasting. Without it Bufer still works: `↵` copies the selected entry to the clipboard, closes the panel and returns focus to the previous application, and you paste it yourself. If you want `↵` to paste right away, grant access in System Settings → Privacy & Security → Accessibility. The status and an "Open System Settings" button are in Settings. The application shows no permission prompts at launch.
 
 Keep Bufer in Applications: updates cannot be installed from a mounted disk image or a quarantined copy, and "Launch at Login" only works for a copy in Applications.
 
@@ -42,11 +42,11 @@ Because the ad-hoc signature hash changes on every update, auto-paste may fall b
 
 ## Usage
 
-The Bufer icon appears in the menu bar. Left-clicking opens the Settings popover anchored under the icon; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Settings…" (`⌘,`), "Clear History…" and "Quit Bufer" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol.
+The Bufer icon appears in the menu bar. Left-clicking toggles the clipboard history panel; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Settings…" (`⌘,`), "Clear History…" and "Quit Bufer" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol.
 
 ### Clipboard History
 
-Press `⌥V` (`Option + V`) to open the floating panel. Search is focused immediately and the first entry is selected. You can drag the panel anywhere on screen and its position is remembered between openings; double-clicking the header re-centers it on the active screen. The panel closes on `Esc`, `⌘W`, on a click outside it, or after an action completes.
+Press `⌥V` (`Option + V`) to open the floating panel. Search is focused immediately and the first entry is selected. You can drag the panel anywhere on screen and its position is remembered between openings; you can re-center it on the active screen by double-clicking the header or clicking **Center** in Settings under **System**. The panel closes on `Esc`, `⌘W`, on a click outside it, or after an action completes.
 
 - **Search and filter.** Typing in the search field filters entries immediately by text, link, email, page title, file name, image dimensions (including `1920x1080`) and custom entry name. To the right of the search field is the type menu (`⌘P`): "All Types", "Text", "Links", "Emails", "Images", "Files", "Colors". When nothing matches, a one-click reset button clears the search and filter.
 - **List.** On the left entries are grouped into sections: pinned entries at the top, then "Today", "Yesterday" and dates. Each entry has an icon (or site favicon for links when previews are enabled) or thumbnail, a one-line summary and a pin symbol when pinned.
@@ -92,26 +92,25 @@ The actions menu (`⌘K`) groups commands for the selected entry: paste (includi
 
 ### Settings
 
-The popover opens when you click the Bufer icon in the menu bar:
+Settings open directly inside the main window when you click the bottom-left `Bufer` pill, press `⌘,`, or choose "Settings…" from the menu-bar context menu. All sections appear in a single scrollable list on the right while the left sidebar highlights the active section and jumps to any section you click. Click "History" or press `Esc` to return to clipboard history; clicking outside dismisses the panel just like in history mode:
 
-- **Tracking** — the pause switch. While tracking is paused new copies are not saved, and the menu-bar icon shows the paused state.
-- **Global Shortcut** — record a new shortcut (requires at least one of `⌘`, `⌃`, `⌥`), reset to `⌥V`, and see messages when another application holds the shortcut or macOS disallows it. Next to it is the Accessibility block with status and an "Open System Settings" button.
+- **System** — pause tracking switch, theme ("System", "Light" or "Dark"), panel position with a "Center" button, "Fetch Link Previews", and "Launch at Login". If macOS requires approval for login launch, a button to open System Settings appears next to it.
+- **Global Shortcut** — record a new shortcut (requires at least one of `⌘`, `⌃`, `⌥`), reset to `⌥V`, see messages when another application holds the shortcut or macOS disallows it, and check Accessibility status with an "Open System Settings" button.
 - **Storage** — history limit (100, 200, 500 or 1000 entries; 500 by default), retention period (7, 30, 90 days or Forever; 30 days by default) and a "Clear History…" button with confirmation. Pinned entries are never removed by limits or clearing; images are saved up to 25 MB.
 - **Excluded Applications** — applications whose copies never enter history. Add an application from Applications, remove any entry or reset the list to the default set.
-- **System** — theme "System", "Light" or "Dark", the "Fetch Link Previews" switch and the "Launch at Login" switch. If macOS requires approval for login launch, a button to open System Settings appears next to it.
 - **Updates** — the "Check for Updates" button and the state of the check.
-- The header has "Open History" and status refresh buttons (refreshing Accessibility, Pasteboard access and Launch at Login); the footer shows the version and "Quit Bufer".
+- The section header includes a status refresh button; the bottom of the sidebar shows the version and "Quit Bufer".
 
-If macOS restricts clipboard access and requires confirmation or denies reading, the popover shows a warning banner with the current state and a button to open access settings. If `config.json` or history storage is degraded, the popover shows a banner with a one-click "Restore Defaults" action.
+If macOS restricts clipboard access and requires confirmation or denies reading, Settings display a warning banner with the current state and a button to open access settings. If `config.json` or history storage is degraded, Settings show a banner with a one-click "Restore Defaults" action.
 
 Two habits worth knowing in advance:
 
-- **One instance per session.** A second launch shows the running copy's Settings and exits immediately — no second menu bar icon appears.
+- **One instance per session.** A second launch opens the running copy's window and exits immediately — no second menu bar icon appears.
 - **Changes apply immediately.** Settings save automatically, the shortcut re-registers without a restart, and the open panel and following openings use the new theme and limits.
 
 ## Updates
 
-The "Check for Updates" button lives in the Updates block of the popover; next to it you can see whether a check is running, the latest version is installed, a new version is available or the check failed. Just after launch, update preparation may appear briefly; checking is unavailable until it finishes. Once a day the application quietly checks the channel on its own and never interrupts your work; the update window only opens on an explicit click.
+The "Check for Updates" button lives in the Updates section of Settings; next to it you can see whether a check is running, the latest version is installed, a new version is available or the check failed. Just after launch, update preparation may appear briefly; checking is unavailable until it finishes. Once a day the application quietly checks the channel on its own and never interrupts your work; the update window only opens on an explicit click.
 
 Updates run on [Sparkle](https://sparkle-project.org), the standard update mechanism for macOS applications distributed outside the App Store:
 

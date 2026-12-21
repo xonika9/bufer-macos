@@ -27,6 +27,7 @@ final class SettingsViewModel {
     var excludedApps: [ExcludedApp] { config.excludedApps }
     var appearance: AppearanceMode { config.appearanceMode }
     var fetchLinkPreviews: Bool { config.fetchLinkPreviews }
+    var hasCustomPanelOrigin: Bool { config.panelOrigin != nil }
 
     let updates: UpdateViewModel
 
@@ -34,6 +35,7 @@ final class SettingsViewModel {
     @ObservationIgnored var onHistoryCleared: (() -> Void)?
     @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
     @ObservationIgnored var onFetchLinkPreviewsChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onResetPanelOrigin: (() -> Void)?
     @ObservationIgnored var onOpenHistory: (() -> Void)?
 
     @ObservationIgnored private let configStore: BuferConfigStore
@@ -483,6 +485,11 @@ final class SettingsViewModel {
         var updated = config
         updated.panelOrigin = normalized
         _ = persist(updated)
+    }
+
+    func resetPanelOrigin() {
+        setPanelOrigin(nil)
+        onResetPanelOrigin?()
     }
 
     // MARK: - Launch at Login
