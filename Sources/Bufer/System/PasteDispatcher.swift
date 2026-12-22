@@ -623,7 +623,8 @@ final class PasteDispatcher {
         plainTextOnly: Bool = false,
         mode: PasteMode = .paste,
         target: TargetApplication?,
-        keepPanelOpen: Bool = false
+        keepPanelOpen: Bool = false,
+        onDidWriteToPasteboard: (@MainActor () -> Void)? = nil
     ) async -> PasteOutcome {
         guard !Task.isCancelled else {
             return .cancelled
@@ -647,27 +648,63 @@ final class PasteDispatcher {
             generation: generation,
             mode: mode,
             target: target,
-            keepPanelOpen: keepPanelOpen
+            keepPanelOpen: keepPanelOpen,
+            onDidWriteToPasteboard: onDidWriteToPasteboard
         )
     }
 
     @discardableResult
-    func paste(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
-        await dispatch(item: item, plainTextOnly: false, mode: .paste, target: target)
+    func paste(
+        item: ClipboardItem,
+        target: TargetApplication?,
+        onDidWriteToPasteboard: (@MainActor () -> Void)? = nil
+    ) async -> PasteOutcome {
+        await dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: target,
+            onDidWriteToPasteboard: onDidWriteToPasteboard
+        )
     }
 
     @discardableResult
-    func pasteAndKeepOpen(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
-        await dispatch(item: item, plainTextOnly: false, mode: .paste, target: target, keepPanelOpen: true)
+    func pasteAndKeepOpen(
+        item: ClipboardItem,
+        target: TargetApplication?,
+        onDidWriteToPasteboard: (@MainActor () -> Void)? = nil
+    ) async -> PasteOutcome {
+        await dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .paste,
+            target: target,
+            keepPanelOpen: true,
+            onDidWriteToPasteboard: onDidWriteToPasteboard
+        )
     }
 
     @discardableResult
-    func pastePlainText(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
-        await dispatch(item: item, plainTextOnly: true, mode: .paste, target: target)
+    func pastePlainText(
+        item: ClipboardItem,
+        target: TargetApplication?,
+        onDidWriteToPasteboard: (@MainActor () -> Void)? = nil
+    ) async -> PasteOutcome {
+        await dispatch(
+            item: item,
+            plainTextOnly: true,
+            mode: .paste,
+            target: target,
+            onDidWriteToPasteboard: onDidWriteToPasteboard
+        )
     }
 
     @discardableResult
-    func pastePNG(item: ClipboardItem, target: TargetApplication?) async -> PasteOutcome {
+    func pastePNG(
+        item: ClipboardItem,
+        target: TargetApplication?,
+        onDidWriteToPasteboard: (@MainActor () -> Void)? = nil
+    ) async -> PasteOutcome {
         guard !Task.isCancelled else {
             return .cancelled
         }
@@ -686,13 +723,24 @@ final class PasteDispatcher {
             generation: generation,
             mode: .paste,
             target: target,
-            keepPanelOpen: false
+            keepPanelOpen: false,
+            onDidWriteToPasteboard: onDidWriteToPasteboard
         )
     }
 
     @discardableResult
-    func copy(item: ClipboardItem, target: TargetApplication? = nil) async -> PasteOutcome {
-        await dispatch(item: item, plainTextOnly: false, mode: .copyOnly, target: target)
+    func copy(
+        item: ClipboardItem,
+        target: TargetApplication? = nil,
+        onDidWriteToPasteboard: (@MainActor () -> Void)? = nil
+    ) async -> PasteOutcome {
+        await dispatch(
+            item: item,
+            plainTextOnly: false,
+            mode: .copyOnly,
+            target: target,
+            onDidWriteToPasteboard: onDidWriteToPasteboard
+        )
     }
 
     @discardableResult
@@ -714,7 +762,8 @@ final class PasteDispatcher {
             generation: generation,
             mode: .copyOnly,
             target: target,
-            keepPanelOpen: !closePanelOnSuccess
+            keepPanelOpen: !closePanelOnSuccess,
+            onDidWriteToPasteboard: nil
         )
     }
 
@@ -725,7 +774,8 @@ final class PasteDispatcher {
         generation: UInt64,
         mode: PasteMode,
         target: TargetApplication?,
-        keepPanelOpen: Bool
+        keepPanelOpen: Bool,
+        onDidWriteToPasteboard: (@MainActor () -> Void)?
     ) async -> PasteOutcome {
         guard dispatchGeneration == generation, !Task.isCancelled else {
             return .cancelled
@@ -735,6 +785,7 @@ final class PasteDispatcher {
             return .failed
         }
         suppressChangeCount(writtenChangeCount)
+        onDidWriteToPasteboard?()
 
         guard mode == .paste, trustChecker.isTrusted, let target else {
             if !keepPanelOpen {

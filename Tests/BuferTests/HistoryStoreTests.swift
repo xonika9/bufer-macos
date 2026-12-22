@@ -2151,4 +2151,66 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.items, baselineItems)
         XCTAssertEqual(try Data(contentsOf: historyURL), baselineDiskData)
     }
+
+    func testMarkCopiedUpdatesTimestampIncrementsCountMovesToTopPreservesPinAndPersists() throws {
+        let (store, directory) = try makeStore()
+        let t0 = fixedDate(hour: 10, minute: 0, second: 0)
+        let t1 = t0.addingTimeInterval(10)
+        let t2 = t0.addingTimeInterval(20)
+        let t3 = t0.addingTimeInterval(30)
+        let t4 = t0.addingTimeInterval(40)
+        let t5 = t0.addingTimeInterval(50)
+
+        let source = ClipboardSourceApp(bundleIdentifier: "com.apple.Notes", name: "Notes")
+        let first = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "first", sourceApp: source), config: .default, now: t0)
+        )
+        let second = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "second", sourceApp: source), config: .default, now: t1)
+        )
+        let third = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "third", sourceApp: source), config: .default, now: t2)
+        )
+        _ = try store.rename(id: first.id, customTitle: "Pinned label")
+        _ = try store.togglePin(id: first.id, now: t3)
+
+        XCTAssertEqual(store.items.map(\.id), [third.id, second.id, first.id])
+
+        let promotedSecond = try XCTUnwrap(try store.markCopied(id: second.id, now: t4))
+        XCTAssertEqual(promotedSecond.id, second.id)
+        XCTAssertEqual(promotedSecond.timesCopied, 2)
+        XCTAssertEqual(promotedSecond.firstCopiedAt, t1)
+        XCTAssertEqual(promotedSecond.lastCopiedAt, t4)
+        XCTAssertEqual(promotedSecond.sourceApp, source)
+        XCTAssertFalse(promotedSecond.isPinned)
+        XCTAssertNil(promotedSecond.pinnedAt)
+        XCTAssertEqual(store.items.map(\.id), [second.id, third.id, first.id])
+
+        let promotedPinned = try XCTUnwrap(try store.markCopied(id: first.id, now: t5))
+        XCTAssertEqual(promotedPinned.id, first.id)
+        XCTAssertEqual(promotedPinned.timesCopied, 2)
+        XCTAssertEqual(promotedPinned.firstCopiedAt, t0)
+        XCTAssertEqual(promotedPinned.lastCopiedAt, t5)
+        XCTAssertTrue(promotedPinned.isPinned)
+        XCTAssertEqual(promotedPinned.pinnedAt, t3)
+        XCTAssertEqual(promotedPinned.customTitle, "Pinned label")
+        XCTAssertEqual(store.items.map(\.id), [first.id, second.id, third.id])
+
+        XCTAssertNil(try store.markCopied(id: UUID(), now: t5))
+
+        let reloaded = HistoryStore(directoryURL: directory)
+        XCTAssertEqual(reloaded.items.map(\.id), [first.id, second.id, third.id])
+        XCTAssertEqual(reloaded.items.first(where: { $0.id == second.id })?.lastCopiedAt, t4)
+        XCTAssertEqual(reloaded.items.first(where: { $0.id == second.id })?.timesCopied, 2)
+        XCTAssertEqual(reloaded.items.first(where: { $0.id == first.id })?.pinnedAt, t3)
+        XCTAssertEqual(reloaded.items.first(where: { $0.id == first.id })?.lastCopiedAt, t5)
+
+        let brokenDirectory = try makeDirectory()
+        try Data("not-a-directory".utf8).write(to: brokenDirectory.appendingPathComponent("blobs"))
+        let degradedStore = HistoryStore(directoryURL: brokenDirectory)
+        XCTAssertTrue(degradedStore.isStorageDegraded)
+        XCTAssertThrowsError(try degradedStore.markCopied(id: first.id, now: t5)) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .unreadableHistoryPreserved)
+        }
+    }
 }

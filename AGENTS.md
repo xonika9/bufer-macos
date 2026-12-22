@@ -72,6 +72,17 @@ scripts/smoke-test-app.sh dist/Bufer.app
 
 `scripts/package-app.sh` replaces ignored `dist/Bufer.app` and runs static smoke checks (`BUFER_SMOKE_STATIC_ONLY=1`: plists, resources/localizations, private-file absence, `arm64`-only binaries, Sparkle helper hardened runtime, code signature). Full smoke launches the packaged copy with temporary `BUFER_DATA_DIR` and `BUFER_DISABLE_UPDATER=1`, verifies the session lock and secondary-instance exit `0`, and refuses `/Applications/Bufer.app` or `~/Applications/Bufer.app`. Complete release gate: `scripts/release-checks.sh`.
 
+After app code, resource, metadata, or packaging changes in the main checkout (skip docs-only edits and isolated worktrees), package with `Bufer Local Dev` when in Keychain (preserves Accessibility; never for releases), replace `/Applications/Bufer.app` via `ditto`, and restart:
+
+```sh
+app=/Applications/Bufer.app; pat="^$app/Contents/MacOS/Bufer$"
+sign=$(security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"Bufer Local Dev"' && echo "Bufer Local Dev" || echo -)
+BUFER_SIGN_IDENTITY="$sign" scripts/package-app.sh
+osascript -e 'if application id "dev.gotacat.Bufer" is running then tell application id "dev.gotacat.Bufer" to quit'
+for _ in {1..25}; do pgrep -f "$pat" >/dev/null || break; sleep 0.2; done
+! pgrep -f "$pat" >/dev/null && rm -rf "$app" && ditto dist/Bufer.app "$app" && open -a "$app"
+```
+
 There is no automated UI test suite; visually inspect affected Clipboard History and Settings panel flows for UI changes, and confirm the live panel and copy/paste fallback against a packaged copy using synthetic data only. Never attach real clipboard contents, secrets, or unredacted clipboard screenshots to issues, pull requests, logs, or reports.
 
 <!-- x9-context-files-generator:execution:start -->

@@ -1464,6 +1464,16 @@ final class HistoryViewModel {
 
     // MARK: - Action execution
 
+    private func promoteItemAfterClipboardWrite(id: UUID, scrollToSelection: Bool) {
+        guard (try? store.markCopied(id: id, now: now())) != nil else {
+            return
+        }
+        syncFromStore(prefetchLinks: false)
+        if scrollToSelection {
+            selectionKeyboardScrollToken &+= 1
+        }
+    }
+
     @discardableResult
     func performPrimaryAction() async -> PasteOutcome? {
         guard let item = selectedItem else {
@@ -1475,7 +1485,15 @@ final class HistoryViewModel {
             showMissingFileBanner()
             return .failed
         }
-        let outcome = await pasteDispatcher.paste(item: item, target: targetApplication)
+        var didWriteToPasteboard = false
+        let outcome = await pasteDispatcher.paste(
+            item: item,
+            target: targetApplication,
+            onDidWriteToPasteboard: { didWriteToPasteboard = true }
+        )
+        if didWriteToPasteboard {
+            promoteItemAfterClipboardWrite(id: item.id, scrollToSelection: false)
+        }
         if outcome == .failed {
             showPasteFailedBanner()
         }
@@ -1493,7 +1511,15 @@ final class HistoryViewModel {
             showMissingFileBanner()
             return .failed
         }
-        let outcome = await pasteDispatcher.pasteAndKeepOpen(item: item, target: targetApplication)
+        var didWriteToPasteboard = false
+        let outcome = await pasteDispatcher.pasteAndKeepOpen(
+            item: item,
+            target: targetApplication,
+            onDidWriteToPasteboard: { didWriteToPasteboard = true }
+        )
+        if didWriteToPasteboard {
+            promoteItemAfterClipboardWrite(id: item.id, scrollToSelection: true)
+        }
         switch outcome {
         case .pasted:
             break
@@ -1572,7 +1598,15 @@ final class HistoryViewModel {
         }
         isActionsMenuOpen = false
         actionSearchQuery = ""
-        let outcome = await pasteDispatcher.pastePlainText(item: item, target: targetApplication)
+        var didWriteToPasteboard = false
+        let outcome = await pasteDispatcher.pastePlainText(
+            item: item,
+            target: targetApplication,
+            onDidWriteToPasteboard: { didWriteToPasteboard = true }
+        )
+        if didWriteToPasteboard {
+            promoteItemAfterClipboardWrite(id: item.id, scrollToSelection: false)
+        }
         if outcome == .failed {
             showPasteFailedBanner()
         }
@@ -1586,7 +1620,15 @@ final class HistoryViewModel {
         }
         isActionsMenuOpen = false
         actionSearchQuery = ""
-        let outcome = await pasteDispatcher.pastePNG(item: item, target: targetApplication)
+        var didWriteToPasteboard = false
+        let outcome = await pasteDispatcher.pastePNG(
+            item: item,
+            target: targetApplication,
+            onDidWriteToPasteboard: { didWriteToPasteboard = true }
+        )
+        if didWriteToPasteboard {
+            promoteItemAfterClipboardWrite(id: item.id, scrollToSelection: false)
+        }
         if outcome == .failed {
             showPasteFailedBanner()
         }
@@ -1604,7 +1646,15 @@ final class HistoryViewModel {
             showMissingFileBanner()
             return .failed
         }
-        let outcome = await pasteDispatcher.copy(item: item, target: targetApplication)
+        var didWriteToPasteboard = false
+        let outcome = await pasteDispatcher.copy(
+            item: item,
+            target: targetApplication,
+            onDidWriteToPasteboard: { didWriteToPasteboard = true }
+        )
+        if didWriteToPasteboard {
+            promoteItemAfterClipboardWrite(id: item.id, scrollToSelection: false)
+        }
         if outcome == .failed {
             showPasteFailedBanner()
         }

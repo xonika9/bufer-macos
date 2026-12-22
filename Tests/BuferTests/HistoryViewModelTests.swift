@@ -1578,13 +1578,15 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     @MainActor
     func testRenameEditContentSaveImagePastePNGColorFormatsAndOCRQR() async throws {
         let directory = try makeDirectory()
+        var currentTime = defaultNow
         let imageSaver = FakeImageSaver(result: .saved)
         let extractor = FakeImageTextExtractor(ocrResult: "Hello OCR", qrResult: "https://qr.example.com")
         let harness = try makeHarness(
             directory: directory,
             trustInitially: true,
             imageSaver: imageSaver,
-            imageTextExtractor: extractor
+            imageTextExtractor: extractor,
+            nowProvider: { currentTime }
         )
         let viewModel = harness.viewModel
         viewModel.setTargetApplication(TargetApplication(processIdentifier: 42, localizedName: "Notes"))
@@ -1646,17 +1648,20 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let pngOutcome = await viewModel.performPasteAsPNG()
         XCTAssertEqual(pngOutcome, .pasted)
         XCTAssertNotNil(harness.writer.payloads.last?.imagePNGData)
+        XCTAssertEqual(viewModel.flatItems.first?.id, image.id)
 
         XCTAssertTrue(viewModel.performSaveImage())
         XCTAssertEqual(imageSaver.savedNames, ["Bufer-40x30"])
         XCTAssertNotNil(viewModel.statusBannerMessage)
 
+        currentTime = currentTime.addingTimeInterval(1)
         let ocrText = await viewModel.performCopyTextFromImage()
         XCTAssertEqual(ocrText, "Hello OCR")
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "Hello OCR")
         XCTAssertEqual(viewModel.flatItems.first?.plainText, "Hello OCR")
         XCTAssertEqual(viewModel.selectedItem?.plainText, "Hello OCR")
 
+        currentTime = currentTime.addingTimeInterval(1)
         viewModel.selectItem(image.id)
         let qrText = await viewModel.performCopyTextFromQRCode()
         XCTAssertEqual(qrText, "https://qr.example.com")
@@ -4532,6 +4537,136 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.showStatusBanner("Copied: #28715A")
         XCTAssertEqual(announced, ["Image saved", "Copied: #28715A"])
         viewModel.clearStatusBanner()
+    }
+
+    @MainActor
+    func testPasteAndCopyActionsPromoteEntryToTopAndPreservePinnedSectionOrder() async throws {
+        let directory = try makeDirectory()
+        var currentTime = dayDate(day: 19, hour: 15, minute: 0)
+        let harness = try makeHarness(
+            directory: directory,
+            trustInitially: true,
+            nowProvider: { currentTime }
+        )
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "Notes")
+        )
+
+        let pinnedTop = try recordText("Pinned top", source: nil, at: dayDate(day: 19, hour: 9), in: harness.store)
+        let pinnedSecond = try recordText("Pinned second", source: nil, at: dayDate(day: 19, hour: 8), in: harness.store)
+        _ = try harness.store.togglePin(id: pinnedSecond.id, now: dayDate(day: 19, hour: 10))
+        _ = try harness.store.togglePin(id: pinnedTop.id, now: dayDate(day: 19, hour: 11))
+
+        let newestToday = try recordText("Newest today", source: nil, at: dayDate(day: 19, hour: 14), in: harness.store)
+        let secondImage = try recordImage(width: 40, height: 30, source: nil, at: dayDate(day: 19, hour: 13), in: harness.store)
+        let yesterdayImage = try recordImage(width: 60, height: 50, source: nil, at: dayDate(day: 18, hour: 18), in: harness.store)
+        let olderFormatted = try record(
+            PasteboardSnapshot(
+                plainText: "Older formatted",
+                rtfData: Data("{\\rtf1\\ansi Older formatted}".utf8),
+                pasteboardTypes: ["public.utf8-plain-text", "public.rtf"]
+            ),
+            at: dayDate(day: 18, hour: 12),
+            in: harness.store
+        )
+        viewModel.reloadItems()
+
+        XCTAssertEqual(
+            viewModel.sections.map(\.kind),
+            [.pinned, .today, .yesterday]
+        )
+        XCTAssertEqual(
+            viewModel.flatItems.map(\.id),
+            [pinnedTop.id, pinnedSecond.id, newestToday.id, secondImage.id, yesterdayImage.id, olderFormatted.id]
+        )
+
+        // 1. Primary action (Enter) on an image from Yesterday moves it to the top of Today (below Pinned).
+        currentTime = dayDate(day: 19, hour: 15, minute: 1)
+        viewModel.selectItem(yesterdayImage.id)
+        let primaryOutcome = await viewModel.performPrimaryAction()
+        XCTAssertEqual(primaryOutcome, .pasted)
+        XCTAssertEqual(
+            viewModel.sections.first(where: { $0.kind == .today })?.items.map(\.id),
+            [yesterdayImage.id, newestToday.id, secondImage.id]
+        )
+        let promotedYesterday = try XCTUnwrap(harness.store.items.first(where: { $0.id == yesterdayImage.id }))
+        XCTAssertEqual(promotedYesterday.lastCopiedAt, currentTime)
+        XCTAssertEqual(promotedYesterday.timesCopied, 2)
+
+        // 2. Paste and Keep Open (Option-Enter) promotes item to top of Today and triggers scroll token.
+        currentTime = dayDate(day: 19, hour: 15, minute: 2)
+        viewModel.selectItem(secondImage.id)
+        let scrollTokenBeforeKeepOpen = viewModel.selectionKeyboardScrollToken
+        let keepOpenOutcome = await viewModel.performPasteAndKeepOpen()
+        XCTAssertEqual(keepOpenOutcome, .pasted)
+        XCTAssertEqual(
+            viewModel.sections.first(where: { $0.kind == .today })?.items.map(\.id),
+            [secondImage.id, yesterdayImage.id, newestToday.id]
+        )
+        XCTAssertEqual(viewModel.selectedItemID, secondImage.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, scrollTokenBeforeKeepOpen + 1)
+
+        // 3. Paste Without Formatting (Shift-Enter) promotes older text entry to top of Today.
+        currentTime = dayDate(day: 19, hour: 15, minute: 3)
+        viewModel.selectItem(olderFormatted.id)
+        let plainOutcome = await viewModel.performPasteWithoutFormatting()
+        XCTAssertEqual(plainOutcome, .pasted)
+        XCTAssertEqual(
+            viewModel.sections.map(\.kind),
+            [.pinned, .today]
+        )
+        XCTAssertEqual(
+            viewModel.sections[1].items.map(\.id),
+            [olderFormatted.id, secondImage.id, yesterdayImage.id, newestToday.id]
+        )
+
+        // 4. Paste as PNG (Shift-Enter on image) promotes the image to top of Today.
+        currentTime = dayDate(day: 19, hour: 15, minute: 4)
+        viewModel.selectItem(yesterdayImage.id)
+        let pngOutcome = await viewModel.performPasteAsPNG()
+        XCTAssertEqual(pngOutcome, .pasted)
+        XCTAssertEqual(
+            viewModel.sections[1].items.first?.id,
+            yesterdayImage.id
+        )
+
+        // 5. Copy (Cmd-C / Cmd-Enter) promotes the entry to top of Today.
+        currentTime = dayDate(day: 19, hour: 15, minute: 5)
+        viewModel.selectItem(newestToday.id)
+        let copyOutcome = await viewModel.performCopy()
+        XCTAssertEqual(copyOutcome, .copiedOnly)
+        XCTAssertEqual(
+            viewModel.sections[1].items.first?.id,
+            newestToday.id
+        )
+
+        // 6. Pasting a pinned item updates its metadata without changing pinned section order.
+        currentTime = dayDate(day: 19, hour: 15, minute: 6)
+        viewModel.selectItem(pinnedSecond.id)
+        let pinnedOutcome = await viewModel.performPrimaryAction()
+        XCTAssertEqual(pinnedOutcome, .pasted)
+        XCTAssertEqual(
+            viewModel.sections[0].items.map(\.id),
+            [pinnedTop.id, pinnedSecond.id]
+        )
+        let updatedPinned = try XCTUnwrap(harness.store.items.first(where: { $0.id == pinnedSecond.id }))
+        XCTAssertEqual(updatedPinned.lastCopiedAt, currentTime)
+        XCTAssertEqual(updatedPinned.timesCopied, 2)
+        XCTAssertEqual(updatedPinned.pinnedAt, dayDate(day: 19, hour: 10))
+
+        // 7. Failed pasteboard write leaves order, lastCopiedAt, and timesCopied unchanged.
+        let orderBeforeFailure = viewModel.flatItems.map(\.id)
+        let timestampBeforeFailure = try XCTUnwrap(harness.store.items.first(where: { $0.id == secondImage.id })).lastCopiedAt
+        let countBeforeFailure = try XCTUnwrap(harness.store.items.first(where: { $0.id == secondImage.id })).timesCopied
+        harness.writer.shouldFailWrite = true
+        currentTime = dayDate(day: 19, hour: 15, minute: 7)
+        viewModel.selectItem(secondImage.id)
+        let failedOutcome = await viewModel.performPrimaryAction()
+        XCTAssertEqual(failedOutcome, .failed)
+        XCTAssertEqual(viewModel.flatItems.map(\.id), orderBeforeFailure)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == secondImage.id })?.lastCopiedAt, timestampBeforeFailure)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == secondImage.id })?.timesCopied, countBeforeFailure)
     }
 
     private var defaultNow: Date {

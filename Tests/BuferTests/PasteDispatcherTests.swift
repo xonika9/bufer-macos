@@ -822,6 +822,63 @@ final class PasteDispatcherTests: XCTestCase {
             Array(repeating: PasteDispatcher.modifierPollInterval, count: 25)
         )
     }
+
+    func testOnDidWriteToPasteboardFiresOnWriteAndSkipsPreWriteCancellationAndFailure() async {
+        let system = DispatcherSystem()
+        let item = makeTextItem()
+
+        var writeCallbacks = 0
+        let pasted = await system.dispatcher.paste(
+            item: item,
+            target: system.target,
+            onDidWriteToPasteboard: { writeCallbacks += 1 }
+        )
+        XCTAssertEqual(pasted, .pasted)
+        XCTAssertEqual(writeCallbacks, 1)
+
+        let copied = await system.dispatcher.copy(
+            item: item,
+            target: system.target,
+            onDidWriteToPasteboard: { writeCallbacks += 1 }
+        )
+        XCTAssertEqual(copied, .copiedOnly)
+        XCTAssertEqual(writeCallbacks, 2)
+
+        // Post-write cancellation (e.g. held modifier timeout) still wrote to pasteboard.
+        system.modifiers.alwaysHeld = true
+        let postWriteCancelled = await system.dispatcher.paste(
+            item: item,
+            target: system.target,
+            onDidWriteToPasteboard: { writeCallbacks += 1 }
+        )
+        XCTAssertEqual(postWriteCancelled, .cancelled)
+        XCTAssertEqual(writeCallbacks, 3)
+
+        // Writer failure must not fire the callback.
+        system.modifiers.alwaysHeld = false
+        system.writer.returnsNil = true
+        let failed = await system.dispatcher.paste(
+            item: item,
+            target: system.target,
+            onDidWriteToPasteboard: { writeCallbacks += 1 }
+        )
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(writeCallbacks, 3)
+
+        // Pre-write cancellation must not fire the callback.
+        system.writer.returnsNil = false
+        let cancelledTask = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await system.dispatcher.paste(
+                item: item,
+                target: system.target,
+                onDidWriteToPasteboard: { writeCallbacks += 1 }
+            )
+        }
+        let preWriteCancelled = await cancelledTask.value
+        XCTAssertEqual(preWriteCancelled, .cancelled)
+        XCTAssertEqual(writeCallbacks, 3)
+    }
 }
 
 @MainActor

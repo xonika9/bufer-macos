@@ -577,6 +577,29 @@ public final class HistoryStore: @unchecked Sendable {
 
     // MARK: - Mutation
 
+    /// Moves an existing entry to the top of history by updating `lastCopiedAt`
+    /// and incrementing `timesCopied`, while preserving pinning, `pinnedAt`, `sourceApp`,
+    /// `firstCopiedAt`, custom title, link metadata, and blobs.
+    @discardableResult
+    public func markCopied(id: UUID, now: Date = Date()) throws -> ClipboardItem? {
+        try lock.withLock {
+            if hasUnreadableManifest {
+                throw HistoryStoreError.unreadableHistoryPreserved
+            }
+            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+                return nil
+            }
+            let previousItems = storedItems
+            var updated = storedItems[index]
+            updated.timesCopied += 1
+            updated.lastCopiedAt = now
+            storedItems.remove(at: index)
+            storedItems.insert(updated, at: 0)
+            try persistOrRollbackLocked(previousItems: previousItems)
+            return updated
+        }
+    }
+
     @discardableResult
     public func togglePin(
         id: UUID,
