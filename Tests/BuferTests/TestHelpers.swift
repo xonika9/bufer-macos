@@ -416,6 +416,7 @@ func makeKeyEvent(
     keyCode: UInt16,
     modifiers: NSEvent.ModifierFlags,
     characters: String = "",
+    charactersIgnoringModifiers: String? = nil,
     windowNumber: Int = 0,
     isARepeat: Bool = false
 ) throws -> NSEvent {
@@ -428,7 +429,7 @@ func makeKeyEvent(
             windowNumber: windowNumber,
             context: nil,
             characters: characters,
-            charactersIgnoringModifiers: characters,
+            charactersIgnoringModifiers: charactersIgnoringModifiers ?? characters,
             isARepeat: isARepeat,
             keyCode: keyCode
         )

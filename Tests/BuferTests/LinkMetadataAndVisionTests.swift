@@ -1504,6 +1504,12 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             LinkHTMLParser.decodeHTMLEntities("&LAQUO;a&nbsp;b&#160;c&raquo; &Middot; &#0;&#xD800;&unknown;"),
             "«a b c» · &#0;&#xD800;&unknown;"
         )
+        let metadata = LinkHTMLParser.parseHTMLMetadata(
+            #"<head><title>a&nbsp;b</title><meta property="og:image" content="/a&#160;b.png"></head>"#,
+            baseURL: URL(string: "https://example.com/")!
+        )
+        XCTAssertEqual(metadata.title, "a b")
+        XCTAssertEqual(metadata.previewImageURL?.absoluteString, "https://example.com/a%C2%A0b.png")
     }
 
     func testChunkedOversizedImageWithoutContentLengthIsCancelledMidStream() async throws {

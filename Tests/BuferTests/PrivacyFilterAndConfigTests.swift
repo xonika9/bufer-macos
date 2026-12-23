@@ -592,4 +592,23 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realDir)
         XCTAssertNil(BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: symlinkDir))
     }
+
+    func testConfigLoadFailsClosedWhenExistingSupportDirectoryCannotBeListed() throws {
+        let root = try makeDirectory()
+        let support = root.appendingPathComponent("Bufer", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try Data("bad".utf8).write(to: support.appendingPathComponent("config.corrupt-1.json"))
+
+        // Execute-only (0o100) lets fstatat confirm config.json is absent while fdopendir/readdir fails with EACCES.
+        XCTAssertEqual(chmod(support.path, 0o100), 0)
+        defer { _ = chmod(support.path, 0o700) }
+
+        let store = BuferConfigStore(fileURL: support.appendingPathComponent("config.json"))
+        let loaded = store.loadWithStatus()
+        XCTAssertEqual(loaded.status, .unreadable)
+        XCTAssertTrue(loaded.isDegraded)
+        XCTAssertTrue(loaded.config.isTrackingPaused)
+        XCTAssertFalse(loaded.config.fetchLinkPreviews)
+        XCTAssertEqual(loaded.config.retentionPeriod, .forever)
+    }
 }

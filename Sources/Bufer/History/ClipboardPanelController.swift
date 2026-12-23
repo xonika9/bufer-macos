@@ -931,15 +931,27 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard event.window === panel || NSApp.keyWindow === panel else {
             return event
         }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        // When Command is held without Control/Option, `event.characters` already reflects the
+        // Command-layer layout (e.g. Dvorak - QWERTY ⌘, Hebrew - PC); Control/Option stay on
+        // `charactersIgnoringModifiers` because `characters` carries control codes or option glyphs.
+        let shortcutCharacters: String? =
+            if modifiers.contains(.command),
+               modifiers.isDisjoint(with: [.control, .option]),
+               let commandCharacters = event.characters,
+               !commandCharacters.isEmpty {
+                commandCharacters
+            } else {
+                event.charactersIgnoringModifiers
+            }
         if navigationState.mode == .settings {
             if settingsViewModel?.isRecordingShortcut == true {
                 return event
             }
-            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
             let handled = handleSettingsKeyDown(
                 keyCode: event.keyCode,
                 modifiers: modifiers,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                charactersIgnoringModifiers: shortcutCharacters,
                 isRepeat: event.isARepeat
             )
             return handled ? nil : event
@@ -948,11 +960,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             return event
         }
 
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let handled = handlePanelKeyDown(
             keyCode: event.keyCode,
             modifiers: modifiers,
-            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            charactersIgnoringModifiers: shortcutCharacters,
             isRepeat: event.isARepeat
         )
         return handled ? nil : event

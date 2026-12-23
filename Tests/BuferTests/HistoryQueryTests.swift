@@ -486,7 +486,8 @@ final class HistoryQueryTests: XCTestCase {
             ("plain ascii", "привет", false),
             ("👨‍👩‍👧 семья", "семья", true),
             ("👨‍👩‍👧 семья", "👨", false),
-            ("a\u{200D}b", "a", false)
+            ("a\u{200D}b", "a", false),
+            ("\u{1C80}", "В", true)
         ]
         for (text, query, matches) in cases {
             let item = makeItem(title: "0", plainText: text)

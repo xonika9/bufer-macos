@@ -4604,6 +4604,19 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         controller.showSettings()
         XCTAssertTrue(try press(kVK_ANSI_W, "ц"))
         XCTAssertFalse(controller.isVisible)
+
+        // Dvorak - QWERTY ⌘ emits QWERTY on the Command layer (`characters`) while base layer stays Dvorak.
+        controller.show(previousApplication: nil)
+        let dvorakCmdW = try makeKeyEvent(
+            keyCode: UInt16(kVK_ANSI_W),
+            modifiers: .command,
+            characters: "w",
+            charactersIgnoringModifiers: ",",
+            windowNumber: controller.panel.windowNumber
+        )
+        XCTAssertNil(controller.handleKeyDown(dvorakCmdW))
+        XCTAssertEqual(openSettingsCount, 1)
+        XCTAssertFalse(controller.isVisible)
     }
 
     @MainActor

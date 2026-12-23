@@ -192,7 +192,7 @@ enum LinkHTMLParser {
             scoredFavicons.append((priority, resolved))
         }
 
-        let documentTitle = extractTitleElement(in: headSlice).map(decodeHTMLEntities)
+        let documentTitle = extractTitleElement(in: headSlice).map { decodeHTMLEntities($0) }
         let resolvedTitle = [ogTitle, twitterTitle, documentTitle]
             .compactMap { candidate -> String? in
                 guard let candidate else { return nil }
@@ -234,7 +234,8 @@ enum LinkHTMLParser {
     }
 
     private static func resolveResourceURL(_ raw: String, relativeTo baseURL: URL) -> URL? {
-        let decoded = decodeHTMLEntities(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        let decoded = decodeHTMLEntities(raw, normalizeNonBreakingSpace: false)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !decoded.isEmpty else {
             return nil
         }
@@ -542,7 +543,10 @@ enum LinkHTMLParser {
         return attributes
     }
 
-    static func decodeHTMLEntities(_ text: String) -> String {
+    static func decodeHTMLEntities(
+        _ text: String,
+        normalizeNonBreakingSpace: Bool = true
+    ) -> String {
         guard text.contains("&") else {
             return text
         }
@@ -554,7 +558,11 @@ enum LinkHTMLParser {
                let semicolon = text[index...].prefix(maxEntityCharacters).firstIndex(of: ";") {
                 let entity = String(text[text.index(after: index)..<semicolon])
                 if let decoded = HTMLEntityDecoder.resolve(entity) {
-                    result.append(decoded == "\u{00A0}" ? " " : decoded)
+                    if normalizeNonBreakingSpace && decoded == "\u{00A0}" {
+                        result.append(" ")
+                    } else {
+                        result.append(decoded)
+                    }
                     index = text.index(after: semicolon)
                     continue
                 }

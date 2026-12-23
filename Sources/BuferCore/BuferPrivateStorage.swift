@@ -314,11 +314,68 @@ public enum BuferPrivateStorage {
         return true
     }
 
+    enum PreservedCorruptFileState: Equatable {
+        case present
+        case absent
+        case directoryMissing
+        case unreadable
+    }
+
+    /// Inspects only entry names in `directoryURL` for backups created by `preserveCorruptFile`.
+    /// Distinguishes a missing directory (first launch) from an existing directory that cannot be
+    /// opened or listed safely so callers can fail closed without treating unreadable storage as new.
+    static func preservedCorruptFileState(
+        in directoryURL: URL,
+        backupPrefix: String
+    ) -> PreservedCorruptFileState {
+        guard let path = normalizedDirectoryPath(for: directoryURL) else {
+            return .unreadable
+        }
+        let directoryDescriptor = openDirectoryNoFollow(path)
+        guard directoryDescriptor >= 0 else {
+            return errno == ENOENT ? .directoryMissing : .unreadable
+        }
+        guard isOwnedDirectory(directoryDescriptor) else {
+            close(directoryDescriptor)
+            return .unreadable
+        }
+        guard let dirStream = fdopendir(directoryDescriptor) else {
+            close(directoryDescriptor)
+            return .unreadable
+        }
+        defer { closedir(dirStream) }
+
+        let prefix = "\(backupPrefix).corrupt-"
+        while true {
+            errno = 0
+            guard let entryPointer = readdir(dirStream) else {
+                if errno != 0 {
+                    return .unreadable
+                }
+                return .absent
+            }
+            let nameLength = Int(entryPointer.pointee.d_namlen)
+            let name = withUnsafePointer(to: &entryPointer.pointee.d_name) { namePointer in
+                namePointer.withMemoryRebound(to: CChar.self, capacity: nameLength + 1) { cChars in
+                    String(cString: cChars)
+                }
+            }
+            if name.hasPrefix(prefix) && name.hasSuffix(".json") {
+                return .present
+            }
+        }
+    }
+
     /// Whether `preserveCorruptFile` left a backup with `backupPrefix` in the directory. Only entry
     /// names are inspected; backups are never opened. Returns `nil` when the directory can't be listed.
     static func containsPreservedCorruptFile(in directoryURL: URL, backupPrefix: String) -> Bool? {
-        listDirectoryEntriesWithoutFollowingSymlinks(at: directoryURL)?.contains { name in
-            name.hasPrefix("\(backupPrefix).corrupt-") && name.hasSuffix(".json")
+        switch preservedCorruptFileState(in: directoryURL, backupPrefix: backupPrefix) {
+        case .present:
+            return true
+        case .absent:
+            return false
+        case .directoryMissing, .unreadable:
+            return nil
         }
     }
 

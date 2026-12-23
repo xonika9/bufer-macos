@@ -251,14 +251,17 @@ public final class BuferConfigStore: @unchecked Sendable {
                 return LoadResult(config: Self.degradedDefault, status: .unreadable)
             }
             guard probe.exists else {
-                let hasPreservedCorruptConfig = BuferPrivateStorage.containsPreservedCorruptFile(
+                switch BuferPrivateStorage.preservedCorruptFileState(
                     in: fileURL.deletingLastPathComponent(),
                     backupPrefix: Self.corruptBackupPrefix
-                )
-                if hasPreservedCorruptConfig == true {
+                ) {
+                case .present:
                     return LoadResult(config: Self.degradedDefault, status: .corruptPreserved)
+                case .absent, .directoryMissing:
+                    return LoadResult(config: .default, status: .missing)
+                case .unreadable:
+                    return LoadResult(config: Self.degradedDefault, status: .unreadable)
                 }
-                return LoadResult(config: .default, status: .missing)
             }
             if let data = BuferPrivateStorage.readRegularFileIfExists(
                 at: fileURL,
