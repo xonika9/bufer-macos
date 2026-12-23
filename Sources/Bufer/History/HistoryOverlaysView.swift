@@ -8,58 +8,33 @@ private struct OverlayCancelButton: View {
 
     var body: some View {
         let title = appLocalized("confirm.cancel", fallback: "Cancel")
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(AppTheme.text)
-                .padding(.horizontal, 14)
-                .frame(height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(AppTheme.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(AppTheme.lineStrong, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(accessibilityIdentifier)
-        .accessibilityLabel(Text(title))
+        Button(title, action: action)
+            .buttonStyle(AppButtonStyle(.secondary))
+            .accessibilityIdentifier(accessibilityIdentifier)
+            .accessibilityLabel(Text(title))
     }
 }
 
 private struct OverlayConfirmButton: View {
     let title: String
-    let foreground: Color
-    let fill: Color
+    var kind: AppButtonStyle.Kind = .primary
     let accessibilityIdentifier: String
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(foreground)
-                .padding(.horizontal, 16)
-                .frame(height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(fill)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(accessibilityIdentifier)
-        .accessibilityLabel(Text(title))
+        Button(title, action: action)
+            .buttonStyle(AppButtonStyle(kind))
+            .accessibilityIdentifier(accessibilityIdentifier)
+            .accessibilityLabel(Text(title))
     }
 }
 
 private extension View {
     func historyOverlayCard(width: CGFloat, height: CGFloat? = nil, shadowOpacity: Double = 0.25) -> some View {
         frame(width: width, height: height)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: AppRadius.modal, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.modal, style: .continuous)
                     .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
             )
             .shadow(color: .black.opacity(shadowOpacity), radius: 24, y: 10)
@@ -78,7 +53,7 @@ struct RenameEntryOverlayView: View {
                     .foregroundStyle(AppTheme.accent)
                     .accessibilityHidden(true)
                 Text(appLocalized("rename.title", fallback: "Rename Entry"))
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(AppFont.title)
                     .foregroundStyle(AppTheme.text)
             }
 
@@ -97,9 +72,9 @@ struct RenameEntryOverlayView: View {
             .frame(height: 18)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                     .stroke(AppTheme.lineStrong, lineWidth: 1)
             )
             .accessibilityIdentifier("history.renameField")
@@ -114,8 +89,6 @@ struct RenameEntryOverlayView: View {
 
                 OverlayConfirmButton(
                     title: appLocalized("action.save", fallback: "Save"),
-                    foreground: AppTheme.accentButtonInk,
-                    fill: AppTheme.accentButtonFill,
                     accessibilityIdentifier: "history.renameSaveButton"
                 ) {
                     _ = model.confirmRename()
@@ -146,11 +119,11 @@ struct EditContentOverlayView: View {
                     .foregroundStyle(AppTheme.accent)
                     .accessibilityHidden(true)
                 Text(appLocalized("editContent.title", fallback: "Edit Content"))
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(AppFont.title)
                     .foregroundStyle(AppTheme.text)
                 Spacer(minLength: 0)
                 Text(appLocalized("editContent.saveHint", fallback: "⌘↵ to save"))
-                    .font(.system(size: 10.5))
+                    .font(AppFont.helper)
                     .foregroundStyle(AppTheme.textFaint)
             }
 
@@ -165,9 +138,9 @@ struct EditContentOverlayView: View {
             .scrollContentBackground(.hidden)
             .padding(8)
             .frame(height: 190)
-            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(AppTheme.raised, in: RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                     .stroke(AppTheme.lineStrong, lineWidth: 1)
             )
             .focused($isFocused)
@@ -199,8 +172,6 @@ struct EditContentOverlayView: View {
 
                 OverlayConfirmButton(
                     title: appLocalized("action.save", fallback: "Save"),
-                    foreground: canSave ? AppTheme.accentButtonInk : AppTheme.disabledButtonInk,
-                    fill: canSave ? AppTheme.accentButtonFill : AppTheme.disabledButtonFill,
                     accessibilityIdentifier: "history.editSaveButton"
                 ) {
                     _ = model.confirmEditContent()
@@ -227,7 +198,7 @@ struct QuickLookOverlayView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(item.displayTitle.isEmpty ? HistoryFormatting.typeTitle(item.type) : item.displayTitle)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(AppFont.title)
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -239,9 +210,9 @@ struct QuickLookOverlayView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text(appLocalized("quickLook.close", fallback: "Close"))
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(AppFont.caption)
                             .foregroundStyle(AppTheme.textSoft)
-                        HistoryKeycapView(text: "Esc")
+                        Keycap(text: "Esc")
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 26)
@@ -254,9 +225,7 @@ struct QuickLookOverlayView: View {
             .padding(.horizontal, 16)
             .frame(height: 44)
 
-            Rectangle()
-                .fill(AppTheme.hairline)
-                .frame(height: 1)
+            Hairline()
 
             quickLookContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -274,13 +243,13 @@ struct QuickLookOverlayView: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
                     .padding(16)
             } else if model.isLoadingImagePreview(for: item) {
                 Color.clear
             } else {
                 Text(appLocalized("entry.preview.unavailable", fallback: "Preview unavailable"))
-                    .font(.system(size: 12))
+                    .font(AppFont.body)
                     .foregroundStyle(AppTheme.textSoft)
             }
         case .link:
@@ -290,7 +259,7 @@ struct QuickLookOverlayView: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous))
                     if let urlString = item.urlString ?? item.plainText {
                         Text(urlString)
                             .font(.system(size: 12, design: .monospaced))
@@ -318,7 +287,7 @@ struct QuickLookOverlayView: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
                     Text(first.path)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(AppTheme.textSoft)
@@ -338,7 +307,7 @@ struct QuickLookOverlayView: View {
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(file.name)
-                                        .font(.system(size: 13, weight: .semibold))
+                                        .font(AppFont.title)
                                         .foregroundStyle(AppTheme.text)
                                     Text(file.path)
                                         .font(.system(size: 11, design: .monospaced))
@@ -356,10 +325,10 @@ struct QuickLookOverlayView: View {
             let payload = item.color
             VStack(spacing: 14) {
                 ColorSwatchFill(payload: payload, tileSize: 10)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous))
                     .frame(height: 180)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                             .stroke(AppTheme.lineStrong, lineWidth: 1)
                     )
                     .accessibilityHidden(true)
@@ -372,7 +341,7 @@ struct QuickLookOverlayView: View {
                         Text(item.title)
                     }
                 }
-                .font(.system(size: 12.5, design: .monospaced))
+                .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(AppTheme.text)
                 .textSelection(.enabled)
             }
@@ -388,7 +357,7 @@ struct QuickLookOverlayView: View {
                         .textSelection(.enabled)
                     if let notice = preview.truncationNotice {
                         Text(notice)
-                            .font(.system(size: 10.5))
+                            .font(AppFont.helper)
                             .foregroundStyle(AppTheme.textFaint)
                             .accessibilityIdentifier("history.quickLook.truncated")
                     }
@@ -411,7 +380,7 @@ struct ClearHistoryConfirmationView: View {
                     .foregroundStyle(AppTheme.danger)
                     .accessibilityHidden(true)
                 Text(appLocalized("confirm.clearHistory.title", fallback: "Clear history?"))
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(AppFont.title)
                     .foregroundStyle(AppTheme.text)
             }
 
@@ -421,7 +390,7 @@ struct ClearHistoryConfirmationView: View {
                     fallback: "All unpinned entries and their attachments will be removed. Pinned entries will stay."
                 )
             )
-            .font(.system(size: 12))
+            .font(AppFont.body)
             .foregroundStyle(AppTheme.textSoft)
             .fixedSize(horizontal: false, vertical: true)
 
@@ -434,8 +403,7 @@ struct ClearHistoryConfirmationView: View {
 
                 OverlayConfirmButton(
                     title: appLocalized("confirm.clearHistory.confirm", fallback: "Clear"),
-                    foreground: AppTheme.dangerButtonInk,
-                    fill: AppTheme.dangerButtonFill,
+                    kind: .destructive,
                     accessibilityIdentifier: "history.clearConfirmButton"
                 ) {
                     _ = model.confirmClearHistory()
@@ -457,11 +425,11 @@ struct DeleteRecentOverlayView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(AppTheme.danger)
                     .accessibilityHidden(true)
                 Text(appLocalized("deleteRecent.title", fallback: "Delete Recent Entries"))
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(AppFont.title)
                     .foregroundStyle(AppTheme.text)
             }
 
@@ -471,7 +439,7 @@ struct DeleteRecentOverlayView: View {
                     fallback: "Choose a time range to remove unpinned entries. Pinned entries stay safe."
                 )
             )
-            .font(.system(size: 12))
+            .font(AppFont.body)
             .foregroundStyle(AppTheme.textSoft)
             .fixedSize(horizontal: false, vertical: true)
 
@@ -488,7 +456,7 @@ struct DeleteRecentOverlayView: View {
                                 .foregroundStyle(isEnabled ? AppTheme.danger : AppTheme.textFaint)
                             Spacer(minLength: 8)
                             Text(HistoryFormatting.count(count))
-                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                .font(.system(size: 11, weight: .medium, design: .rounded))
                                 .foregroundStyle(AppTheme.textFaint)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
@@ -498,11 +466,11 @@ struct DeleteRecentOverlayView: View {
                         .frame(height: 34)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                                 .fill(isEnabled && index == model.selectedDeleteRecentIndex ? AppTheme.selectionFill : Color.clear)
                         )
                         .opacity(isEnabled ? 1 : 0.45)
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(!isEnabled)

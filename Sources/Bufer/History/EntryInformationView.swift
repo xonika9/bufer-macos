@@ -9,7 +9,7 @@ struct EntryInformationView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(appLocalized("entry.information", fallback: "Information"))
-                .font(.system(size: 12, weight: .medium))
+                .font(AppFont.row)
                 .foregroundStyle(AppTheme.textSoft)
                 .padding(.horizontal, 8)
                 .accessibilityAddTraits(.isHeader)
@@ -30,7 +30,7 @@ struct EntryInformationView: View {
     private func informationRow(_ row: InformationRow, isStriped: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Text(row.label)
-                .font(.system(size: 12.5, weight: .regular))
+                .font(AppFont.body)
                 .foregroundStyle(AppTheme.textSoft)
                 .lineLimit(1)
 
@@ -46,7 +46,7 @@ struct EntryInformationView: View {
             }
 
             Text(row.value)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(AppFont.row)
                 .foregroundStyle(row.isError ? AppTheme.danger : AppTheme.text)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(row.lineLimit)
@@ -58,7 +58,7 @@ struct EntryInformationView: View {
         .padding(.vertical, 5.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
                 .fill(isStriped ? AppTheme.stripeFill : Color.clear)
         )
         .accessibilityElement(children: .combine)

@@ -34,11 +34,17 @@ struct SettingsView: View {
         }
     }
 
+    private static let sidebarWidth: CGFloat = 214
+    /// Fixed so always-visible scroll bars cannot push cards off the grid.
+    private static let detailContentWidth = ClipboardPanelController.panelSize.width
+        - sidebarWidth - 1 - AppSpacing.gutter * 2
+
     let model: SettingsViewModel
     var onBack: () -> Void = {}
     var onAddExcludedApp: () -> Void = {}
     var onQuit: () -> Void = {}
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedSection: Section = .general
     @State private var hoveredSection: Section?
     @State private var isBackHovering = false
@@ -49,7 +55,7 @@ struct SettingsView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 214)
+                .frame(width: Self.sidebarWidth)
 
             Rectangle()
                 .fill(AppTheme.hairline)
@@ -94,21 +100,21 @@ struct SettingsView: View {
                             .foregroundStyle(AppTheme.textSoft)
 
                         Text(text("settings.backToHistory", "History"))
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(AppFont.row)
                             .foregroundStyle(AppTheme.text)
                             .lineLimit(1)
 
                         Spacer(minLength: 4)
 
-                        HistoryKeycapView(text: "Esc")
+                        Keycap(text: "Esc")
                     }
                     .padding(.horizontal, 9)
                     .frame(height: 30)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                             .fill(isBackHovering ? AppTheme.hoverTint : Color.clear)
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -123,9 +129,7 @@ struct SettingsView: View {
             .frame(height: 54)
             .background(WindowDragArea())
             .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(AppTheme.hairline)
-                    .frame(height: 1)
+                Hairline()
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -160,12 +164,12 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: section.symbolName)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.textSoft)
                     .frame(width: 16)
 
-                Text(sectionTitle(for: section))
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                Text(sidebarTitle(for: section))
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(1)
 
@@ -180,14 +184,14 @@ struct SettingsView: View {
             .padding(.horizontal, 10)
             .frame(height: 32)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                     .fill(
                         isSelected
                             ? AppTheme.accentSoft
                             : (isHovered ? AppTheme.hoverTint : Color.clear)
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
@@ -196,30 +200,30 @@ struct SettingsView: View {
         }
         .accessibilityIdentifier("settings.section.\(section.rawValue)")
         .accessibilityLabel(Text(sectionTitle(for: section)))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var sidebarFooter: some View {
         HStack(spacing: 8) {
             Text(AppMetadata.menuHeader)
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textFaint)
                 .lineLimit(1)
 
             Spacer(minLength: 4)
 
-            Button(text("settings.footer.quit", "Quit Bufer")) {
+            Button(text("settings.footer.quitShort", "Quit")) {
                 onQuit()
             }
             .buttonStyle(QuietQuitButtonStyle())
             .accessibilityIdentifier("settings.quit")
             .accessibilityLabel(Text(text("settings.footer.quit", "Quit Bufer")))
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
+        .padding(.leading, 20)
+        .padding(.trailing, 12)
+        .frame(height: AppSpacing.footerHeight)
         .overlay(alignment: .top) {
-            Rectangle()
-                .fill(AppTheme.hairline)
-                .frame(height: 1)
+            Hairline()
         }
     }
 
@@ -229,7 +233,7 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(text("settings.title", "Settings"))
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(AppFont.title)
                     .foregroundStyle(AppTheme.text)
 
                 Spacer(minLength: 8)
@@ -239,7 +243,7 @@ struct SettingsView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 13, weight: .medium))
-                        .frame(width: 28, height: 28)
+                        .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(QuietIconButtonStyle())
@@ -247,18 +251,17 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.refreshPermissions")
                 .accessibilityLabel(Text(text("settings.accessibility.refresh", "Refresh")))
             }
-            .padding(.horizontal, 18)
+            .padding(.leading, AppSpacing.gutter)
+            .padding(.trailing, AppSpacing.gutter - 8)
             .frame(height: 54)
             .background(WindowDragArea())
             .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(AppTheme.hairline)
-                    .frame(height: 1)
+                Hairline()
             }
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: AppSpacing.section) {
                         if let message = model.configErrorMessage {
                             configErrorBanner(message)
                         }
@@ -287,8 +290,11 @@ struct SettingsView: View {
                                 )
                         }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 14)
+                    .frame(width: Self.detailContentWidth, alignment: .leading)
+                    .padding(.leading, AppSpacing.gutter)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 14)
+                    .padding(.bottom, AppSpacing.gutter)
                 }
                 .coordinateSpace(name: "settingsScroll")
                 .defaultScrollAnchor(.top)
@@ -307,7 +313,7 @@ struct SettingsView: View {
                     }
                 }
                 .onChange(of: scrollTargetRequestID) { _, _ in
-                    withAnimation(.easeInOut(duration: 0.22)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
                         proxy.scrollTo(selectedSection, anchor: .top)
                     }
                 }
@@ -328,6 +334,18 @@ struct SettingsView: View {
             excludedSection
         case .updates:
             updatesSection
+        }
+    }
+
+    /// Short names for the narrow sidebar; full names stay in the section headers.
+    private func sidebarTitle(for section: Section) -> String {
+        switch section {
+        case .shortcut:
+            return text("settings.shortcut.sidebar", "Shortcut")
+        case .excluded:
+            return text("settings.excluded.sidebar", "Exclusions")
+        case .general, .storage, .updates:
+            return sectionTitle(for: section)
         }
     }
 
@@ -372,7 +390,7 @@ struct SettingsView: View {
     private func configErrorBanner(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(message)
-                .font(.system(size: 10, weight: .medium))
+                .font(AppFont.helperStrong)
                 .foregroundStyle(AppTheme.danger)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -381,7 +399,7 @@ struct SettingsView: View {
                 Button(text("settings.config.restoreDefaults", "Restore Defaults")) {
                     _ = model.restoreDefaultConfig()
                 }
-                .buttonStyle(PopoverSecondaryButtonStyle())
+                .buttonStyle(AppButtonStyle(.secondary))
                 .accessibilityIdentifier("settings.restoreDefaultConfig")
                 .accessibilityLabel(Text(text(
                     "settings.config.restoreDefaults",
@@ -391,7 +409,7 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+        .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: AppRadius.card))
     }
 
     private var historyStorageDegradedBanner: some View {
@@ -430,13 +448,13 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(AppFont.label)
                     .foregroundStyle(AppTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let detail {
                     Text(detail)
-                        .font(.system(size: 10))
+                        .font(AppFont.helper)
                         .foregroundStyle(AppTheme.textSoft)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -444,9 +462,8 @@ struct SettingsView: View {
 
             Spacer(minLength: 4)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+        .settingsRowPadding()
+        .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: AppRadius.card))
     }
 
     private var pasteboardAccessBanner: some View {
@@ -459,11 +476,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text("settings.pasteboard.title", "Pasteboard Access"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(AppFont.label)
                         .foregroundStyle(AppTheme.warning)
 
                     Text(pasteboardAccessDetail)
-                        .font(.system(size: 10))
+                        .font(AppFont.helper)
                         .foregroundStyle(AppTheme.textSoft)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -471,10 +488,7 @@ struct SettingsView: View {
                 Button(text("settings.pasteboard.openSettings", "Open Access Settings")) {
                     model.openPasteboardSettings()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AppTheme.accent)
-                .pointerStyle(.link)
+                .buttonStyle(AppLinkButtonStyle())
                 .accessibilityIdentifier("settings.pasteboardSettings")
                 .accessibilityLabel(Text(text(
                     "settings.pasteboard.openSettings",
@@ -484,9 +498,8 @@ struct SettingsView: View {
 
             Spacer(minLength: 4)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(AppTheme.warningSoft, in: RoundedRectangle(cornerRadius: 10))
+        .settingsRowPadding()
+        .background(AppTheme.warningSoft, in: RoundedRectangle(cornerRadius: AppRadius.card))
     }
 
     private var pasteboardAccessDetail: String {
@@ -512,7 +525,7 @@ struct SettingsView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(text("settings.tracking.saveHistory", "Save Clipboard History"))
-                    .font(.system(size: 12, weight: .medium))
+                    .font(AppFont.row)
                     .foregroundStyle(AppTheme.text)
 
                 Text(model.isTrackingPaused
@@ -524,7 +537,7 @@ struct SettingsView: View {
                         "settings.tracking.activeDetail",
                         "New copies are saved to history automatically."
                     ))
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(model.isTrackingPaused ? AppTheme.textSoft : AppTheme.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -543,21 +556,20 @@ struct SettingsView: View {
                 ? text("settings.tracking.paused", "Tracking is paused")
                 : text("settings.tracking.active", "Tracking is active")))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .settingsRowPadding()
     }
 
     // MARK: - Shortcut and Auto-Paste
 
     private var shortcutSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
             sectionHeader(sectionTitle(for: .shortcut))
 
-            VStack(spacing: 0) {
+            SettingsCard {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: 8) {
                         Text(text("settings.shortcut.record", "Record Shortcut"))
-                            .font(.system(size: 12, weight: .medium))
+                            .font(AppFont.row)
                             .foregroundStyle(AppTheme.text)
                             .padding(.top, 7)
 
@@ -574,19 +586,17 @@ struct SettingsView: View {
 
                     if let message = model.hotkeyStatusMessage {
                         Text(message)
-                            .font(.system(size: 10))
+                            .font(AppFont.helper)
                             .foregroundStyle(model.hotkeyStatusIsError ? AppTheme.danger : AppTheme.textFaint)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
+                .settingsRowPadding()
 
-                cardDivider
+                CardDivider()
 
                 accessibilityRow
             }
-            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -599,7 +609,7 @@ struct SettingsView: View {
                     .frame(width: 16)
 
                 Text(text("settings.accessibility.title", "Accessibility"))
-                    .font(.system(size: 12, weight: .medium))
+                    .font(AppFont.row)
                     .foregroundStyle(AppTheme.text)
 
                 Spacer(minLength: 6)
@@ -611,7 +621,7 @@ struct SettingsView: View {
                     Text(model.isAccessibilityGranted
                         ? text("settings.accessibility.granted", "Granted")
                         : text("settings.accessibility.denied", "Not Granted"))
-                        .font(.system(size: 10, weight: .medium))
+                        .font(AppFont.helperStrong)
                         .foregroundStyle(model.isAccessibilityGranted ? AppTheme.accent : AppTheme.danger)
                 }
             }
@@ -625,7 +635,7 @@ struct SettingsView: View {
                     "settings.accessibility.deniedDetail",
                     "Without access, Return copies the item and you paste it yourself."
                 ))
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -633,7 +643,7 @@ struct SettingsView: View {
                 Button(text("settings.accessibility.openSettings", "Open System Settings")) {
                     model.openAccessibilitySettings()
                 }
-                .buttonStyle(PopoverSecondaryButtonStyle())
+                .buttonStyle(AppButtonStyle(.secondary))
                 .accessibilityIdentifier("settings.accessibilitySettings")
                 .accessibilityLabel(Text(text(
                     "settings.accessibility.openSettings",
@@ -643,17 +653,16 @@ struct SettingsView: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .settingsRowPadding()
     }
 
     // MARK: - History and Storage
 
     private var historySection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
             sectionHeader(sectionTitle(for: .storage))
 
-            VStack(spacing: 0) {
+            SettingsCard {
                 labeledPicker(
                     title: text("settings.storage.limitLabel", "History Limit"),
                     identifier: "settings.historyLimit",
@@ -671,7 +680,7 @@ struct SettingsView: View {
                     }
                 }
 
-                cardDivider
+                CardDivider()
 
                 labeledPicker(
                     title: text("settings.storage.retentionLabel", "Keep History For"),
@@ -687,11 +696,10 @@ struct SettingsView: View {
                     }
                 }
 
-                cardDivider
+                CardDivider()
 
                 clearHistoryRow
             }
-            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -703,7 +711,7 @@ struct SettingsView: View {
     ) -> some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(AppFont.row)
                 .foregroundStyle(AppTheme.text)
 
             Spacer(minLength: 8)
@@ -740,14 +748,14 @@ struct SettingsView: View {
         if isConfirmingClearHistory && model.unpinnedItemCount > 0 {
             VStack(alignment: .leading, spacing: 6) {
                 Text(text("confirm.clearHistory.title", "Clear history?"))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(AppFont.label)
                     .foregroundStyle(AppTheme.danger)
 
                 Text(text(
                     "confirm.clearHistory.message",
                     "All unpinned entries and their attachments will be removed. Pinned entries will stay."
                 ))
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textSoft)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -757,7 +765,7 @@ struct SettingsView: View {
                     Button(text("confirm.cancel", "Cancel")) {
                         isConfirmingClearHistory = false
                     }
-                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .buttonStyle(AppButtonStyle(.secondary))
                     .accessibilityIdentifier("settings.cancelClearHistory")
                     .accessibilityLabel(Text(text("confirm.cancel", "Cancel")))
 
@@ -766,9 +774,8 @@ struct SettingsView: View {
                         model.clearUnpinnedHistory()
                     } label: {
                         Text(text("confirm.clearHistory.confirm", "Clear"))
-                            .foregroundStyle(AppTheme.danger)
                     }
-                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .buttonStyle(AppButtonStyle(.destructive))
                     .accessibilityIdentifier("settings.confirmClearHistory")
                     .accessibilityLabel(Text(text("confirm.clearHistory.confirm", "Clear")))
                 }
@@ -779,14 +786,14 @@ struct SettingsView: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text("actions.clearHistory", "Clear History"))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(AppFont.row)
                         .foregroundStyle(AppTheme.text)
 
                     Text(text(
                         "settings.storage.footer",
                         "Pinned entries are never removed. Images are saved up to 25 MB."
                     ))
-                    .font(.system(size: 10))
+                    .font(AppFont.helper)
                     .foregroundStyle(AppTheme.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -796,7 +803,7 @@ struct SettingsView: View {
                 Button(text("menuBar.menu.clearHistory", "Clear History…")) {
                     isConfirmingClearHistory = true
                 }
-                .buttonStyle(PopoverSecondaryButtonStyle())
+                .buttonStyle(AppButtonStyle(.secondary))
                 .disabled(model.unpinnedItemCount == 0)
                 .accessibilityIdentifier("settings.clearHistory")
                 .accessibilityLabel(Text(text("menuBar.menu.clearHistory", "Clear History…")))
@@ -809,13 +816,13 @@ struct SettingsView: View {
     // MARK: - Excluded Applications
 
     private var excludedSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
             sectionHeader(sectionTitle(for: .excluded))
 
-            VStack(spacing: 0) {
+            SettingsCard {
                 if model.excludedApps.isEmpty {
                     Text(text("settings.excluded.empty", "No excluded applications"))
-                        .font(.system(size: 10))
+                        .font(AppFont.helper)
                         .foregroundStyle(AppTheme.textFaint)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
@@ -825,7 +832,7 @@ struct SettingsView: View {
                         VStack(spacing: 0) {
                             ForEach(Array(model.excludedApps.enumerated()), id: \.element.id) { index, app in
                                 if index > 0 {
-                                    cardDivider
+                                    CardDivider()
                                 }
                                 excludedAppRow(app)
                             }
@@ -836,11 +843,11 @@ struct SettingsView: View {
                     .frame(maxHeight: 168)
                 }
 
-                cardDivider
+                CardDivider()
 
                 if let message = model.excludedAppErrorMessage {
                     Text(message)
-                        .font(.system(size: 10))
+                        .font(AppFont.helper)
                         .foregroundStyle(AppTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -852,7 +859,7 @@ struct SettingsView: View {
                     Button(text("settings.excluded.add", "Add…")) {
                         onAddExcludedApp()
                     }
-                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .buttonStyle(AppButtonStyle(.secondary))
                     .accessibilityIdentifier("settings.addExcludedApp")
                     .accessibilityLabel(Text(text("settings.excluded.add", "Add…")))
 
@@ -861,21 +868,19 @@ struct SettingsView: View {
                     Button(text("settings.excluded.reset", "Reset List")) {
                         model.resetExcludedAppsToDefault()
                     }
-                    .buttonStyle(PopoverSecondaryButtonStyle())
+                    .buttonStyle(AppButtonStyle(.secondary))
                     .disabled(model.excludedApps == BuferConfig.defaultExcludedApps)
                     .accessibilityIdentifier("settings.resetExcludedApps")
                     .accessibilityLabel(Text(text("settings.excluded.reset", "Reset List")))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
+                .settingsRowPadding()
             }
-            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
 
             Text(text(
                 "settings.excluded.footer",
                 "Copies from these apps are not saved to history."
             ))
-            .font(.system(size: 10))
+            .font(AppFont.helper)
             .foregroundStyle(AppTheme.textFaint)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 3)
@@ -888,12 +893,12 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(app.displayName)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(AppFont.row)
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(1)
 
                 Text(app.bundleIdentifier)
-                    .font(.system(size: 10))
+                    .font(AppFont.helper)
                     .foregroundStyle(AppTheme.textFaint)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -941,18 +946,18 @@ struct SettingsView: View {
     // MARK: - Appearance and System
 
     private var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
             sectionHeader(sectionTitle(for: .general))
 
-            VStack(spacing: 0) {
+            SettingsCard {
                 trackingRow
 
-                cardDivider
+                CardDivider()
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(text("settings.appearance.label", "Theme"))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AppTheme.text)
+                HStack(spacing: 10) {
+                    SettingsRowText(title: text("settings.appearance.label", "Theme"))
+
+                    Spacer(minLength: 6)
 
                     Picker(
                         text("settings.appearance.label", "Theme"),
@@ -970,26 +975,26 @@ struct SettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .tint(AppTheme.accent)
+                    .fixedSize()
+                    // The selected segment draws white text, so it needs the button fill.
+                    .tint(AppTheme.accentButtonFill)
                     .accessibilityIdentifier("settings.appearance")
                     .accessibilityLabel(Text(text("settings.appearance.label", "Theme")))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
+                .settingsRowPadding()
 
-                cardDivider
+                CardDivider()
 
                 panelPositionRow
 
-                cardDivider
+                CardDivider()
 
                 linkPreviewsRow
 
-                cardDivider
+                CardDivider()
 
                 launchAtLoginRow
             }
-            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -997,7 +1002,7 @@ struct SettingsView: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(text("settings.general.panelPosition", "Panel Position"))
-                    .font(.system(size: 12, weight: .medium))
+                    .font(AppFont.row)
                     .foregroundStyle(AppTheme.text)
 
                 Text(
@@ -1005,7 +1010,7 @@ struct SettingsView: View {
                         ? text("settings.general.panelPosition.custom", "Custom position saved")
                         : text("settings.general.panelPosition.centered", "Centered on screen")
                 )
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -1015,7 +1020,7 @@ struct SettingsView: View {
             Button(text("settings.general.panelPosition.reset", "Center")) {
                 model.resetPanelOrigin()
             }
-            .buttonStyle(PopoverSecondaryButtonStyle())
+            .buttonStyle(AppButtonStyle(.secondary))
             .disabled(!model.hasCustomPanelOrigin)
             .accessibilityIdentifier("settings.resetPanelPosition")
             .accessibilityLabel(Text(text(
@@ -1023,22 +1028,21 @@ struct SettingsView: View {
                 "Reset panel position to center"
             )))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .settingsRowPadding()
     }
 
     private var linkPreviewsRow: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(text("settings.general.linkPreviews", "Fetch Link Previews"))
-                    .font(.system(size: 12, weight: .medium))
+                    .font(AppFont.row)
                     .foregroundStyle(AppTheme.text)
 
                 Text(text(
                     "settings.general.linkPreviewsDetail",
                     "Load page title, preview image, and icon for public web links."
                 ))
-                .font(.system(size: 10))
+                .font(AppFont.helper)
                 .foregroundStyle(AppTheme.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -1054,8 +1058,7 @@ struct SettingsView: View {
                 )
             )
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .settingsRowPadding()
     }
 
     private var launchAtLoginRow: some View {
@@ -1063,11 +1066,11 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text("settings.general.launchAtLogin", "Launch at Login"))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(AppFont.row)
                         .foregroundStyle(AppTheme.text)
 
                     Text(loginItemDescription)
-                        .font(.system(size: 10))
+                        .font(AppFont.helper)
                         .foregroundStyle(AppTheme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1089,10 +1092,7 @@ struct SettingsView: View {
                 Button(text("settings.general.openLoginItems", "Approve in System Settings")) {
                     model.openLoginItemSettings()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AppTheme.accent)
-                .pointerStyle(.link)
+                .buttonStyle(AppLinkButtonStyle())
                 .accessibilityIdentifier("settings.openLoginItems")
                 .accessibilityLabel(Text(text(
                     "settings.general.openLoginItems",
@@ -1102,13 +1102,12 @@ struct SettingsView: View {
 
             if let message = model.loginItemErrorMessage {
                 Text(message)
-                    .font(.system(size: 10))
+                    .font(AppFont.helper)
                     .foregroundStyle(AppTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .settingsRowPadding()
     }
 
     private var loginItemDescription: String {
@@ -1133,17 +1132,17 @@ struct SettingsView: View {
     // MARK: - Updates
 
     private var updatesSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
             sectionHeader(sectionTitle(for: .updates))
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(updateTitle)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(AppFont.row)
                         .foregroundStyle(updateTitleColor)
 
                     Text(updateDetail)
-                        .font(.system(size: 10))
+                        .font(AppFont.helper)
                         .foregroundStyle(AppTheme.textSoft)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1153,7 +1152,7 @@ struct SettingsView: View {
                 Button(updatesButtonTitle) {
                     model.checkForUpdates()
                 }
-                .buttonStyle(PopoverSecondaryButtonStyle())
+                .buttonStyle(AppButtonStyle(.secondary))
                 .disabled(!model.canCheckForUpdates)
                 .accessibilityIdentifier("settings.checkUpdates")
                 .accessibilityLabel(Text(text("settings.updates.checkNow", "Check for Updates")))
@@ -1161,7 +1160,7 @@ struct SettingsView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
             .frame(minHeight: 48)
-            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: AppRadius.card))
         }
     }
 
@@ -1239,28 +1238,16 @@ struct SettingsView: View {
     // MARK: - Helpers
 
     private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(AppTheme.textSoft)
+        SectionLabel(title)
     }
 
     private func settingsToggle(label: String, identifier: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             EmptyView()
         }
-        .labelsHidden()
-        .toggleStyle(.switch)
-        .controlSize(.small)
-        .tint(AppTheme.accent)
+        .appSwitch()
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(Text(label))
-    }
-
-    private var cardDivider: some View {
-        Rectangle()
-            .fill(AppTheme.hairline)
-            .frame(height: 1)
-            .padding(.horizontal, 10)
     }
 
     private func text(_ key: String, _ fallback: String) -> String {

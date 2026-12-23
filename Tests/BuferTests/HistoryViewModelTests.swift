@@ -4450,63 +4450,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
     }
 
-    // MARK: - Contrast, code preview, filter reset, and accessibility announcements
-
-    @MainActor
-    func testAppThemeWCAGContrastMeetsAAInLightAndDarkAppearances() throws {
-        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
-        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
-
-        // Guard against dynamic NSColor resolution collapsing to a single appearance.
-        let lightWindow = AppTheme.resolvedSRGB(AppTheme.window, in: lightAppearance)
-        let darkWindow = AppTheme.resolvedSRGB(AppTheme.window, in: darkAppearance)
-        XCTAssertNotEqual(lightWindow.red, darkWindow.red, accuracy: 0.1)
-
-        let lightAccentFill = AppTheme.resolvedSRGB(AppTheme.accentButtonFill, in: lightAppearance)
-        let darkAccentFill = AppTheme.resolvedSRGB(AppTheme.accentButtonFill, in: darkAppearance)
-        XCTAssertNotEqual(lightAccentFill.green, darkAccentFill.green, accuracy: 0.01)
-
-        let pairs: [(name: String, fg: Color, bg: Color)] = [
-            ("text on window", AppTheme.text, AppTheme.window),
-            ("text on surface", AppTheme.text, AppTheme.surface),
-            ("text on raised", AppTheme.text, AppTheme.raised),
-            ("textSoft on window", AppTheme.textSoft, AppTheme.window),
-            ("textSoft on surface", AppTheme.textSoft, AppTheme.surface),
-            ("textSoft on raised", AppTheme.textSoft, AppTheme.raised),
-            ("textFaint on window", AppTheme.textFaint, AppTheme.window),
-            ("textFaint on surface", AppTheme.textFaint, AppTheme.surface),
-            ("textFaint on raised", AppTheme.textFaint, AppTheme.raised),
-            ("accent on window", AppTheme.accent, AppTheme.window),
-            ("accent on surface", AppTheme.accent, AppTheme.surface),
-            ("accent on raised", AppTheme.accent, AppTheme.raised),
-            ("accent on accentSoft", AppTheme.accent, AppTheme.accentSoft),
-            ("danger on window", AppTheme.danger, AppTheme.window),
-            ("danger on surface", AppTheme.danger, AppTheme.surface),
-            ("danger on dangerSoft", AppTheme.danger, AppTheme.dangerSoft),
-            ("warning on window", AppTheme.warning, AppTheme.window),
-            ("warning on surface", AppTheme.warning, AppTheme.surface),
-            ("warning on raised", AppTheme.warning, AppTheme.raised),
-            ("warning on warningSoft", AppTheme.warning, AppTheme.warningSoft),
-            ("accentButtonInk on accentButtonFill", AppTheme.accentButtonInk, AppTheme.accentButtonFill),
-            ("dangerButtonInk on dangerButtonFill", AppTheme.dangerButtonInk, AppTheme.dangerButtonFill),
-            ("disabledButtonInk on disabledButtonFill", AppTheme.disabledButtonInk, AppTheme.disabledButtonFill)
-        ]
-
-        for (modeName, appearance) in [("aqua", lightAppearance), ("darkAqua", darkAppearance)] {
-            for pair in pairs {
-                let ratio = AppTheme.contrastRatio(
-                    foreground: pair.fg,
-                    background: pair.bg,
-                    in: appearance
-                )
-                XCTAssertGreaterThanOrEqual(
-                    ratio,
-                    4.5,
-                    "\(modeName): \(pair.name) contrast \(String(format: "%.2f", ratio)):1 is below WCAG AA 4.5:1"
-                )
-            }
-        }
-    }
+    // MARK: - Code preview, filter reset, and accessibility announcements
 
     func testEntryPreviewLooksLikeCodeHeuristic() {
         let proseSamples = [

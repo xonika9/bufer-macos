@@ -101,11 +101,11 @@ struct EntryPreviewView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
                             .fill(AppTheme.surface.opacity(0.55))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
                             .stroke(AppTheme.hairline, lineWidth: 1)
                     )
                     .accessibilityIdentifier("history.preview.code")
@@ -121,7 +121,7 @@ struct EntryPreviewView: View {
             }
             if let notice = preview.truncationNotice {
                 Text(notice)
-                    .font(.system(size: 10.5))
+                    .font(AppFont.helper)
                     .foregroundStyle(AppTheme.textFaint)
                     .accessibilityIdentifier("history.preview.truncated")
             }
@@ -139,7 +139,7 @@ struct EntryPreviewView: View {
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous))
                 .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
                 .frame(
                     maxWidth: image.size.width > 0 ? image.size.width : .infinity,
@@ -167,7 +167,7 @@ struct EntryPreviewView: View {
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fill)
                         .frame(width: 32, height: 32)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
                         .accessibilityHidden(true)
                 } else {
                     Image(systemName: "link")
@@ -175,7 +175,7 @@ struct EntryPreviewView: View {
                         .foregroundStyle(AppTheme.accent)
                         .frame(width: 32, height: 32)
                         .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                                 .fill(AppTheme.accentSoft)
                         )
                         .accessibilityHidden(true)
@@ -198,7 +198,7 @@ struct EntryPreviewView: View {
             }
 
             Text(rawURL)
-                .font(.system(size: 12.5, design: .monospaced))
+                .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(AppTheme.textSoft)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -220,7 +220,7 @@ struct EntryPreviewView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if rawValue != address {
                 Text(rawValue)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(AppTheme.textSoft)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -264,7 +264,7 @@ struct EntryPreviewView: View {
             .resizable()
             .interpolation(.high)
             .scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous))
             .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
             .frame(
                 maxWidth: displaySize.width > 0 ? displaySize.width : .infinity,
@@ -282,7 +282,7 @@ struct EntryPreviewView: View {
         if let textContent = model.fileTextPreview(for: item) {
             scrollablePreview {
                 Text(textContent)
-                    .font(.system(size: 12.5, weight: .regular, design: .monospaced))
+                    .font(.system(size: 12, weight: .regular, design: .monospaced))
                     .foregroundStyle(AppTheme.text)
                     .lineSpacing(2.5)
                     .textSelection(.enabled)
@@ -290,7 +290,7 @@ struct EntryPreviewView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                             .fill(AppTheme.surface.opacity(0.42))
                     )
             }
@@ -359,7 +359,7 @@ struct EntryPreviewView: View {
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(file.name)
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(AppFont.caption)
                                         .foregroundStyle(AppTheme.text)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -374,13 +374,13 @@ struct EntryPreviewView: View {
                         }
                         if item.files.count > 6 {
                             Text(HistoryFormatting.multiFileMore(item.files.count - 6))
-                                .font(.system(size: 11, weight: .medium))
+                                .font(AppFont.caption)
                                 .foregroundStyle(AppTheme.textSoft)
                         }
                     }
                     .padding(10)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
                             .fill(AppTheme.surface.opacity(0.55))
                     )
                 }
@@ -388,16 +388,16 @@ struct EntryPreviewView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                     .fill(AppTheme.surface.opacity(0.55))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                     .stroke(AppTheme.hairline, lineWidth: 1)
             )
         } else {
             Text(appLocalized("entry.file.unavailable", fallback: "File unavailable"))
-                .font(.system(size: 12))
+                .font(AppFont.body)
                 .foregroundStyle(AppTheme.textSoft)
         }
     }
@@ -421,16 +421,16 @@ struct EntryPreviewView: View {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 7) {
                     ColorSwatchFill(payload: payload, tileSize: 8)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous))
                         .frame(width: 118, height: 112)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
                                 .stroke(AppTheme.hairline, lineWidth: 1)
                         )
                         .accessibilityHidden(true)
 
                     Text(label)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(AppFont.row)
                         .foregroundStyle(AppTheme.text)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -441,11 +441,11 @@ struct EntryPreviewView: View {
                 }
                 .padding(6)
                 .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                         .fill(AppTheme.raised)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                         .stroke(AppTheme.hairline, lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
@@ -486,7 +486,7 @@ private struct ColorFormatCopyRow: View {
                     .frame(width: 40, alignment: .leading)
 
                 Text(value)
-                    .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -504,10 +504,10 @@ private struct ColorFormatCopyRow: View {
             .frame(height: 34)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                     .fill(isHovering ? AppTheme.selectionFill : AppTheme.stripeFill)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)

@@ -35,28 +35,6 @@ struct ArmHoverOnMoveModifier: ViewModifier {
     }
 }
 
-struct HistoryKeycapView: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium, design: .rounded))
-            .foregroundStyle(AppTheme.textSoft)
-            .lineLimit(1)
-            .frame(minWidth: 20, minHeight: 20)
-            .padding(.horizontal, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    .fill(AppTheme.text.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    .stroke(AppTheme.hairline, lineWidth: 1)
-            )
-            .accessibilityHidden(true)
-    }
-}
-
 struct ActionsMenuView: View {
     let model: HistoryViewModel
     @State private var searchFocusRequestID = 1
@@ -72,7 +50,7 @@ struct ActionsMenuView: View {
         let scrollHeight = min(contentHeight, 264)
         VStack(alignment: .leading, spacing: 0) {
             Text(model.actionsMenuHeaderTitle)
-                .font(.system(size: 12, weight: .medium))
+                .font(AppFont.row)
                 .foregroundStyle(AppTheme.textSoft)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -84,7 +62,7 @@ struct ActionsMenuView: View {
                 ScrollView {
                     if actions.isEmpty {
                         Text(appLocalized("actions.noMatches", fallback: "No matching actions"))
-                            .font(.system(size: 12.5))
+                            .font(AppFont.body)
                             .foregroundStyle(AppTheme.textFaint)
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 24)
@@ -92,9 +70,7 @@ struct ActionsMenuView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
                                 if index > 0 && actions[index - 1].group != action.group {
-                                    Rectangle()
-                                        .fill(AppTheme.hairline)
-                                        .frame(height: 1)
+                                    Hairline()
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                 }
@@ -125,9 +101,7 @@ struct ActionsMenuView: View {
                 }
             }
 
-            Rectangle()
-                .fill(AppTheme.hairline)
-                .frame(height: 1)
+            Hairline()
 
             HStack(spacing: 8) {
                 SingleLineSearchField(
@@ -165,12 +139,12 @@ struct ActionsMenuView: View {
         }
         .frame(width: 384)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: AppRadius.menu, style: .continuous)
                 .fill(AppTheme.menuBackdrop)
         )
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: AppRadius.menu, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: AppRadius.menu, style: .continuous)
                 .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
@@ -200,7 +174,7 @@ struct ActionsMenuView: View {
                     .accessibilityHidden(true)
 
                 Text(action.title)
-                    .font(.system(size: 13, weight: .regular))
+                    .font(AppFont.content)
                     .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -210,7 +184,7 @@ struct ActionsMenuView: View {
                 if !action.shortcutKeys.isEmpty {
                     HStack(spacing: 3) {
                         ForEach(Array(action.shortcutKeys.enumerated()), id: \.offset) { _, key in
-                            HistoryKeycapView(text: key)
+                            Keycap(text: key)
                         }
                     }
                 }
@@ -219,10 +193,10 @@ struct ActionsMenuView: View {
             .frame(height: 32)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                     .fill(index == model.selectedActionIndex ? AppTheme.selectionFill : Color.clear)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("history.action.\(action.id)")
@@ -243,10 +217,10 @@ struct ActionsMenuView: View {
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 17, height: 17)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous))
         } else {
             Image(systemName: action.systemImage)
-                .font(.system(size: 13.5, weight: .regular))
+                .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(action.isDestructive ? AppTheme.danger : AppTheme.text)
         }
     }
@@ -266,13 +240,13 @@ struct TypeFilterMenuView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: symbolName(for: filter))
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .frame(width: 16)
                             .foregroundStyle(AppTheme.textSoft)
                             .accessibilityHidden(true)
 
                         Text(titleProvider(filter))
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(AppFont.row)
                             .foregroundStyle(AppTheme.text)
                             .lineLimit(1)
 
@@ -280,7 +254,7 @@ struct TypeFilterMenuView: View {
 
                         if filter == model.selectedFilter {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(AppTheme.accent)
                                 .accessibilityHidden(true)
                         }
@@ -289,7 +263,7 @@ struct TypeFilterMenuView: View {
                     .frame(height: 28)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
                             .fill(index == model.selectedFilterIndex ? AppTheme.selectionFill : Color.clear)
                     )
                     .contentShape(Rectangle())
@@ -310,12 +284,12 @@ struct TypeFilterMenuView: View {
         .padding(6)
         .frame(width: 186)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                 .fill(AppTheme.menuBackdrop)
         )
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: AppRadius.preview, style: .continuous)
                 .stroke(AppTheme.floatingPillBorder, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.20), radius: 16, y: 8)

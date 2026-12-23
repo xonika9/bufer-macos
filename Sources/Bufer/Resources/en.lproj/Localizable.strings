@@ -160,6 +160,7 @@
 "settings.tracking.pauseDetail" = "New copies are not saved while tracking is paused.";
 
 "settings.shortcut.section" = "Global Shortcut";
+"settings.shortcut.sidebar" = "Shortcut";
 "settings.shortcut.record" = "Record Shortcut";
 "settings.shortcut.recording" = "Press keys…";
 "settings.shortcut.recordingHint" = "Press a combination with ⌘, ⌃, or ⌥. Esc cancels.";
@@ -175,6 +176,7 @@
 "settings.shortcut.recorderAccessibility" = "Shortcut recorder";
 
 "settings.excluded.section" = "Excluded Applications";
+"settings.excluded.sidebar" = "Exclusions";
 "settings.excluded.footer" = "Copies from these apps are not saved to history.";
 "settings.excluded.add" = "Add…";
 "settings.excluded.remove" = "Remove";
@@ -246,6 +248,7 @@
 "settings.updates.failedTitle" = "Update Check Failed";
 
 "settings.footer.quit" = "Quit Bufer";
+"settings.footer.quitShort" = "Quit";
 
 /* Menu bar tooltip and right-click menu */
 

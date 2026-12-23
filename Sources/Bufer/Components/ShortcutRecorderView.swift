@@ -37,13 +37,13 @@ struct ShortcutRecorderView: View {
 
             if let rejectionMessage = session.rejectionMessage {
                 Text(rejectionMessage)
-                    .font(.system(size: 10))
+                    .font(AppFont.helper)
                     .foregroundStyle(AppTheme.warning)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             } else if session.isRecording {
                 Text(text("settings.shortcut.recordingHint", "Press a combination with ⌘, ⌃, or ⌥. Esc cancels."))
-                    .font(.system(size: 10))
+                    .font(AppFont.helper)
                     .foregroundStyle(AppTheme.textFaint)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
@@ -76,7 +76,7 @@ struct ShortcutRecorderView: View {
             }
             .padding(.horizontal, 2)
         }
-        .buttonStyle(PopoverSecondaryButtonStyle())
+        .buttonStyle(AppButtonStyle(.secondary))
         .background(
             RecorderAnchorView { view in
                 session.anchorView = view
@@ -84,7 +84,7 @@ struct ShortcutRecorderView: View {
         )
         .overlay {
             if session.isRecording {
-                RoundedRectangle(cornerRadius: 7)
+                RoundedRectangle(cornerRadius: AppRadius.control)
                     .stroke(AppTheme.accent, lineWidth: 1.5)
             }
         }
@@ -101,7 +101,7 @@ struct ShortcutRecorderView: View {
             session.stop()
             onReset()
         }
-        .buttonStyle(PopoverSecondaryButtonStyle())
+        .buttonStyle(AppButtonStyle(.secondary))
         .help(text("settings.shortcut.resetHint", "Restore ⌥V"))
         .accessibilityIdentifier("settings.resetShortcut")
         .accessibilityLabel(Text(text("settings.shortcut.reset", "Reset")))

@@ -160,6 +160,7 @@
 "settings.tracking.pauseDetail" = "Новые копии не сохраняются, пока отслеживание приостановлено.";
 
 "settings.shortcut.section" = "Глобальная комбинация";
+"settings.shortcut.sidebar" = "Комбинация";
 "settings.shortcut.record" = "Записать комбинацию";
 "settings.shortcut.recording" = "Нажмите комбинацию…";
 "settings.shortcut.recordingHint" = "Нажмите сочетание с ⌘, ⌃ или ⌥. Esc — отмена.";
@@ -175,6 +176,7 @@
 "settings.shortcut.recorderAccessibility" = "Поле записи комбинации";
 
 "settings.excluded.section" = "Исключённые приложения";
+"settings.excluded.sidebar" = "Исключения";
 "settings.excluded.footer" = "Копии из этих приложений не попадают в историю.";
 "settings.excluded.add" = "Добавить…";
 "settings.excluded.remove" = "Удалить";
@@ -246,6 +248,7 @@
 "settings.updates.failedTitle" = "Не удалось проверить обновления";
 
 "settings.footer.quit" = "Завершить Bufer";
+"settings.footer.quitShort" = "Выход";
 
 /* Подсказка в строке меню и контекстное меню */
 

@@ -5,6 +5,7 @@ import SwiftUI
 struct ClipboardHistoryView: View {
     let model: HistoryViewModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAppPillHovering = false
     @State private var isFilterHovering = false
 
@@ -37,7 +38,7 @@ struct ClipboardHistoryView: View {
                 TypeFilterMenuView(model: model, titleProvider: filterTitle(_:))
                     .padding(.top, 46)
                     .padding(.trailing, 16)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                    .transition(overlayTransition(.scale(scale: 0.97, anchor: .topTrailing)))
             }
         }
         .overlay {
@@ -54,7 +55,7 @@ struct ClipboardHistoryView: View {
                 ActionsMenuView(model: model)
                     .padding(.trailing, 14)
                     .padding(.bottom, 58)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
+                    .transition(overlayTransition(.scale(scale: 0.97, anchor: .bottomTrailing)))
             }
         }
         .overlay {
@@ -118,7 +119,7 @@ struct ClipboardHistoryView: View {
         .overlay(alignment: .bottom) {
             if let message = model.statusBannerMessage {
                 Text(message)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(AppFont.caption)
                     .foregroundStyle(AppTheme.text)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -129,7 +130,7 @@ struct ClipboardHistoryView: View {
                     )
                     .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                     .padding(.bottom, 58)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .transition(overlayTransition(.move(edge: .bottom)))
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("history.statusBanner")
             }
@@ -150,7 +151,7 @@ struct ClipboardHistoryView: View {
         HStack(spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14.5, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(AppTheme.textFaint)
                     .accessibilityHidden(true)
 
@@ -205,7 +206,7 @@ struct ClipboardHistoryView: View {
                 Text(filterTitle(model.selectedFilter))
                     .font(.system(size: 13, weight: isFilterActive ? .medium : .regular))
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(isFilterActive ? AppTheme.accent : AppTheme.textFaint)
                     .accessibilityHidden(true)
             }
@@ -213,7 +214,7 @@ struct ClipboardHistoryView: View {
             .padding(.horizontal, 8)
             .frame(height: 28)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
                     .fill(
                         isFilterActive
                             ? AppTheme.accentSoft
@@ -221,10 +222,10 @@ struct ClipboardHistoryView: View {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
                     .stroke(isFilterActive ? AppTheme.accent.opacity(0.25) : Color.clear, lineWidth: 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous))
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
@@ -265,7 +266,7 @@ struct ClipboardHistoryView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(AppTheme.text)
             Text(detail)
-                .font(.system(size: 12))
+                .font(AppFont.body)
                 .foregroundStyle(AppTheme.textSoft)
                 .multilineTextAlignment(.center)
             if !isEmptyHistory {
@@ -278,10 +279,10 @@ struct ClipboardHistoryView: View {
                         .padding(.horizontal, 12)
                         .frame(height: 28)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
                                 .fill(AppTheme.accentSoft)
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -345,7 +346,7 @@ struct ClipboardHistoryView: View {
                 guard let selectedID = model.selectedItemID else {
                     return
                 }
-                withAnimation(.easeInOut(duration: 0.12)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.12)) {
                     proxy.scrollTo(selectedID, anchor: nil)
                 }
             }
@@ -378,7 +379,7 @@ struct ClipboardHistoryView: View {
             }
         } header: {
             Text(HistoryFormatting.sectionTitle(for: section.kind))
-                .font(.system(size: 11.5, weight: .medium))
+                .font(AppFont.caption)
                 .foregroundStyle(AppTheme.textFaint)
                 .padding(.horizontal, 10)
                 .padding(.top, 6)
@@ -433,18 +434,18 @@ struct ClipboardHistoryView: View {
             model.openSettings()
         } label: {
             HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.keycap, style: .continuous)
                     .fill(AppTheme.appBadge)
                     .frame(width: 20, height: 20)
                     .overlay(
                         Image(systemName: "clipboard")
-                            .font(.system(size: 10.5, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Color.white)
                     )
                     .accessibilityHidden(true)
 
                 Text(appLocalized("settings.appName", fallback: "Bufer"))
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(AppFont.row)
                     .foregroundStyle(AppTheme.text)
             }
             .padding(.horizontal, 11)
@@ -480,17 +481,16 @@ struct ClipboardHistoryView: View {
             } label: {
                 HStack(spacing: 7) {
                     Text(model.primaryActionTitle)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(AppFont.row)
                         .foregroundStyle(AppTheme.text)
                         .lineLimit(1)
-                    HistoryKeycapView(text: "↵")
+                    Keycap(text: "↵")
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 6)
                 .frame(height: 36)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PillSegmentButtonStyle())
             .disabled(model.selectedItem == nil)
             .opacity(model.selectedItem == nil ? 0.5 : 1)
             .help(model.primaryActionHelp)
@@ -502,19 +502,18 @@ struct ClipboardHistoryView: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(appLocalized("history.action.actions", fallback: "Actions"))
-                        .font(.system(size: 12.5, weight: .regular))
+                        .font(AppFont.body)
                         .foregroundStyle(AppTheme.textSoft)
                     HStack(spacing: 3) {
-                        HistoryKeycapView(text: "⌘")
-                        HistoryKeycapView(text: "K")
+                        Keycap(text: "⌘")
+                        Keycap(text: "K")
                     }
                 }
                 .padding(.leading, 6)
                 .padding(.trailing, 10)
                 .frame(height: 36)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PillSegmentButtonStyle())
             .disabled(!hasActions)
             .opacity(hasActions ? 1 : 0.5)
             .accessibilityIdentifier("history.actionsButton")
@@ -528,6 +527,11 @@ struct ClipboardHistoryView: View {
     }
 
     // MARK: - Helpers
+
+    /// Reduce Motion keeps the fade and drops the scale or slide.
+    private func overlayTransition(_ movement: AnyTransition) -> AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: movement)
+    }
 
     private func filterTitle(_ filter: ClipboardFilterType) -> String {
         let fallback: String
@@ -548,5 +552,37 @@ struct ClipboardHistoryView: View {
             fallback = "Colors"
         }
         return appLocalized("history.filter.\(filter.rawValue)", fallback: fallback)
+    }
+}
+
+/// A segment of the glass action pill: the whole height is clickable, the wash stays inset.
+private struct PillSegmentButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        StyleBody(configuration: configuration)
+    }
+
+    private struct StyleBody: View {
+        let configuration: ButtonStyleConfiguration
+
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .background {
+                    Capsule()
+                        .fill(wash)
+                        .padding(4)
+                }
+                .contentShape(Rectangle())
+                .pointerStyle(isEnabled ? .link : nil)
+                .onHover { isHovering = $0 }
+        }
+
+        private var wash: Color {
+            guard isEnabled else { return .clear }
+            if configuration.isPressed { return AppTheme.pressedTint }
+            return isHovering ? AppTheme.hoverTint : .clear
+        }
     }
 }

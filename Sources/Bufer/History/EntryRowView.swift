@@ -22,7 +22,7 @@ struct EntryRowView: View {
                     .accessibilityHidden(true)
 
                 Text(title)
-                    .font(.system(size: 13, weight: .regular))
+                    .font(AppFont.content)
                     .foregroundStyle(AppTheme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -30,7 +30,7 @@ struct EntryRowView: View {
 
                 if item.isPinned {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AppTheme.textFaint)
                         .accessibilityHidden(true)
                 }
@@ -39,10 +39,10 @@ struct EntryRowView: View {
             .frame(height: 38)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
                     .fill(backgroundColor)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in
@@ -81,7 +81,7 @@ struct EntryRowView: View {
         switch item.type {
         case .text:
             Image(systemName: "doc.text")
-                .font(.system(size: 14.5, weight: .regular))
+                .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(AppTheme.textSoft)
                 .frame(width: 20, height: 20)
         case .link:
@@ -91,16 +91,16 @@ struct EntryRowView: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fill)
                     .frame(width: 20, height: 20)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: AppRadius.keycap, style: .continuous))
             } else {
                 Image(systemName: "link")
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(AppTheme.textSoft)
                     .frame(width: 20, height: 20)
             }
         case .email:
             Image(systemName: "at")
-                .font(.system(size: 13.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(AppTheme.textSoft)
                 .frame(width: 20, height: 20)
         case .image:
@@ -110,9 +110,9 @@ struct EntryRowView: View {
                     .interpolation(.medium)
                     .aspectRatio(contentMode: .fill)
                     .frame(width: 20, height: 20)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous)
                             .stroke(AppTheme.hairline, lineWidth: 1)
                     )
             } else {
@@ -141,10 +141,10 @@ struct EntryRowView: View {
 
     private var colorSwatch: some View {
         ColorSwatchFill(payload: item.color, tileSize: 4.5)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous))
             .frame(width: 18, height: 18)
             .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                RoundedRectangle(cornerRadius: AppRadius.thumbnail, style: .continuous)
                     .stroke(AppTheme.lineStrong.opacity(0.8), lineWidth: 1)
             )
             .frame(width: 20, height: 20)
