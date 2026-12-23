@@ -193,7 +193,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             hasTransientAssetFailure: !Task.isCancelled
                 && (previewImage.isTransientFailure || favicon.isTransientFailure)
         )
-        return result.isEmpty ? nil : result
+        return (result.isEmpty && !result.hasTransientAssetFailure) ? nil : result
     }
 
     private enum AssetOutcome: Sendable {

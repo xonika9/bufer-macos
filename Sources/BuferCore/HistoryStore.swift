@@ -749,9 +749,10 @@ public final class HistoryStore: @unchecked Sendable {
                 let previousItems = storedItems
                 let previousItem = existing
                 var updated = existing
-                var partialRetryCount: Int?
-                if hasTransientAssetFailure {
-                    let previous = existing.linkMetadata
+                let previous = existing.linkMetadata
+                let preservePreviousAssets = hasTransientAssetFailure || (previous?.isAwaitingPartialRetry == true)
+                let resolvedTitle = cleanedTitle ?? (preservePreviousAssets ? previous?.pageTitle : nil)
+                if preservePreviousAssets {
                     if previewFilename == nil,
                        let filename = previous?.previewImageFilename,
                        blobExistsAsRegularFile(named: filename, maxBytes: BuferConstants.maxLinkPreviewImageBytes) {
@@ -762,13 +763,12 @@ public final class HistoryStore: @unchecked Sendable {
                        blobExistsAsRegularFile(named: filename, maxBytes: BuferConstants.maxFaviconBytes) {
                         faviconFilename = filename
                     }
-                    partialRetryCount = min(
-                        (previous?.partialRetryCount ?? 0) + 1,
-                        LinkPreviewMetadata.maxPartialRetries
-                    )
                 }
+                let partialRetryCount: Int? = hasTransientAssetFailure
+                    ? min((previous?.partialRetryCount ?? 0) + 1, LinkPreviewMetadata.maxPartialRetries)
+                    : nil
                 updated.linkMetadata = LinkPreviewMetadata(
-                    pageTitle: cleanedTitle,
+                    pageTitle: resolvedTitle,
                     previewImageFilename: previewFilename,
                     faviconFilename: faviconFilename,
                     fetchedAt: fetchedAt,

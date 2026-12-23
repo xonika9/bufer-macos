@@ -1246,6 +1246,29 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
             resolveHostAddresses: { $0 == "cdn.example.com" ? [] : ["93.184.216.34"] }
         )
         XCTAssertTrue(unresolvedRedirect.hasTransientAssetFailure)
+
+        // A title-less page whose assets fail transiently must still report the failure
+        // so callers persist retry state instead of retrying forever.
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.path {
+            case "/page":
+                let html = #"<html><head><meta property="og:image" content="https://img.example.com/og.png"></head></html>"#
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [Data(html.utf8)])
+            default:
+                return .response(statusCode: 503, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+        let titlelessFetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+        let fetchedTitleless = await titlelessFetcher.fetchMetadata(for: Self.assetPageURL)
+        let titleless = try XCTUnwrap(fetchedTitleless)
+        XCTAssertTrue(titleless.isEmpty)
+        XCTAssertTrue(titleless.hasTransientAssetFailure)
     }
 
     func testFaviconFallbackSuccessHidesTransientCandidateFailure() async throws {

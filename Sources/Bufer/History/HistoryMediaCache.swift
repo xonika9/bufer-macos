@@ -102,6 +102,7 @@ final class HistoryMediaCache {
     private var appIconCache: [String: NSImage?] = [:]
     private var fileIconCache: [String: NSImage?] = [:]
     private var fileTextPreviewCache: [UUID: FileTextPreview] = [:]
+    private var previewLogicalSizes: [UUID: CGSize] = [:]
     private(set) var pruneCount: Int = 0
 
     init(
@@ -158,6 +159,7 @@ final class HistoryMediaCache {
         }
 
         fileTextPreviewCache = fileTextPreviewCache.filter { validIDs.contains($0.key) }
+        previewLogicalSizes = previewLogicalSizes.filter { validIDs.contains($0.key) }
         appIconCache = appIconCache.filter { validBundleIDs.contains($0.key) }
         fileIconCache = fileIconCache.filter { validFilePaths.contains($0.key) }
 
@@ -197,6 +199,7 @@ final class HistoryMediaCache {
         thumbnailCache.removeAll()
         linkFaviconCache.removeAll()
         let interruptedLoad = releaseLargeImages()
+        previewLogicalSizes.removeAll()
         appIconCache.removeAll()
         fileIconCache.removeAll()
         return interruptedLoad
@@ -234,7 +237,7 @@ final class HistoryMediaCache {
         return image
     }
 
-    func thumbnailImage(for item: ClipboardItem) -> NSImage? {
+    private func cachedOrStoredThumbnailImage(for item: ClipboardItem) -> NSImage? {
         if let cached = thumbnailCache.image(for: item.id) {
             return cached
         }
@@ -243,6 +246,13 @@ final class HistoryMediaCache {
             let cost = Self.decodedByteCost(from: thumbnailData, fallbackImage: image)
             thumbnailCache.insert(image, for: item.id, cost: cost)
             return image
+        }
+        return nil
+    }
+
+    func thumbnailImage(for item: ClipboardItem) -> NSImage? {
+        if let cachedOrStored = cachedOrStoredThumbnailImage(for: item) {
+            return cachedOrStored
         }
         guard let imageData = store.readImageData(for: item),
               let fallback = Self.downsampledThumbnailImage(
@@ -255,8 +265,8 @@ final class HistoryMediaCache {
         return fallback.image
     }
 
-    /// Returns the decoded preview, or the thumbnail while a background decode is running.
-    /// `nil` means that the image cannot be shown.
+    /// Returns the decoded preview, or a cached/stored thumbnail while a background decode runs.
+    /// Never decodes the original image synchronously on the main actor.
     func imagePreview(for item: ClipboardItem) -> EntryImagePreview? {
         if let cached = fullImageCache.image(for: item.id) {
             return EntryImagePreview(image: cached, displaySize: cached.size, isThumbnailFallback: false)
@@ -265,13 +275,18 @@ final class HistoryMediaCache {
             return nil
         }
         startImagePreviewLoad(for: item)
-        return thumbnailImage(for: item).map {
+        return cachedOrStoredThumbnailImage(for: item).map {
             EntryImagePreview(
                 image: $0,
-                displaySize: CGSize(width: metadata.width, height: metadata.height),
+                displaySize: previewLogicalSizes[item.id]
+                    ?? CGSize(width: metadata.width, height: metadata.height),
                 isThumbnailFallback: true
             )
         }
+    }
+
+    func isLoadingImagePreview(for id: UUID) -> Bool {
+        imagePreviewLoads[id] != nil
     }
 
     func imagePreviewTask(for id: UUID) -> Task<Void, Never>? {
@@ -323,6 +338,7 @@ final class HistoryMediaCache {
             rep.size = decoded.logicalSize
             let image = NSImage(size: decoded.logicalSize)
             image.addRepresentation(rep)
+            previewLogicalSizes[id] = decoded.logicalSize
             // `NSCache` evicts an entry immediately when its cost alone exceeds the total limit.
             fullImageCache.insert(image, for: id, cost: min(cost, fullImageCache.totalCostLimit))
         } else {

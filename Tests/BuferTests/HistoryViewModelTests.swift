@@ -1184,6 +1184,67 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testImagePreviewWithoutThumbnailDoesNotDecodeOriginalSynchronouslyAndRemembersRetinaLogicalSize() async throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+
+        // 1. Missing thumbnail blob: imagePreview returns nil while background decode runs
+        // instead of synchronously reading and downsampling the full original on MainActor.
+        let noThumbItem = try recordImage(width: 64, height: 40, source: nil, at: date(14, 0), in: store)
+        let thumbURL = directory.appendingPathComponent("blobs", isDirectory: true)
+            .appendingPathComponent(try XCTUnwrap(noThumbItem.image?.thumbnailFilename))
+        try FileManager.default.removeItem(at: thumbURL)
+
+        let decoder = GatedPreviewDecoder()
+        let cache = HistoryMediaCache(store: store, previewDecoder: decoder.decode)
+        XCTAssertNil(cache.imagePreview(for: noThumbItem))
+        XCTAssertTrue(cache.isLoadingImagePreview(for: noThumbItem.id))
+        XCTAssertEqual(cache.cachedThumbnailCount, 0)
+        let task = try XCTUnwrap(cache.imagePreviewTask(for: noThumbItem.id))
+        decoder.open()
+        await task.value
+        XCTAssertFalse(cache.isLoadingImagePreview(for: noThumbItem.id))
+        XCTAssertEqual(decoder.ranOnMainThread, [false])
+        XCTAssertEqual(cache.imagePreview(for: noThumbItem)?.isThumbnailFallback, false)
+
+        // 2. Retina (144 DPI) image: logical displaySize is remembered across releaseLargeImages().
+        let baseCG = try XCTUnwrap(
+            HistoryMediaCache.decodeImagePreview(from: makeTestPNG(width: 48, height: 20))?.cgImage
+        )
+        let retinaPNG = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(retinaPNG, "public.png" as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(
+            destination,
+            baseCG,
+            [kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144] as CFDictionary
+        )
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let retinaItem = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(imageData: retinaPNG as Data, imageIsPNG: true),
+                config: .default,
+                now: date(14, 1)
+            )
+        )
+
+        let liveCache = HistoryMediaCache(store: store)
+        _ = liveCache.imagePreview(for: retinaItem)
+        await liveCache.imagePreviewTask(for: retinaItem.id)?.value
+        let loadedRetina = try XCTUnwrap(liveCache.imagePreview(for: retinaItem))
+        XCTAssertEqual(loadedRetina.displaySize.width, 24, accuracy: 0.05)
+        XCTAssertEqual(loadedRetina.displaySize.height, 10, accuracy: 0.05)
+
+        liveCache.releaseLargeImages()
+        let fallbackRetina = try XCTUnwrap(liveCache.imagePreview(for: retinaItem))
+        XCTAssertTrue(fallbackRetina.isThumbnailFallback)
+        XCTAssertEqual(fallbackRetina.displaySize.width, 24, accuracy: 0.05)
+        XCTAssertEqual(fallbackRetina.displaySize.height, 10, accuracy: 0.05)
+        await liveCache.imagePreviewTask(for: retinaItem.id)?.value
+    }
+
+    @MainActor
     func testCancelledImagePreviewDecodesNeverReachCacheOrObservers() async throws {
         let store = HistoryStore(directoryURL: try makeDirectory())
         let item = try recordImage(width: 40, height: 30, source: nil, at: date(14, 0), in: store)
@@ -2757,6 +2818,44 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             await viewModel.flushPendingLinkMetadataFetches()
             XCTAssertEqual(fetcher.requestedURLs.count, expectedCount)
             XCTAssertEqual(viewModel.selectedItem?.linkMetadata?.partialRetryCount, expectedCount)
+        }
+    }
+
+    @MainActor
+    func testPartialLinkMetadataRetryStillCapsWhenEmptyOrPageGoesOffline() async throws {
+        let directory = try makeDirectory()
+        var currentNow = dayDate(day: 19, hour: 16, minute: 0)
+        let fetcher = ConditionalLinkMetadataFetcher(enabled: true) { _ in
+            LinkMetadataResult(
+                pageTitle: nil,
+                previewImageData: nil,
+                faviconData: nil,
+                hasTransientAssetFailure: true
+            )
+        }
+        let viewModel = try makeHarness(
+            directory: directory,
+            linkMetadataFetcher: fetcher,
+            nowProvider: { currentNow }
+        ).viewModel
+        let link = try recordLink("https://example.com/empty-partial", source: nil, at: date(14, 0), in: viewModel.store)
+
+        // First attempt: empty metadata + transient asset failure must still record partialRetryCount = 1.
+        viewModel.reloadItems()
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(viewModel.selectedItem?.linkMetadata?.partialRetryCount, 1)
+
+        // Subsequent attempts: page itself fails (returns nil). Retries must still advance to cap and stop.
+        fetcher.isEnabled = false
+        for expectedCount in [2, 3, 3] {
+            currentNow = currentNow.addingTimeInterval(HistoryViewModel.linkMetadataRetryCooldown)
+            viewModel.reloadItems()
+            await viewModel.flushPendingLinkMetadataFetches()
+            XCTAssertEqual(fetcher.requestedURLs.count, expectedCount)
+            XCTAssertEqual(
+                viewModel.store.items.first(where: { $0.id == link.id })?.linkMetadata?.partialRetryCount,
+                expectedCount
+            )
         }
     }
 

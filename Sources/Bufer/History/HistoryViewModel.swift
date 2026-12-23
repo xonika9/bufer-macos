@@ -898,6 +898,7 @@ final class HistoryViewModel {
 
         attemptedLinkMetadataAt[item.id] = attemptDate
         let itemID = item.id
+        let wasAwaitingPartialRetry = item.linkMetadata?.isAwaitingPartialRetry == true
         let taskToken = UUID()
         let store = self.store
         let task = Task.detached(priority: .utility) { [weak self] in
@@ -907,7 +908,7 @@ final class HistoryViewModel {
                 return
             }
             var updatedItem: ClipboardItem?
-            if let fetched, !fetched.isEmpty {
+            if let fetched, !fetched.isEmpty || fetched.hasTransientAssetFailure {
                 let fetchedAt = await MainActor.run { self?.now() ?? Date() }
                 guard !Task.isCancelled else {
                     await self?.finishLinkMetadataTask(id: itemID, token: taskToken)
@@ -920,6 +921,21 @@ final class HistoryViewModel {
                     previewImageData: fetched.previewImageData,
                     faviconData: fetched.faviconData,
                     hasTransientAssetFailure: fetched.hasTransientAssetFailure,
+                    fetchedAt: fetchedAt
+                )
+            } else if wasAwaitingPartialRetry {
+                let fetchedAt = await MainActor.run { self?.now() ?? Date() }
+                guard !Task.isCancelled else {
+                    await self?.finishLinkMetadataTask(id: itemID, token: taskToken)
+                    return
+                }
+                updatedItem = try? store.updateLinkMetadata(
+                    id: itemID,
+                    expectedURLString: urlString,
+                    pageTitle: nil,
+                    previewImageData: nil,
+                    faviconData: nil,
+                    hasTransientAssetFailure: true,
                     fetchedAt: fetchedAt
                 )
             }
@@ -985,6 +1001,11 @@ final class HistoryViewModel {
     func imagePreview(for item: ClipboardItem) -> EntryImagePreview? {
         _ = imagePreviewRevision
         return mediaCache.imagePreview(for: item)
+    }
+
+    func isLoadingImagePreview(for item: ClipboardItem) -> Bool {
+        _ = imagePreviewRevision
+        return mediaCache.isLoadingImagePreview(for: item.id)
     }
 
     func imagePreviewTask(for id: UUID) -> Task<Void, Never>? {

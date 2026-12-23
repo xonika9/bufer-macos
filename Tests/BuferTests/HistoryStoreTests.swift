@@ -1447,6 +1447,33 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(settled.needsRefresh)
         XCTAssertNil(settled.previewImageFilename)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+
+        // During an active partial retry, completing the missing asset without re-sending
+        // the already-saved asset or title preserves the existing cached asset and title.
+        let savedPreview = try update(preview: makeTestPNG(width: 36, height: 20), favicon: nil, transient: true)
+        XCTAssertEqual(savedPreview.partialRetryCount, 1)
+        XCTAssertTrue(savedPreview.isAwaitingPartialRetry)
+        let savedPreviewFilename = try XCTUnwrap(savedPreview.previewImageFilename)
+
+        let completedPartial = try XCTUnwrap(
+            try store.updateLinkMetadata(
+                id: link.id,
+                pageTitle: nil,
+                previewImageData: nil,
+                faviconData: makeTestPNG(width: 16, height: 16),
+                hasTransientAssetFailure: false,
+                fetchedAt: fixedDate().addingTimeInterval(60)
+            )?.linkMetadata
+        )
+        XCTAssertNil(completedPartial.partialRetryCount)
+        XCTAssertFalse(completedPartial.needsRefresh)
+        XCTAssertEqual(completedPartial.pageTitle, "Page")
+        XCTAssertEqual(completedPartial.previewImageFilename, savedPreviewFilename)
+        XCTAssertNotNil(completedPartial.faviconFilename)
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: blobsDirectory)),
+            Set([savedPreviewFilename, completedPartial.faviconFilename].compactMap { $0 })
+        )
     }
 
     func testLinkPreviewMetadataDecodesWithoutPartialRetryCount() throws {

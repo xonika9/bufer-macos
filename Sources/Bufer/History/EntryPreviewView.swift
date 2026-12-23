@@ -242,6 +242,8 @@ struct EntryPreviewView: View {
                     displaySize: preview.displaySize,
                     accessibilityLabel: appLocalized("entry.imagePreview", fallback: "Image preview")
                 )
+            } else if model.isLoadingImagePreview(for: item) {
+                Color.clear
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "photo")

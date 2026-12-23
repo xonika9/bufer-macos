@@ -276,6 +276,8 @@ struct QuickLookOverlayView: View {
                     .aspectRatio(contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .padding(16)
+            } else if model.isLoadingImagePreview(for: item) {
+                Color.clear
             } else {
                 Text(appLocalized("entry.preview.unavailable", fallback: "Preview unavailable"))
                     .font(.system(size: 12))
