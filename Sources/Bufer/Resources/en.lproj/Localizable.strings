@@ -1,6 +1,5 @@
 /* Clipboard History panel */
 
-"history.title" = "Clipboard History";
 "history.searchPlaceholder" = "Type to filter entries…";
 "history.search.clear" = "Clear search";
 "history.filter.all" = "All Types";
@@ -50,7 +49,6 @@
 "entry.unknownSource" = "Unknown source";
 "entry.imagePreview" = "Image preview";
 "entry.pinned" = "Pinned";
-"entry.color.formats" = "Formats";
 "entry.color.copyFormat" = "Copy %@";
 "entry.file.path" = "Path";
 "entry.file.unavailable" = "File unavailable";
@@ -64,11 +62,6 @@
 "entry.preview.unavailable" = "Preview unavailable";
 "entry.link.url" = "URL";
 "entry.link.title" = "Title";
-"entry.link.scheme" = "Scheme";
-"entry.link.host" = "Host";
-"entry.link.path" = "Path";
-"entry.link.query" = "Query";
-"entry.link.fragment" = "Fragment";
 
 /* Actions menu */
 
@@ -151,23 +144,17 @@
 "confirm.clearHistory.message" = "All unpinned entries and their attachments will be removed. Pinned entries will stay.";
 "confirm.clearHistory.confirm" = "Clear";
 "confirm.cancel" = "Cancel";
-"alert.ok" = "OK";
 
 /* Settings */
 
 "settings.appName" = "Bufer";
 "settings.title" = "Settings";
-"settings.subtitle" = "Clipboard history in your menu bar";
-"settings.openHistory" = "Open History";
 "settings.backToHistory" = "History";
 "settings.backToHistoryHint" = "Return to clipboard history (Esc)";
 "settings.saveError" = "Couldn't save settings.";
 
-"settings.tracking.section" = "Tracking";
 "settings.tracking.saveHistory" = "Save Clipboard History";
 "settings.tracking.activeDetail" = "New copies are saved to history automatically.";
-"settings.tracking.pause" = "Pause Tracking";
-"settings.tracking.resume" = "Resume Tracking";
 "settings.tracking.paused" = "Tracking is paused";
 "settings.tracking.active" = "Tracking is active";
 "settings.tracking.pauseDetail" = "New copies are not saved while tracking is paused.";
@@ -199,7 +186,6 @@
 "settings.excluded.duplicate" = "This application is already in the list.";
 "settings.excluded.missingBundleIdentifier" = "Couldn't read a bundle identifier for this application.";
 
-"settings.permissions.section" = "Permissions";
 "settings.accessibility.title" = "Accessibility";
 "settings.accessibility.granted" = "Granted";
 "settings.accessibility.denied" = "Not Granted";
@@ -208,14 +194,9 @@
 "settings.accessibility.openSettings" = "Open System Settings";
 "settings.accessibility.refresh" = "Refresh";
 "settings.pasteboard.title" = "Pasteboard Access";
-"settings.pasteboard.allowed" = "Allowed";
 "settings.pasteboard.allowedDetail" = "Bufer can read new clipboard copies.";
-"settings.pasteboard.denied" = "Denied";
 "settings.pasteboard.deniedDetail" = "macOS is blocking pasteboard reads. Allow access in System Settings.";
-"settings.pasteboard.ask" = "Confirmation Required";
 "settings.pasteboard.askDetail" = "macOS will ask for permission each time you copy.";
-"settings.pasteboard.default" = "Waiting";
-"settings.pasteboard.defaultDetail" = "Access will be checked on the next copy.";
 "settings.pasteboard.openSettings" = "Open Access Settings";
 
 "settings.storage.section" = "Storage";
@@ -227,11 +208,11 @@
 "settings.storage.retention.ninetyDays" = "90 days";
 "settings.storage.retention.forever" = "Forever";
 "settings.storage.footer" = "Pinned entries are never removed. Images are saved up to 25 MB.";
-"settings.storage.imageLimitNote" = "Images are limited to 25 MB each.";
 "settings.storage.degradedTitle" = "History Storage Unavailable";
 "settings.storage.degradedDetail" = "Couldn't read or write the history file. Existing data was preserved and new changes aren't being saved.";
+"settings.storage.corruptBackupTitle" = "Clipboard History Was Damaged";
+"settings.storage.corruptBackupDetail" = "The damaged file was backed up beside history.json and a new history was started. This notice disappears once the backup is removed.";
 
-"settings.appearance.section" = "Appearance";
 "settings.appearance.system" = "System";
 "settings.appearance.light" = "Light";
 "settings.appearance.dark" = "Dark";
@@ -262,15 +243,8 @@
 "settings.updates.upToDateDetail" = "Bufer %@ is the latest version.";
 "settings.updates.availableTitle" = "Update Available";
 "settings.updates.availableDetail" = "Version %@ is ready to install.";
-"settings.updates.downloadingTitle" = "Downloading Update…";
-"settings.updates.installingTitle" = "Installing Update…";
 "settings.updates.failedTitle" = "Update Check Failed";
-"settings.updates.automaticChecks" = "Check for Updates Automatically";
-"settings.updates.lastChecked" = "Last checked: %@";
-"settings.updates.footer" = "Updates only use the network to download from GitHub.";
-"settings.updates.check" = "Check";
 
-"settings.footer.version" = "Version %@";
 "settings.footer.quit" = "Quit Bufer";
 
 /* Menu bar tooltip and right-click menu */

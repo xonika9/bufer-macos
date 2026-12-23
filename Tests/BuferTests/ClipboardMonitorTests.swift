@@ -59,6 +59,48 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertEqual(changes, 1)
     }
 
+    func testPollingTimerCapturesNewCopyWithoutManualPoll() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferMonitorTimer")
+        defer { removeTestDirectory(directory) }
+        let store = makeStore(in: directory)
+        let reader = FakePasteboardReader()
+        let monitor = makeMonitor(reader: reader, appProvider: TestFrontmostAppProvider(), store: store)
+        defer { monitor.stop() }
+        let captured = expectation(description: "Timer poll recorded the copy")
+        monitor.onItemsChanged = { captured.fulfill() }
+
+        monitor.start()
+        reader.snapshot = PasteboardSnapshot(plainText: "timer copy")
+        reader.changeCount = 1
+
+        await fulfillment(of: [captured], timeout: 5)
+        XCTAssertEqual(store.items.map(\.plainText), ["timer copy"])
+    }
+
+    func testSystemPasteboardReaderCapturesHTMLDataAndURLString() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let html = Data("<b>Bold</b>".utf8)
+        let item = NSPasteboardItem()
+        item.setData(html, forType: .html)
+        item.setString("https://example.com/page", forType: .URL)
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.writeObjects([item]))
+
+        let outcome = SystemPasteboardReader(pasteboard: pasteboard).readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false },
+            shouldIgnoreSourceBundleID: { _ in false }
+        )
+        guard case let .snapshot(snapshot) = outcome else {
+            return XCTFail("Expected a snapshot, got \(outcome)")
+        }
+        XCTAssertEqual(snapshot.htmlData, html)
+        XCTAssertEqual(snapshot.urlString, "https://example.com/page")
+        XCTAssertNil(snapshot.plainText)
+    }
+
     func testResumeSeedsChangeCountAndSkipsCopiesDuringPause() async throws {
         let directory = try makeTestDirectory(prefix: "BuferMonitorResume")
         defer { removeTestDirectory(directory) }

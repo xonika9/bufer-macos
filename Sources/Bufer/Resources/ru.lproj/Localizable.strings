@@ -1,6 +1,5 @@
 /* Панель истории буфера обмена */
 
-"history.title" = "История буфера обмена";
 "history.searchPlaceholder" = "Начните вводить для поиска…";
 "history.search.clear" = "Очистить поиск";
 "history.filter.all" = "Все типы";
@@ -50,7 +49,6 @@
 "entry.unknownSource" = "Неизвестный источник";
 "entry.imagePreview" = "Превью изображения";
 "entry.pinned" = "Закреплено";
-"entry.color.formats" = "Форматы";
 "entry.color.copyFormat" = "Копировать %@";
 "entry.file.path" = "Путь";
 "entry.file.unavailable" = "Файл недоступен";
@@ -64,11 +62,6 @@
 "entry.preview.unavailable" = "Превью недоступно";
 "entry.link.url" = "URL";
 "entry.link.title" = "Заголовок";
-"entry.link.scheme" = "Схема";
-"entry.link.host" = "Хост";
-"entry.link.path" = "Путь";
-"entry.link.query" = "Параметры";
-"entry.link.fragment" = "Фрагмент";
 
 /* Меню действий */
 
@@ -151,23 +144,17 @@
 "confirm.clearHistory.message" = "Все незакреплённые записи и их вложения будут удалены. Закреплённые записи останутся.";
 "confirm.clearHistory.confirm" = "Очистить";
 "confirm.cancel" = "Отмена";
-"alert.ok" = "ОК";
 
 /* Настройки */
 
 "settings.appName" = "Bufer";
 "settings.title" = "Настройки";
-"settings.subtitle" = "Буфер обмена в строке меню";
-"settings.openHistory" = "Открыть историю";
 "settings.backToHistory" = "История";
 "settings.backToHistoryHint" = "Вернуться к истории буфера (Esc)";
 "settings.saveError" = "Не удалось сохранить настройки.";
 
-"settings.tracking.section" = "Отслеживание";
 "settings.tracking.saveHistory" = "Сохранять историю буфера";
 "settings.tracking.activeDetail" = "Новые копии автоматически добавляются в историю.";
-"settings.tracking.pause" = "Приостановить отслеживание";
-"settings.tracking.resume" = "Возобновить отслеживание";
 "settings.tracking.paused" = "Отслеживание приостановлено";
 "settings.tracking.active" = "Отслеживание активно";
 "settings.tracking.pauseDetail" = "Новые копии не сохраняются, пока отслеживание приостановлено.";
@@ -199,7 +186,6 @@
 "settings.excluded.duplicate" = "Это приложение уже в списке.";
 "settings.excluded.missingBundleIdentifier" = "Не удалось определить идентификатор этого приложения.";
 
-"settings.permissions.section" = "Доступы";
 "settings.accessibility.title" = "Универсальный доступ";
 "settings.accessibility.granted" = "Разрешён";
 "settings.accessibility.denied" = "Не разрешён";
@@ -208,14 +194,9 @@
 "settings.accessibility.openSettings" = "Открыть системные настройки";
 "settings.accessibility.refresh" = "Обновить";
 "settings.pasteboard.title" = "Доступ к буферу обмена";
-"settings.pasteboard.allowed" = "Разрешён";
 "settings.pasteboard.allowedDetail" = "Bufer может читать новые копии из буфера обмена.";
-"settings.pasteboard.denied" = "Запрещён";
 "settings.pasteboard.deniedDetail" = "macOS запрещает приложению читать буфер обмена. Разрешите доступ в системных настройках.";
-"settings.pasteboard.ask" = "Требуется подтверждение";
 "settings.pasteboard.askDetail" = "macOS будет спрашивать разрешение при каждом копировании.";
-"settings.pasteboard.default" = "Ожидание";
-"settings.pasteboard.defaultDetail" = "Доступ будет запрошен при следующем копировании.";
 "settings.pasteboard.openSettings" = "Открыть настройки доступа";
 
 "settings.storage.section" = "Хранилище";
@@ -227,11 +208,11 @@
 "settings.storage.retention.ninetyDays" = "90 дней";
 "settings.storage.retention.forever" = "Бессрочно";
 "settings.storage.footer" = "Закреплённые записи не удаляются. Изображения сохраняются, если меньше 25 МБ.";
-"settings.storage.imageLimitNote" = "Максимальный размер изображения — 25 МБ.";
 "settings.storage.degradedTitle" = "Хранилище истории недоступно";
 "settings.storage.degradedDetail" = "Не удалось прочитать или записать файл истории. Существующие данные сохранены, новые изменения не записываются.";
+"settings.storage.corruptBackupTitle" = "История буфера была повреждена";
+"settings.storage.corruptBackupDetail" = "Копия повреждённого файла сохранена рядом с history.json, начата новая история. Уведомление исчезнет, когда копия будет удалена.";
 
-"settings.appearance.section" = "Оформление";
 "settings.appearance.system" = "Системное";
 "settings.appearance.light" = "Светлое";
 "settings.appearance.dark" = "Тёмное";
@@ -262,15 +243,8 @@
 "settings.updates.upToDateDetail" = "Bufer %@ — последняя доступная версия.";
 "settings.updates.availableTitle" = "Доступно обновление";
 "settings.updates.availableDetail" = "Версия %@ готова к установке.";
-"settings.updates.downloadingTitle" = "Загружаю обновление…";
-"settings.updates.installingTitle" = "Устанавливаю обновление…";
 "settings.updates.failedTitle" = "Не удалось проверить обновления";
-"settings.updates.automaticChecks" = "Автоматически проверять обновления";
-"settings.updates.lastChecked" = "Последняя проверка: %@";
-"settings.updates.footer" = "Обновления используют сеть только для загрузки с GitHub.";
-"settings.updates.check" = "Проверить";
 
-"settings.footer.version" = "Версия %@";
 "settings.footer.quit" = "Завершить Bufer";
 
 /* Подсказка в строке меню и контекстное меню */

@@ -91,6 +91,38 @@ def write_executable(path, text):
     path.chmod(0o755)
 
 
+GUARD_FIXTURE_SOURCES = (
+    "Sources/Bufer/main.swift",
+    "Sources/Bufer/App/AppDelegate.swift",
+    "Sources/Bufer/History/CodeDetector.swift",
+    "Sources/Bufer/History/EntryPreviewView.swift",
+    "Sources/Bufer/History/HistoryActionCatalog.swift",
+    "Sources/Bufer/History/HistoryFormatting.swift",
+    "Sources/Bufer/History/HistoryMediaCache.swift",
+    "Sources/Bufer/History/HistoryOverlaysView.swift",
+    "Sources/Bufer/History/HistoryViewModel.swift",
+    "Sources/Bufer/System/ClipboardMonitor.swift",
+    "Sources/Bufer/System/LinkHTMLParser.swift",
+    "Sources/Bufer/System/LinkMetadataFetcher.swift",
+    "Sources/Bufer/System/PasteDispatcher.swift",
+    "Sources/Bufer/System/SystemServices.swift",
+    "Sources/Bufer/System/VisionImageExtractor.swift",
+    "Sources/BuferCore/BuferConfig.swift",
+    "Sources/BuferCore/BuferConstants.swift",
+    "Sources/BuferCore/BuferPrivateStorage.swift",
+    "Sources/BuferCore/ContentClassifier.swift",
+    "Sources/BuferCore/HistoryStore.swift",
+    "Sources/BuferCore/PrivacyFilter.swift",
+    "Sources/BuferCore/RichTextExtractor.swift",
+)
+
+# Like the real tool, -quiet closes both output streams.
+FAKE_HDIUTIL_QUIET = '''if (( ${@[(Ie)-quiet]} )); then
+  exec >/dev/null 2>&1
+fi
+'''
+
+
 def env_with_path(*bins, **extra):
     path = os.pathsep.join([*map(str, bins), os.environ["PATH"]])
     return dict(os.environ, PATH=path, **extra)
@@ -201,31 +233,13 @@ class ReleaseScriptTests(unittest.TestCase):
         )
         (resources / "Bufer.icns").write_bytes(b"fixture icon\n")
         write_localization_tables(resources)
-        guard_dir = self.root / "Sources/Bufer/System"
-        guard_dir.mkdir(parents=True)
-        (guard_dir / "ClipboardMonitor.swift").write_text("// fixture monitor\n")
-        (guard_dir / "PasteDispatcher.swift").write_text("// fixture dispatcher\n")
-        (guard_dir / "LinkMetadataFetcher.swift").write_text("// fixture fetcher using URLSession\n")
-        (guard_dir / "LinkHTMLParser.swift").write_text("// fixture parser\n")
-        (guard_dir / "VisionImageExtractor.swift").write_text("// fixture extractor\n")
-        (guard_dir / "SystemServices.swift").write_text("// fixture services\n")
-        app_dir = self.root / "Sources/Bufer/App"
-        app_dir.mkdir(parents=True)
-        (app_dir / "AppDelegate.swift").write_text("// fixture delegate\n")
-        history_dir = self.root / "Sources/Bufer/History"
-        history_dir.mkdir(parents=True)
-        (history_dir / "HistoryViewModel.swift").write_text("// fixture view model\n")
-        (history_dir / "HistoryMediaCache.swift").write_text("// fixture media cache\n")
-        (history_dir / "HistoryActionCatalog.swift").write_text("// fixture action catalog\n")
-        core_dir = self.root / "Sources/BuferCore"
-        core_dir.mkdir(parents=True)
-        (core_dir / "HistoryStore.swift").write_text("// fixture store\n")
-        (core_dir / "ContentClassifier.swift").write_text("// fixture classifier\n")
-        (core_dir / "BuferConfig.swift").write_text("// fixture config\n")
-        (core_dir / "BuferConstants.swift").write_text("// fixture constants\n")
-        (core_dir / "BuferPrivateStorage.swift").write_text("// fixture private storage\n")
-        (core_dir / "RichTextExtractor.swift").write_text("// fixture rich text extractor\n")
-        (core_dir / "PrivacyFilter.swift").write_text("// fixture privacy filter\n")
+        for relative in GUARD_FIXTURE_SOURCES:
+            source = self.root / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text("// fixture source\n")
+        (self.root / "Sources/Bufer/System/LinkMetadataFetcher.swift").write_text(
+            "// fixture fetcher using URLSession\n"
+        )
         self.info_plist = resources / "Bufer-Info.plist"
         self.tools = self.root / ".build/artifacts/sparkle/Sparkle/bin"
         self.tools.mkdir(parents=True)
@@ -640,6 +654,43 @@ class ReleaseScriptTests(unittest.TestCase):
                     self.assertIn(relative, result.stderr)
                     self.assertIn(token, result.stderr)
                     self.assertFalse(build_marker.exists())
+
+    def test_release_checks_logging_guard_covers_unlisted_sources_and_fails_closed(self):
+        env, build_marker = self.prepare_guard_fixture()
+        future = self.root / "Sources/Bufer/Future/NewlyExtracted.swift"
+        future.parent.mkdir()
+        outside = self.root / "outside.swift"
+        outside.write_text('func leak() { print("fixture") }\n')
+
+        def assert_rejected(message):
+            result = self.run_script("release-checks.sh", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(build_marker.exists())
+
+        with self.subTest("file no list mentions"):
+            future.write_text('// fixture\nfunc leak() { print("fixture") }\n')
+            assert_rejected(
+                "Forbidden logging call 'print(' in Sources/Bufer/Future/NewlyExtracted.swift:2"
+            )
+        with self.subTest("NUL byte does not hide a Swift file"):
+            future.write_bytes(b'// \x00\nfunc leak() { print("fixture") }\n')
+            assert_rejected("Forbidden logging call")
+        with self.subTest("unreadable file"):
+            future.write_text("// fixture\n")
+            future.chmod(0)
+            assert_rejected("NewlyExtracted.swift")
+        future.unlink()
+        with self.subTest("symlinked file"):
+            future.symlink_to(outside)
+            assert_rejected(
+                "Sources must not contain symlinks: Sources/Bufer/Future/NewlyExtracted.swift"
+            )
+            future.unlink()
+        with self.subTest("no Swift files"):
+            for source in (self.root / "Sources").rglob("*.swift"):
+                source.unlink()
+            assert_rejected("Sources directory contains no Swift files")
 
     def test_release_script_test_failure_blocks_continuation(self):
         env, build_marker = self.prepare_guard_fixture()
@@ -1063,7 +1114,7 @@ print -r -- fixture-disk-image > "$dmg_path"
         write_executable(
             fake_bin / "hdiutil",
             f'''#!/bin/zsh
-{marker_line}if [[ "$1" == "create" ]]; then
+{FAKE_HDIUTIL_QUIET}{marker_line}if [[ "$1" == "create" ]]; then
   printf '%s' '{TEST_MESSAGE}' > "${{@: -1}}"
   exit 0
 fi
@@ -1396,14 +1447,16 @@ exec /bin/mv "$@"
             write_executable(
                 retry_bin / "hdiutil",
                 f'''#!/bin/zsh
-if [[ "$1" == "create" ]]; then
+{FAKE_HDIUTIL_QUIET}if [[ "$1" == "create" ]]; then
   count=0
   [[ -f "{attempts_file}" ]] && count=$(<"{attempts_file}")
   count=$(( count + 1 ))
   print -r -- "$count" > "{attempts_file}"
   if (( count < 3 )); then
     print -r -- "partial" > "${{@: -1}}"
-    print -u2 "hdiutil: create failed - Resource busy"
+    # hdiutil localizes the message by system language; only -verbose adds errno.
+    (( ${{@[(Ie)-verbose]}} )) && print -u2 "hdiutil: create: returning 16"
+    print -u2 "hdiutil: create failed - Ресурс занят"
     exit 1
   fi
   printf '%s' '{TEST_MESSAGE}' > "${{@: -1}}"
@@ -1431,7 +1484,7 @@ exit 1
             write_executable(
                 busy_bin / "hdiutil",
                 f'''#!/bin/zsh
-if [[ "$1" == "create" ]]; then
+{FAKE_HDIUTIL_QUIET}if [[ "$1" == "create" ]]; then
   count=0
   [[ -f "{attempts_file}" ]] && count=$(<"{attempts_file}")
   count=$(( count + 1 ))
@@ -2835,21 +2888,7 @@ wait
                 self.assertIn(expected, result.stderr)
                 self.assertFalse(build_marker.exists())
 
-        expanded_targets = (
-            "Sources/Bufer/History/HistoryViewModel.swift",
-            "Sources/Bufer/History/HistoryMediaCache.swift",
-            "Sources/BuferCore/ContentClassifier.swift",
-            "Sources/BuferCore/BuferConfig.swift",
-            "Sources/BuferCore/BuferConstants.swift",
-            "Sources/BuferCore/PrivacyFilter.swift",
-            "Sources/BuferCore/BuferPrivateStorage.swift",
-            "Sources/BuferCore/RichTextExtractor.swift",
-            "Sources/Bufer/System/LinkHTMLParser.swift",
-            "Sources/Bufer/History/HistoryActionCatalog.swift",
-            "Sources/Bufer/System/SystemServices.swift",
-            "Sources/Bufer/App/AppDelegate.swift",
-        )
-        for relative in expanded_targets:
+        for relative in GUARD_FIXTURE_SOURCES:
             path = self.root / relative
             original = path.read_text()
             with self.subTest(expanded_guard_file=relative):
@@ -3428,7 +3467,7 @@ marker = os.environ.get("FAKE_PS_STATE")
 if marker and "-o" in args and any(arg.startswith("lstart") for arg in args):
     count = int(open(marker).read()) if os.path.exists(marker) else 0
     if count >= 1:
-        print("Thu Jan  1 00:00:00 1970")
+        print(("S " if "stat=" in args else "") + "Thu Jan  1 00:00:00 1970")
         sys.exit(0)
     with open(marker, "w") as handle:
         handle.write(str(count + 1))
@@ -3447,6 +3486,41 @@ sys.exit(result.returncode)
         primary_pid = self.read_pid("primary.pid")
         self.assertTrue(self.process_running(primary_pid))
         self.assertFalse((self.state / "signal.marker").exists())
+
+    def install_second_instance_ps(self, body):
+        """Run `body` for every ps query of the second instance's state."""
+        write_executable(self.bin / "ps", f'''#!/bin/zsh
+primary=$(cat "$FAKE_APP_STATE/primary.pid" 2>/dev/null)
+if [[ -n "$primary" && "$2" != "$primary" && " $* " == *" stat= "* ]]; then
+{body}
+fi
+exec /bin/ps "$@"
+''')
+
+    def test_second_instance_exiting_during_ownership_check_is_not_unclear(self):
+        self.install_second_instance_ps('''  snapshot=$(/bin/ps "$@") || exit 1
+  touch "$FAKE_APP_STATE/live-snapshot"
+  for _ in {1..200}; do
+    /bin/ps -p "$2" >/dev/null || break
+    sleep 0.05
+  done
+  print -r -- "$snapshot"
+  exit 0''')
+        result = self.run_smoke("normal")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Cannot verify ownership", result.stderr)
+        self.assertTrue((self.state / "live-snapshot").exists())
+
+    def test_live_process_with_unreadable_state_is_unclear_and_not_signaled(self):
+        self.install_second_instance_ps("  exit 1")
+        result = self.run_smoke("hung_second")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot verify ownership", result.stderr)
+        self.assertIn("Refusing to signal process", result.stderr)
+        primary_pid = self.read_pid("primary.pid")
+        self.assertTrue(self.wait_not_running(primary_pid))
+        signals = (self.state / "signal.marker").read_text()
+        self.assertEqual(signals, f"{primary_pid} 15\n")
 
 
 class ReplayedCase:

@@ -246,6 +246,10 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(try Data(contentsOf: backupURL), corruptData)
         XCTAssertEqual(posixPermissions(at: backupURL), 0o600)
 
+        let nextLaunch = BuferConfigStore(fileURL: fileURL).loadWithStatus()
+        XCTAssertEqual(nextLaunch.status, .corruptPreserved)
+        XCTAssertEqual(nextLaunch.config, BuferConfigStore.degradedDefault)
+
         try Data(#"{"isTrackingPaused":true}"#.utf8).write(to: fileURL)
         let partialResult = store.loadWithStatus()
         XCTAssertEqual(partialResult.status, .loaded)

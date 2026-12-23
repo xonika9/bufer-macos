@@ -167,15 +167,24 @@ url_session_pattern = re.compile(r"URLSession")
 allowed_url_session_files = {
     "Sources/Bufer/System/LinkMetadataFetcher.swift",
 }
+logging_pattern = re.compile(
+    r"(?<![A-Za-z0-9_])(?:(?:Swift\s*\.\s*)?(?:print|debugPrint|dump)|NSLog|Logger|os_log)\s*\("
+    r"|(?<![A-Za-z0-9_])OSLog(?:\s*\(|(?![A-Za-z0-9_]))"
+)
+swift_files = 0
 for path in sorted(sources_root.rglob("*")):
-    if not path.is_file() or path.is_symlink():
-        continue
     rel = path.relative_to(repo_root).as_posix()
+    if path.is_symlink():
+        reject(f"Sources must not contain symlinks: {rel}")
+    if not path.is_file():
+        continue
+    is_swift = path.suffix == ".swift"
+    swift_files += is_swift
     try:
         data = path.read_bytes()
     except OSError as error:
         reject(f"Could not read source file {rel}: {error}")
-    if b"\x00" in data[:8192]:
+    if not is_swift and b"\x00" in data[:8192]:
         continue
     text = data.decode("utf-8", errors="replace")
     for lineno, line in enumerate(text.splitlines(), 1):
@@ -186,45 +195,16 @@ for path in sorted(sources_root.rglob("*")):
             url_match = url_session_pattern.search(line)
             if url_match:
                 reject(f"Forbidden network API '{url_match.group(0)}' in {rel}:{lineno}")
+        if is_swift:
+            log_match = logging_pattern.search(line)
+            if log_match:
+                reject(
+                    f"Forbidden logging call '{log_match.group(0)}' in {rel}:{lineno}: "
+                    "clipboard contents and paths must never be logged"
+                )
 
-logging_pattern = re.compile(
-    r"(?<![A-Za-z0-9_])(?:(?:Swift\s*\.\s*)?(?:print|debugPrint|dump)|NSLog|Logger|os_log)\s*\("
-    r"|(?<![A-Za-z0-9_])OSLog(?:\s*\(|(?![A-Za-z0-9_]))"
-)
-guard_files = (
-    "Sources/Bufer/System/ClipboardMonitor.swift",
-    "Sources/Bufer/System/PasteDispatcher.swift",
-    "Sources/Bufer/System/LinkMetadataFetcher.swift",
-    "Sources/Bufer/System/LinkHTMLParser.swift",
-    "Sources/Bufer/System/VisionImageExtractor.swift",
-    "Sources/Bufer/System/SystemServices.swift",
-    "Sources/Bufer/App/AppDelegate.swift",
-    "Sources/Bufer/History/HistoryViewModel.swift",
-    "Sources/Bufer/History/HistoryMediaCache.swift",
-    "Sources/Bufer/History/HistoryActionCatalog.swift",
-    "Sources/BuferCore/HistoryStore.swift",
-    "Sources/BuferCore/ContentClassifier.swift",
-    "Sources/BuferCore/BuferConfig.swift",
-    "Sources/BuferCore/BuferConstants.swift",
-    "Sources/BuferCore/BuferPrivateStorage.swift",
-    "Sources/BuferCore/RichTextExtractor.swift",
-    "Sources/BuferCore/PrivacyFilter.swift",
-)
-for relative in guard_files:
-    path = repo_root / relative
-    if path.is_symlink() or not path.is_file():
-        reject(f"Clipboard logging guard target is missing: {relative}")
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as error:
-        reject(f"Could not read {relative}: {error}")
-    for lineno, line in enumerate(text.splitlines(), 1):
-        match = logging_pattern.search(line)
-        if match:
-            reject(
-                f"Forbidden logging call '{match.group(0)}' in {relative}:{lineno}: "
-                "clipboard contents and paths must never be logged"
-            )
+if swift_files == 0:
+    reject("Sources directory contains no Swift files: Sources")
 PY
 
 step "version consistency"

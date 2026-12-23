@@ -211,7 +211,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testSectionStartOffsetsAndFlatIndicesStayConsistentAcrossMutationsAndFilters() throws {
+    func testSectionsAndFlatIndicesStayConsistentAcrossMutationsAndFilters() throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -225,10 +225,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             )
             var runningOffset = 0
             for section in viewModel.sections {
-                let offset = viewModel.sectionStartOffset(for: section.id)
-                XCTAssertEqual(offset, runningOffset, file: file, line: line)
                 for (localIndex, item) in section.items.enumerated() {
-                    let expectedFlatIndex = offset + localIndex
+                    let expectedFlatIndex = runningOffset + localIndex
                     XCTAssertEqual(viewModel.flatItemIndexByID[item.id], expectedFlatIndex, file: file, line: line)
                     XCTAssertEqual(viewModel.flatItems[expectedFlatIndex].id, item.id, file: file, line: line)
                 }
@@ -4437,6 +4435,238 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
     private func date(_ hour: Int, _ minute: Int) -> Date {
         dayDate(day: 19, hour: hour, minute: minute)
+    }
+
+    @MainActor
+    func testUnpinUnderDegradedConfigKeepsOldUnpinnedHistory() throws {
+        let harness = try makeHarness(
+            directory: try makeDirectory(),
+            configProvider: { BuferConfigStore.degradedDefault }
+        )
+        var unlimited = BuferConfig.default
+        unlimited.retentionPeriod = .forever
+        let oldDate = defaultNow.addingTimeInterval(-60 * 24 * 60 * 60)
+        for index in 0..<3 {
+            _ = try harness.store.record(
+                snapshot: PasteboardSnapshot(plainText: "old \(index)"),
+                config: unlimited,
+                now: oldDate.addingTimeInterval(TimeInterval(index))
+            )
+        }
+        let pinned = try XCTUnwrap(harness.store.items.first)
+        _ = try harness.store.togglePin(id: pinned.id, now: oldDate)
+        let viewModel = harness.viewModel
+        viewModel.reloadItems()
+        viewModel.selectItem(pinned.id)
+
+        XCTAssertTrue(viewModel.performTogglePin())
+        XCTAssertEqual(harness.store.items.count, 3)
+        XCTAssertEqual(harness.store.unpinnedItemCount, 3)
+    }
+
+    @MainActor
+    func testBoundedTextForPreviewAndQuickLookCapsTextAndReportsTotal() {
+        let limit = EntryPreviewView.maxPreviewCharacters
+        let long = makeItem(title: "Long", plainText: String(repeating: "я", count: limit + 5_000))
+        let bounded = EntryPreviewView.boundedText(for: long)
+        XCTAssertEqual(bounded.text.count, limit)
+        XCTAssertEqual(
+            bounded.truncationNotice,
+            HistoryFormatting.truncatedPreviewNotice(shown: limit, total: limit + 5_000)
+        )
+
+        let short = EntryPreviewView.boundedText(for: makeItem(type: .email, title: "a@b.co", plainText: "a@b.co"))
+        XCTAssertEqual(short.text, "a@b.co")
+        XCTAssertNil(short.truncationNotice)
+    }
+
+    @MainActor
+    func testFileTextPreviewRefreshesAfterRecopyAndAfterPanelHides() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        let fileURL = directory.appendingPathComponent("notes.md")
+        let item = try recordFile(named: "notes.md", in: directory, at: date(14, 0), store: harness.store)
+        XCTAssertEqual(viewModel.fileTextPreview(for: item), "sample file contents")
+
+        try Data("edited".utf8).write(to: fileURL)
+        let recopied = try record(
+            PasteboardSnapshot(fileURLs: [fileURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 5),
+            in: harness.store
+        )
+        XCTAssertEqual(recopied.id, item.id)
+        XCTAssertEqual(viewModel.fileTextPreview(for: recopied), "edited")
+
+        try FileManager.default.removeItem(at: fileURL)
+        viewModel.releaseFullImageCache()
+        XCTAssertNil(viewModel.fileTextPreview(for: recopied))
+        XCTAssertNil(viewModel.fileIcon(for: recopied))
+
+        try Data("restored".utf8).write(to: fileURL)
+        viewModel.releaseFullImageCache()
+        XCTAssertEqual(viewModel.fileTextPreview(for: recopied), "restored")
+        XCTAssertNotNil(viewModel.fileIcon(for: recopied))
+    }
+
+    @MainActor
+    func testFileTextPreviewSupportsKnownDotfilesOnly() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        for (name, expected) in [
+            (".gitignore", "sample file contents"),
+            (".env", "sample file contents"),
+            (".DS_Store", nil)
+        ] {
+            let item = try recordFile(named: name, in: directory, at: date(14, 0), store: harness.store)
+            XCTAssertEqual(harness.viewModel.fileTextPreview(for: item), expected, name)
+        }
+    }
+
+    @MainActor
+    func testShowSettingsWhileHiddenStartsFreshPresentationForNewTarget() throws {
+        _ = NSApplication.shared
+        let store = HistoryStore(directoryURL: try makeDirectory())
+        _ = try recordText("Keep me", source: nil, at: date(14, 0), in: store)
+        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        defer { controller.hide() }
+        let notes = StubRunningApplication(pid: 4242, bundleID: "com.apple.Notes", name: "Notes", terminated: false)
+        let mail = StubRunningApplication(pid: 4343, bundleID: "com.apple.mail", name: "Mail", terminated: false)
+
+        controller.show(previousApplication: notes)
+        controller.viewModel.searchQuery = "stale"
+        controller.hide()
+        controller.showSettings(previousApplication: mail)
+        XCTAssertEqual(controller.mode, .settings)
+        controller.showHistory()
+        XCTAssertEqual(controller.mode, .history)
+        XCTAssertEqual(controller.viewModel.targetAppName, "Mail")
+        XCTAssertEqual(controller.viewModel.searchQuery, "")
+        XCTAssertNotNil(controller.viewModel.selectedItem)
+
+        controller.viewModel.searchQuery = "Keep"
+        controller.showSettings(previousApplication: notes)
+        controller.showHistory()
+        XCTAssertEqual(controller.viewModel.targetAppName, "Mail", "A visible panel keeps its paste target")
+        XCTAssertEqual(controller.viewModel.searchQuery, "Keep")
+    }
+
+    @MainActor
+    func testLetterShortcutsFollowTypedCharacterAcrossKeyboardLayouts() throws {
+        _ = NSApplication.shared
+        let store = HistoryStore(directoryURL: try makeDirectory())
+        _ = try recordText("Entry", source: nil, at: date(14, 0), in: store)
+        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        var openSettingsCount = 0
+        viewModel.onOpenSettings = { openSettingsCount += 1 }
+        controller.show(previousApplication: nil)
+
+        func press(_ keyCode: Int, _ characters: String) throws -> Bool {
+            let event = try makeKeyEvent(
+                keyCode: UInt16(keyCode),
+                modifiers: .command,
+                characters: characters,
+                windowNumber: controller.panel.windowNumber
+            )
+            return controller.handleKeyDown(event) == nil
+        }
+
+        // QWERTZ swaps Y and Z.
+        XCTAssertFalse(try press(kVK_ANSI_Y, "z"))
+        XCTAssertFalse(viewModel.isQuickLookPresented)
+        XCTAssertTrue(try press(kVK_ANSI_Z, "y"))
+        XCTAssertTrue(viewModel.isQuickLookPresented)
+        XCTAssertTrue(try press(kVK_ANSI_Z, "y"))
+        XCTAssertFalse(viewModel.isQuickLookPresented)
+
+        // Cyrillic letters fall back to the physical key.
+        XCTAssertTrue(try press(kVK_ANSI_Y, "н"))
+        XCTAssertTrue(viewModel.isQuickLookPresented)
+        viewModel.dismissOverlays()
+
+        // AZERTY swaps W and Z and types a comma with the M key.
+        XCTAssertFalse(try press(kVK_ANSI_W, "z"))
+        XCTAssertFalse(try press(kVK_ANSI_Comma, ";"))
+        XCTAssertEqual(openSettingsCount, 0)
+        XCTAssertTrue(try press(kVK_ANSI_M, ","))
+        XCTAssertEqual(openSettingsCount, 1)
+
+        controller.showSettings()
+        XCTAssertFalse(try press(kVK_ANSI_W, "z"))
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertTrue(try press(kVK_ANSI_M, ","))
+        XCTAssertEqual(controller.mode, .history)
+        XCTAssertTrue(try press(kVK_ANSI_Z, "w"))
+        XCTAssertFalse(controller.isVisible)
+
+        controller.showSettings()
+        XCTAssertTrue(try press(kVK_ANSI_W, "ц"))
+        XCTAssertFalse(controller.isVisible)
+    }
+
+    @MainActor
+    func testOutsideClickAndAppDeactivationDismissPanelUnlessSuppressed() throws {
+        _ = NSApplication.shared
+        let center = NotificationCenter()
+        var mouseLocation = NSPoint.zero
+        var clickHandler: ((NSEvent) -> Void)?
+        let controller = ClipboardPanelController(
+            store: HistoryStore(directoryURL: try makeDirectory()),
+            linkMetadataFetcher: nil,
+            mouseLocation: { mouseLocation },
+            notificationCenter: center,
+            addGlobalOutsideClickMonitor: { handler in
+                clickHandler = handler
+                return "click"
+            },
+            removeEventMonitor: { monitor in
+                if !(monitor is String) {
+                    NSEvent.removeMonitor(monitor)
+                }
+            }
+        )
+        defer { controller.hide() }
+        let click = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+        let dismissals: [(name: String, trigger: () -> Void)] = [
+            ("outside click", { clickHandler?(click) }),
+            ("app deactivation", { center.post(name: NSApplication.didResignActiveNotification, object: NSApp) })
+        ]
+
+        for (name, trigger) in dismissals {
+            controller.isClickInsideStatusItem = nil
+            controller.show(previousApplication: nil)
+            mouseLocation = NSPoint(x: controller.panelFrame.maxX + 50, y: controller.panelFrame.midY)
+
+            controller.withExternalModalPresented(trigger)
+            XCTAssertTrue(controller.isVisible, "\(name) during an external modal")
+
+            controller.isClickInsideStatusItem = { $0 == mouseLocation }
+            trigger()
+            XCTAssertTrue(controller.isVisible, "\(name) over the status item")
+
+            controller.isClickInsideStatusItem = { _ in false }
+            trigger()
+            XCTAssertFalse(controller.isVisible, name)
+        }
+
+        controller.show(previousApplication: nil)
+        mouseLocation = NSPoint(x: controller.panelFrame.midX, y: controller.panelFrame.midY)
+        clickHandler?(click)
+        XCTAssertTrue(controller.isVisible, "Click inside the panel")
     }
 
     @MainActor

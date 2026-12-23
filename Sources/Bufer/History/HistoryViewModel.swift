@@ -341,7 +341,7 @@ final class HistoryViewModel {
     @ObservationIgnored private let mediaCache: HistoryMediaCache
     @ObservationIgnored private var allItemsSnapshot: [ClipboardItem] = []
     @ObservationIgnored private(set) var flatItemIndexByID: [UUID: Int] = [:]
-    @ObservationIgnored private var sectionStartOffsets: [HistorySection.ID: Int] = [:]
+    @ObservationIgnored private var searchIndex = HistorySearchIndex()
     @ObservationIgnored private var attemptedLinkMetadataAt: [UUID: Date] = [:]
     @ObservationIgnored private var inFlightLinkMetadataTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     private enum ImageExtractionMode: Hashable {
@@ -421,10 +421,6 @@ final class HistoryViewModel {
 
     var currentDate: Date {
         now()
-    }
-
-    func sectionStartOffset(for sectionID: HistorySection.ID) -> Int {
-        sectionStartOffsets[sectionID] ?? 0
     }
 
     var selectedItem: ClipboardItem? {
@@ -586,6 +582,7 @@ final class HistoryViewModel {
             validIDs: validIDs,
             activeTargetBundleID: targetApplication?.bundleIdentifier
         )
+        searchIndex.prune(keeping: validIDs)
         if !imageExtractionCache.isEmpty {
             let validImageHashes = Set(allItems.lazy.filter { $0.type == .image }.map(\.contentHash))
             imageExtractionCache = imageExtractionCache.filter { validImageHashes.contains($0.key.contentHash) }
@@ -628,17 +625,15 @@ final class HistoryViewModel {
             filter: selectedFilter,
             searchText: searchQuery,
             now: now(),
-            calendar: calendar
+            calendar: calendar,
+            index: &searchIndex
         )
 
         var flattened: [ClipboardItem] = []
         flattened.reserveCapacity(allItemsSnapshot.count)
         var indexByID: [UUID: Int] = [:]
         indexByID.reserveCapacity(allItemsSnapshot.count)
-        var offsets: [HistorySection.ID: Int] = [:]
-        offsets.reserveCapacity(sections.count)
         for section in sections {
-            offsets[section.id] = flattened.count
             for item in section.items {
                 indexByID[item.id] = flattened.count
                 flattened.append(item)
@@ -646,7 +641,6 @@ final class HistoryViewModel {
         }
         flatItems = flattened
         flatItemIndexByID = indexByID
-        sectionStartOffsets = offsets
 
         if selectedItemID.flatMap({ flatItemIndexByID[$0] }) == nil {
             suppressesSelectionLinkFetch = true
@@ -980,6 +974,7 @@ final class HistoryViewModel {
 
     func releaseFullImageCache() {
         mediaCache.releaseLargeImages()
+        searchIndex.removeAll()
     }
 
     func fileIcon(for item: ClipboardItem) -> NSImage? {
@@ -996,6 +991,7 @@ final class HistoryViewModel {
 
     func clearCaches() {
         mediaCache.clearAll()
+        searchIndex.removeAll()
         imageExtractionCache.removeAll()
         imageExtractionCacheOrder.removeAll()
     }

@@ -264,6 +264,11 @@ struct SettingsView: View {
                         }
                         if model.hasDegradedHistoryStorage {
                             historyStorageDegradedBanner
+                        } else if model.hasHistoryWriteFailure {
+                            historyWriteFailureBanner
+                        }
+                        if model.hasPreservedCorruptHistory {
+                            historyCorruptBackupBanner
                         }
                         if model.pasteboardAccessNeedsAttention {
                             pasteboardAccessBanner
@@ -351,7 +356,7 @@ struct SettingsView: View {
             }
             return model.isAccessibilityGranted ? nil : AppTheme.warning
         case .storage:
-            return model.hasDegradedHistoryStorage ? AppTheme.danger : nil
+            return model.hasHistoryStorageIssue ? AppTheme.danger : nil
         case .excluded:
             return nil
         case .updates:
@@ -390,6 +395,33 @@ struct SettingsView: View {
     }
 
     private var historyStorageDegradedBanner: some View {
+        historyStorageBanner(
+            title: text("settings.storage.degradedTitle", "History Storage Unavailable"),
+            detail: text(
+                "settings.storage.degradedDetail",
+                "Couldn't read or write the history file. Existing data was preserved and new changes aren't being saved."
+            )
+        )
+        .accessibilityIdentifier("settings.historyStorageDegradedBanner")
+    }
+
+    private var historyWriteFailureBanner: some View {
+        historyStorageBanner(title: text("status.storageError", "Couldn't update history on disk."))
+            .accessibilityIdentifier("settings.historyWriteFailureBanner")
+    }
+
+    private var historyCorruptBackupBanner: some View {
+        historyStorageBanner(
+            title: text("settings.storage.corruptBackupTitle", "Clipboard History Was Damaged"),
+            detail: text(
+                "settings.storage.corruptBackupDetail",
+                "The damaged file was backed up beside history.json and a new history was started. This notice disappears once the backup is removed."
+            )
+        )
+        .accessibilityIdentifier("settings.historyCorruptBackupBanner")
+    }
+
+    private func historyStorageBanner(title: String, detail: String? = nil) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "externaldrive.badge.exclamationmark")
                 .font(.system(size: 12, weight: .medium))
@@ -397,17 +429,17 @@ struct SettingsView: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(text("settings.storage.degradedTitle", "History Storage Unavailable"))
+                Text(title)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                Text(text(
-                    "settings.storage.degradedDetail",
-                    "Couldn't read or write the history file. Existing data was preserved and new changes aren't being saved."
-                ))
-                .font(.system(size: 10))
-                .foregroundStyle(AppTheme.textSoft)
-                .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Spacer(minLength: 4)
@@ -415,7 +447,6 @@ struct SettingsView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .background(AppTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityIdentifier("settings.historyStorageDegradedBanner")
     }
 
     private var pasteboardAccessBanner: some View {

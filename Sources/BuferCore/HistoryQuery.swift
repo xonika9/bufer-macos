@@ -53,8 +53,6 @@ public struct HistorySection: Identifiable, Equatable, Sendable {
 }
 
 public enum HistoryQuery {
-    private static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-
     private static let asciiDigits = UInt8(ascii: "0")...UInt8(ascii: "9")
     private static let asciiUppercaseLetters = UInt8(ascii: "A")...UInt8(ascii: "Z")
     private static let hexLetters = UInt8(ascii: "a")...UInt8(ascii: "f")
@@ -97,18 +95,23 @@ public enum HistoryQuery {
 
     private struct PreparedTerm {
         let raw: String
-        let lowercasedASCII: [UInt8]?
+        /// Case- and diacritic-folded bytes, or `nil` when only Foundation can compare this term.
+        let foldedNeedle: [UInt8]?
+        let isFoldedNeedleASCII: Bool
         let matchableColorFormats: Set<ColorFormat>
 
         init(_ raw: String) {
             self.raw = raw
-            guard raw.utf8.allSatisfy({ $0 < 0x80 }) else {
-                self.lowercasedASCII = nil
+            let composed = raw.precomposedStringWithCanonicalMapping
+            guard composed.unicodeScalars.allSatisfy(HistorySearchText.foldsToSingleScalar) else {
+                self.foldedNeedle = nil
+                self.isFoldedNeedleASCII = false
                 self.matchableColorFormats = Set(ColorFormat.allCases)
                 return
             }
-            let bytes = raw.utf8.map(HistoryQuery.lowercasedASCII)
-            self.lowercasedASCII = bytes
+            let bytes = HistorySearchText(folding: composed).utf8
+            self.foldedNeedle = bytes.isEmpty ? nil : bytes
+            self.isFoldedNeedleASCII = bytes.allSatisfy { $0 < 0x80 }
             self.matchableColorFormats = Set(ColorFormat.allCases.filter { format in
                 bytes.allSatisfy { HistoryQuery.canAppear($0, in: format) }
             })
@@ -127,10 +130,21 @@ public enum HistoryQuery {
         filter: ClipboardFilterType = .all,
         searchText: String = ""
     ) -> [ClipboardItem] {
+        var index = HistorySearchIndex()
+        return filteredItems(from: items, filter: filter, searchText: searchText, index: &index)
+    }
+
+    /// Same as `filteredItems(from:filter:searchText:)`, reusing folded text across queries.
+    public static func filteredItems(
+        from items: [ClipboardItem],
+        filter: ClipboardFilterType = .all,
+        searchText: String = "",
+        index: inout HistorySearchIndex
+    ) -> [ClipboardItem] {
         let terms = searchTerms(from: searchText)
 
         let filtered = items.filter { item in
-            filter.matches(item.type) && matches(item, terms: terms)
+            filter.matches(item.type) && matches(item, terms: terms, index: &index)
         }
 
         return filtered.sorted(by: ClipboardItem.isOrderedNewestFirst)
@@ -144,7 +158,27 @@ public enum HistoryQuery {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [HistorySection] {
-        let filtered = filteredItems(from: items, filter: filter, searchText: searchText)
+        var index = HistorySearchIndex()
+        return sections(
+            from: items,
+            filter: filter,
+            searchText: searchText,
+            now: now,
+            calendar: calendar,
+            index: &index
+        )
+    }
+
+    /// Same as `sections(from:filter:searchText:now:calendar:)`, reusing folded text across queries.
+    public static func sections(
+        from items: [ClipboardItem],
+        filter: ClipboardFilterType = .all,
+        searchText: String = "",
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        index: inout HistorySearchIndex
+    ) -> [HistorySection] {
+        let filtered = filteredItems(from: items, filter: filter, searchText: searchText, index: &index)
         var sections: [HistorySection] = []
 
         let pinned = filtered
@@ -191,7 +225,8 @@ public enum HistoryQuery {
     }
 
     public static func matchesSearch(_ item: ClipboardItem, searchText: String) -> Bool {
-        matches(item, terms: searchTerms(from: searchText))
+        var index = HistorySearchIndex()
+        return matches(item, terms: searchTerms(from: searchText), index: &index)
     }
 
     private static func searchTerms(from searchText: String) -> [PreparedTerm] {
@@ -200,13 +235,17 @@ public enum HistoryQuery {
             .map { PreparedTerm(String($0)) }
     }
 
-    private static func matches(_ item: ClipboardItem, terms: [PreparedTerm]) -> Bool {
+    private static func matches(
+        _ item: ClipboardItem,
+        terms: [PreparedTerm],
+        index: inout HistorySearchIndex
+    ) -> Bool {
         guard !terms.isEmpty else {
             return true
         }
         var cache = LazyItemSearchCache()
         for term in terms {
-            if !matchesAnyField(term: term, in: item, cache: &cache) {
+            if !matchesAnyField(term: term, in: item, cache: &cache, index: &index) {
                 return false
             }
         }
@@ -216,30 +255,35 @@ public enum HistoryQuery {
     private static func matchesAnyField(
         term: PreparedTerm,
         in item: ClipboardItem,
-        cache: inout LazyItemSearchCache
+        cache: inout LazyItemSearchCache,
+        index: inout HistorySearchIndex
     ) -> Bool {
-        if field(item.title, contains: term) {
+        func field(_ value: String, _ slot: HistorySearchIndex.Field) -> Bool {
+            contains(term, in: value, slot: slot, of: item.id, index: &index)
+        }
+
+        if field(item.title, .title) {
             return true
         }
-        if let customTitle = item.customTitle, field(customTitle, contains: term) {
+        if let customTitle = item.customTitle, field(customTitle, .customTitle) {
             return true
         }
-        if let pageTitle = item.linkMetadata?.pageTitle, field(pageTitle, contains: term) {
+        if let pageTitle = item.linkMetadata?.pageTitle, field(pageTitle, .pageTitle) {
             return true
         }
         if let urlString = item.urlString,
            !isSameString(urlString, item.title),
-           field(urlString, contains: term) {
+           field(urlString, .urlString) {
             return true
         }
         if let sourceApp = item.sourceApp {
-            if field(sourceApp.name, contains: term) || field(sourceApp.bundleIdentifier, contains: term) {
+            if field(sourceApp.name, .sourceAppName) || field(sourceApp.bundleIdentifier, .sourceAppBundleIdentifier) {
                 return true
             }
         }
-        for file in item.files {
-            if (!isSameString(file.name, item.title) && field(file.name, contains: term))
-                || field(file.path, contains: term) {
+        for (offset, file) in item.files.enumerated() {
+            if (!isSameString(file.name, item.title) && field(file.name, .fileName(offset)))
+                || field(file.path, .filePath(offset)) {
                 return true
             }
         }
@@ -253,26 +297,26 @@ public enum HistoryQuery {
                     cache.imageDimensions = item.title.replacingOccurrences(of: "×", with: "x")
                 }
             }
-            if let dimensions = cache.imageDimensions, field(dimensions, contains: term) {
+            if let dimensions = cache.imageDimensions, contains(term, in: dimensions) {
                 return true
             }
         }
 
         if item.type == .color, let color = item.color {
-            if !isSameString(color.rawValue, item.title), field(color.rawValue, contains: term) {
+            if !isSameString(color.rawValue, item.title), contains(term, in: color.rawValue) {
                 return true
             }
             for format in ColorFormat.allCases where term.matchableColorFormats.contains(format) {
                 let formatted = cache.formattedColors[format] ?? color.formatted(format)
                 cache.formattedColors[format] = formatted
-                if field(formatted, contains: term) {
+                if contains(term, in: formatted) {
                     return true
                 }
             }
         }
 
         if let plainText = item.plainText, !isSameString(plainText, item.title) {
-            if field(plainText, contains: term) {
+            if field(plainText, .plainText) {
                 return true
             }
         }
@@ -285,50 +329,90 @@ public enum HistoryQuery {
         lhs.utf8.count == rhs.utf8.count && lhs == rhs
     }
 
-    private static func field(_ value: String, contains term: PreparedTerm) -> Bool {
+    private static func contains(
+        _ term: PreparedTerm,
+        in value: String,
+        slot: HistorySearchIndex.Field,
+        of itemID: UUID,
+        index: inout HistorySearchIndex
+    ) -> Bool {
         guard !value.isEmpty else {
             return false
         }
-        if let needle = term.lowercasedASCII {
-            let asciiResult: Bool?? = value.utf8.withContiguousStorageIfAvailable { haystack -> Bool? in
-                var orBits: UInt8 = 0
-                for byte in haystack {
-                    orBits |= byte
-                }
-                guard orBits < 0x80 else {
-                    return nil
-                }
-                let needleCount = needle.count
-                let haystackCount = haystack.count
-                guard needleCount <= haystackCount else {
-                    return false
-                }
-                let firstNeedle = needle[0]
-                let lastStart = haystackCount - needleCount
-                var start = 0
-                while start <= lastStart {
-                    let candidate = haystack[start]
-                    if lowercasedASCII(candidate) == firstNeedle {
-                        var offset = 1
-                        while offset < needleCount {
-                            let h = haystack[start + offset]
-                            if lowercasedASCII(h) != needle[offset] {
-                                break
-                            }
-                            offset += 1
-                        }
-                        if offset == needleCount {
-                            return true
-                        }
-                    }
-                    start += 1
-                }
+        guard let needle = term.foldedNeedle else {
+            return containsUsingFoundation(term, in: value)
+        }
+        if let cached = index.cachedText(for: slot, of: itemID, matching: value) {
+            return contains(term, needle: needle, in: value, folded: cached)
+        }
+        if let matched = containsInASCII(term, needle: needle, in: value) {
+            return matched
+        }
+        let folded = index.foldedText(for: slot, of: itemID, source: value)
+        return contains(term, needle: needle, in: value, folded: folded)
+    }
+
+    /// Matches short derived text that is not worth indexing.
+    private static func contains(_ term: PreparedTerm, in value: String) -> Bool {
+        guard !value.isEmpty else {
+            return false
+        }
+        if let needle = term.foldedNeedle,
+           let matched = containsInASCII(term, needle: needle, in: value) {
+            return matched
+        }
+        return containsUsingFoundation(term, in: value)
+    }
+
+    private static func contains(
+        _ term: PreparedTerm,
+        needle: [UInt8],
+        in value: String,
+        folded: HistorySearchText
+    ) -> Bool {
+        folded.contains(needle) && (folded.isExact || containsUsingFoundation(term, in: value))
+    }
+
+    private static func containsUsingFoundation(_ term: PreparedTerm, in value: String) -> Bool {
+        value.range(of: term.raw, options: HistorySearchText.compareOptions) != nil
+    }
+
+    /// Returns `nil` when `value` is not ASCII or has no contiguous UTF-8 storage.
+    private static func containsInASCII(
+        _ term: PreparedTerm,
+        needle: [UInt8],
+        in value: String
+    ) -> Bool? {
+        let result: Bool?? = value.utf8.withContiguousStorageIfAvailable { haystack -> Bool? in
+            var orBits: UInt8 = 0
+            for byte in haystack {
+                orBits |= byte
+            }
+            guard orBits < 0x80 else {
+                return nil
+            }
+            let needleCount = needle.count
+            let haystackCount = haystack.count
+            guard term.isFoldedNeedleASCII, needleCount <= haystackCount else {
                 return false
             }
-            if let matched = asciiResult ?? nil {
-                return matched
+            let firstNeedle = needle[0]
+            let lastStart = haystackCount - needleCount
+            var start = 0
+            while start <= lastStart {
+                if lowercasedASCII(haystack[start]) == firstNeedle {
+                    var offset = 1
+                    while offset < needleCount, lowercasedASCII(haystack[start + offset]) == needle[offset] {
+                        offset += 1
+                    }
+                    if offset == needleCount {
+                        return true
+                    }
+                }
+                start += 1
             }
+            return false
         }
-        return value.range(of: term.raw, options: searchOptions) != nil
+        return result ?? nil
     }
 }

@@ -376,15 +376,23 @@ struct QuickLookOverlayView: View {
             }
             .padding(20)
         case .text, .email:
-            let displayText = EntryPreviewView.displayText(for: item)
-            let isCode = item.type == .text && CodeDetector.looksLikeCode(displayText)
+            let preview = EntryPreviewView.boundedText(for: item)
+            let isCode = item.type == .text && CodeDetector.looksLikeCode(preview.text)
             ScrollView {
-                Text(displayText)
-                    .font(isCode ? .system(size: 13, design: .monospaced) : .system(size: 14))
-                    .foregroundStyle(AppTheme.text)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(18)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(preview.text)
+                        .font(isCode ? .system(size: 13, design: .monospaced) : .system(size: 14))
+                        .foregroundStyle(AppTheme.text)
+                        .textSelection(.enabled)
+                    if let notice = preview.truncationNotice {
+                        Text(notice)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(AppTheme.textFaint)
+                            .accessibilityIdentifier("history.quickLook.truncated")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
             }
         }
     }

@@ -930,6 +930,46 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testPreservedCorruptHistoryIsReportedUntilBackupIsRemoved() throws {
+        let directory = try makeDirectory()
+        let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
+        try FileManager.default.createDirectory(at: historyDirectory, withIntermediateDirectories: true)
+        try Data("{broken".utf8).write(to: historyDirectory.appendingPathComponent("history.json"))
+
+        let firstLaunch = try makeSUT(directory: directory)
+        XCTAssertTrue(firstLaunch.model.hasPreservedCorruptHistory)
+        XCTAssertTrue(firstLaunch.model.hasHistoryStorageIssue)
+        XCTAssertFalse(firstLaunch.model.hasDegradedHistoryStorage)
+
+        try firstLaunch.historyStore.flush()
+        let secondLaunch = try makeSUT(directory: directory)
+        XCTAssertTrue(secondLaunch.model.hasPreservedCorruptHistory)
+
+        for name in directoryEntryNames(at: historyDirectory) where name.hasPrefix("history.corrupt-") {
+            try FileManager.default.removeItem(at: historyDirectory.appendingPathComponent(name))
+        }
+        secondLaunch.model.refreshStatus()
+        XCTAssertFalse(secondLaunch.model.hasPreservedCorruptHistory)
+        XCTAssertFalse(secondLaunch.model.hasHistoryStorageIssue)
+    }
+
+    @MainActor
+    func testHistoryWriteFailureNotifiesOnlyOnChange() throws {
+        let sut = try makeSUT(directory: try makeDirectory())
+        var changes: [Bool] = []
+        sut.model.onHistoryWriteFailureChanged = { changes.append($0) }
+
+        sut.model.setHistoryWriteFailure(false)
+        sut.model.setHistoryWriteFailure(true)
+        sut.model.setHistoryWriteFailure(true)
+        XCTAssertTrue(sut.model.hasHistoryStorageIssue)
+        sut.model.setHistoryWriteFailure(false)
+
+        XCTAssertFalse(sut.model.hasHistoryStorageIssue)
+        XCTAssertEqual(changes, [true, false])
+    }
+
+    @MainActor
     private func makeSUT(
         directory: URL,
         initialConfig: BuferConfig? = nil,

@@ -465,4 +465,122 @@ final class HistoryQueryTests: XCTestCase {
         XCTAssertEqual(items.map(\.id).sorted(), expected.map(\.id))
         XCTAssertEqual(sorted.map(\.id), expected.map(\.id))
     }
+
+    // MARK: - Folded search index
+
+    func testNonASCIISearchFoldsCaseDiacriticsAndCombiningMarks() {
+        let cases: [(text: String, query: String, matches: Bool)] = [
+            ("Привет, Мир", "привет", true),
+            ("Привет, Мир", "МИР", true),
+            ("Привет, Мир", "мира", false),
+            ("Ёлка и йод", "елка", true),
+            ("Елка", "ёлка", true),
+            ("cafe", "café", true),
+            ("Résumé at the Café", "resume cafe", true),
+            ("RÉSUMÉ", "résumé", true),
+            ("cafe\u{301}", "café", true),
+            ("café", "cafe\u{301}", true),
+            ("и\u{306}од", "йод", true),
+            ("ΟΔΟΣ", "οδος", true),
+            ("Straße", "STRASSE", true),
+            ("plain ascii", "привет", false),
+            ("👨‍👩‍👧 семья", "семья", true),
+            ("👨‍👩‍👧 семья", "👨", false),
+            ("a\u{200D}b", "a", false)
+        ]
+        for (text, query, matches) in cases {
+            let item = makeItem(title: "0", plainText: text)
+            XCTAssertEqual(HistoryQuery.matchesSearch(item, searchText: query), matches, "\(query) in \(text)")
+        }
+    }
+
+    func testIndexedSearchAgreesWithFoundationOnMixedUnicode() {
+        let alphabet: [String] = [
+            "а", "Б", "й", "ё", "и", "\u{306}", "\u{301}", "e", "É", "s", "S", "ß", "ŉ", "n", "K", "\u{212A}",
+            "ς", "Σ", "İ", "ı", "i", "ﬁ", "f", "が", "か", "\u{3099}", "한", "\u{1112}", "👨", "\u{200D}", "👩", "\u{FE0F}",
+            "🇷", "🇺", "—", "«", "1", "\u{AD}", "\u{483}"
+        ]
+        var generator = SeededGenerator(state: 0x5EED)
+        var positives = 0
+        for _ in 0..<6_000 {
+            let text = (0..<Int.random(in: 1...8, using: &generator))
+                .map { _ in alphabet.randomElement(using: &generator)! }.joined()
+            let query = (0..<Int.random(in: 1...2, using: &generator))
+                .map { _ in alphabet.randomElement(using: &generator)! }.joined()
+            let expected = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            positives += expected ? 1 : 0
+            let item = makeItem(title: "0", plainText: text)
+            XCTAssertEqual(
+                HistoryQuery.matchesSearch(item, searchText: query),
+                expected,
+                "\(query.unicodeScalars.map(\.value)) in \(text.unicodeScalars.map(\.value))"
+            )
+        }
+        XCTAssertGreaterThan(positives, 300)
+    }
+
+    func testSearchIndexFollowsEditsRenamesAndMetadataAndPrunesRemovedItems() {
+        var item = makeItem(type: .link, title: "Старый заголовок", plainText: "первый текст")
+        let other = makeItem(title: "другая запись")
+        var index = HistorySearchIndex()
+        func matches(_ query: String) -> Bool {
+            HistoryQuery.filteredItems(from: [item, other], searchText: query, index: &index)
+                .contains { $0.id == item.id }
+        }
+
+        XCTAssertTrue(matches("первый"))
+        XCTAssertFalse(matches("второй"))
+        XCTAssertEqual(index.itemCount, 2)
+
+        item.plainText = "второй текст"
+        XCTAssertTrue(matches("второй"))
+        XCTAssertFalse(matches("первый"))
+
+        item.customTitle = "Имя"
+        XCTAssertTrue(matches("имя"))
+        item.customTitle = "Псевдоним"
+        XCTAssertTrue(matches("псевдоним"))
+        XCTAssertFalse(matches("имя"))
+
+        item.linkMetadata = LinkPreviewMetadata(pageTitle: "Страница")
+        XCTAssertTrue(matches("страница"))
+        item.linkMetadata = LinkPreviewMetadata(pageTitle: "Обложка")
+        XCTAssertTrue(matches("обложка"))
+        XCTAssertFalse(matches("страница"))
+
+        index.prune(keeping: [other.id])
+        XCTAssertEqual(index.itemCount, 1)
+        index.removeAll()
+        XCTAssertEqual(index.itemCount, 0)
+    }
+
+    func testRepeatedCyrillicSearchIsMuchFasterThanFoundationScan() {
+        let text = String(repeating: "Съешь же ещё этих мягких французских булок, да выпей чаю. ", count: 1_000)
+        let items = (0..<20).map { makeItem(title: "Запись \($0)", plainText: text + "\($0)") }
+        let clock = ContinuousClock()
+
+        let foundation = clock.measure {
+            for item in items {
+                XCTAssertNil(item.plainText?.range(of: "щщщ", options: [.caseInsensitive, .diacriticInsensitive]))
+            }
+        }
+        var index = HistorySearchIndex()
+        XCTAssertTrue(HistoryQuery.filteredItems(from: items, searchText: "щщ", index: &index).isEmpty)
+        let indexed = clock.measure {
+            XCTAssertTrue(HistoryQuery.filteredItems(from: items, searchText: "щщщ", index: &index).isEmpty)
+        }
+        XCTAssertLessThan(indexed * 5, foundation)
+    }
+}
+
+private struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
+        return value ^ (value >> 31)
+    }
 }

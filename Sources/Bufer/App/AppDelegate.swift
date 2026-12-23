@@ -135,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         initialConfigLoadResult: BuferConfigStore.LoadResult? = nil,
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
+        pasteboardWriter: any PasteboardWriting = SystemPasteboardWriter(),
         shutdownFlushTimeout: Duration = AppDelegate.defaultShutdownFlushTimeout,
         previewDirectoryURL: URL? = nil,
         excludedAppPicker: (@MainActor () -> URL?)? = nil
@@ -156,6 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.clearHistoryConfirmation = clearHistoryConfirmation
         self.shutdownFlushTimeout = shutdownFlushTimeout
         let resolvedPreviewDirectoryURL = previewDirectoryURL
+            ?? BuferConstants.validatedOverrideDirectoryURL(
+                from: environment[BuferConstants.dataDirectoryEnvironmentKey]
+            )?.appendingPathComponent("bufer-preview", isDirectory: true)
             ?? SystemImageAnnotator.defaultPreviewDirectoryURL()
         self.previewDirectoryURL = resolvedPreviewDirectoryURL
         self.excludedAppPicker = excludedAppPicker
@@ -168,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let closeRelay = PanelCloser()
         let dispatcher = PasteDispatcher(
             trustChecker: accessibilityChecker,
+            pasteboard: pasteboardWriter,
             payloadLoader: HistoryStorePastePayloadLoader(store: historyStore),
             closePanel: { closeRelay.close() },
             reopenPanel: { closeRelay.reopen() },
@@ -269,8 +274,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminationTask = Task { @MainActor [weak self] in
             await Self.awaitWithTimeout(timeout) {
                 await monitor.flushPendingCaptures()
+                // Off the main actor: the store lock may be held by a wedged write, and a blocked
+                // main thread could not run the timeout.
+                await Task.detached(priority: .userInitiated) {
+                    _ = try? store.flush()
+                }.value
             }
-            _ = try? store.flush()
             if let self {
                 self.deliverTerminationReplyOnce(sender: sender, reply: reply)
             } else {
@@ -384,6 +393,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, !self.isTerminating else { return }
             self.historyViewModel.reloadItems()
             self.settings.refreshHistoryStatus()
+            self.settings.setHistoryWriteFailure(false)
+        }
+        clipboardMonitor.onRecordError = { [weak self] _ in
+            guard let self, !self.isTerminating else { return }
+            self.settings.setHistoryWriteFailure(true)
+        }
+        settings.onHistoryWriteFailureChanged = { [weak self] _ in
+            self?.updateStatusItemAppearance()
         }
         settings.onHistoryCleared = { [weak self] in
             guard let self else { return }
@@ -604,7 +621,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func updateStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
         let isPaused = settings.isTrackingPaused
-        let description = Self.statusItemDescription(isPaused: isPaused)
+        let description = Self.statusItemDescription(
+            isPaused: isPaused,
+            hasHistoryWriteFailure: settings.hasHistoryWriteFailure
+        )
         let image = NSImage(
             systemSymbolName: Self.statusItemSymbolName(isPaused: isPaused),
             accessibilityDescription: description
@@ -621,11 +641,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isPaused ? "pause.circle" : "clipboard"
     }
 
-    static func statusItemDescription(isPaused: Bool) -> String {
-        if isPaused {
-            return appLocalized("menuBar.tooltip.paused", fallback: "Bufer — tracking paused")
+    static func statusItemDescription(isPaused: Bool, hasHistoryWriteFailure: Bool = false) -> String {
+        let description = isPaused
+            ? appLocalized("menuBar.tooltip.paused", fallback: "Bufer — tracking paused")
+            : appLocalized("menuBar.tooltip", fallback: "Bufer — clipboard history")
+        guard hasHistoryWriteFailure else {
+            return description
         }
-        return appLocalized("menuBar.tooltip", fallback: "Bufer — clipboard history")
+        let failure = appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+        return "\(description)\n\(failure)"
     }
 
     static func statusItemClickAction(for event: NSEvent?) -> StatusItemClickAction {

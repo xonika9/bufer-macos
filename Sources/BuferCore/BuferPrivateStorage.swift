@@ -314,6 +314,14 @@ public enum BuferPrivateStorage {
         return true
     }
 
+    /// Whether `preserveCorruptFile` left a backup with `backupPrefix` in the directory. Only entry
+    /// names are inspected; backups are never opened. Returns `nil` when the directory can't be listed.
+    static func containsPreservedCorruptFile(in directoryURL: URL, backupPrefix: String) -> Bool? {
+        listDirectoryEntriesWithoutFollowingSymlinks(at: directoryURL)?.contains { name in
+            name.hasPrefix("\(backupPrefix).corrupt-") && name.hasSuffix(".json")
+        }
+    }
+
     /// Lists entry names directly inside a verified private directory without following symlinks.
     /// Returns `nil` when the path is missing, a symlink, not owned by `getuid()`, or unreadable.
     public static func listDirectoryEntriesWithoutFollowingSymlinks(at directoryURL: URL) -> [String]? {

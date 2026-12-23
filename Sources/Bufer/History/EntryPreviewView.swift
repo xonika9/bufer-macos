@@ -63,9 +63,23 @@ struct EntryPreviewView: View {
         return (fullText, false)
     }
 
+    /// Text laid out by the preview pane and Quick Look, capped so SwiftUI never lays out megabytes
+    /// on the main thread, with a notice when part of the entry is hidden.
+    static func boundedText(for item: ClipboardItem) -> (text: String, truncationNotice: String?) {
+        let fullText = displayText(for: item)
+        let preview = previewDisplayText(for: fullText)
+        guard preview.isTruncated else {
+            return (preview.text, nil)
+        }
+        let notice = HistoryFormatting.truncatedPreviewNotice(
+            shown: maxPreviewCharacters,
+            total: item.characterCount > 0 ? item.characterCount : fullText.count
+        )
+        return (preview.text, notice)
+    }
+
     private var textPreview: some View {
-        let fullContent = Self.displayText(for: item)
-        let preview = Self.previewDisplayText(for: fullContent)
+        let preview = Self.boundedText(for: item)
         let content = preview.text
         let isCode = CodeDetector.looksLikeCode(content)
         return VStack(alignment: .leading, spacing: 10) {
@@ -105,16 +119,11 @@ struct EntryPreviewView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("history.preview.text")
             }
-            if preview.isTruncated {
-                Text(
-                    HistoryFormatting.truncatedPreviewNotice(
-                        shown: Self.maxPreviewCharacters,
-                        total: item.characterCount > 0 ? item.characterCount : fullContent.count
-                    )
-                )
-                .font(.system(size: 10.5))
-                .foregroundStyle(AppTheme.textFaint)
-                .accessibilityIdentifier("history.preview.truncated")
+            if let notice = preview.truncationNotice {
+                Text(notice)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(AppTheme.textFaint)
+                    .accessibilityIdentifier("history.preview.truncated")
             }
         }
         .padding(.horizontal, 2)

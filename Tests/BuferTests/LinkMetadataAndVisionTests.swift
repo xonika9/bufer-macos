@@ -1487,6 +1487,63 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertEqual(publicMetrics.pageTitle, "Public Metrics OK")
     }
 
+    func testHTMLParserStripsManyAdjacentEmptyBlocksQuickly() throws {
+        let blocks = String(repeating: "<!----><script></script>", count: 20_000)
+        let html = "\(blocks)<title>After blocks</title>" // Blocks come first: nothing has been copied to the output yet.
+        let clock = ContinuousClock()
+        var title: String?
+        let elapsed = clock.measure {
+            title = LinkHTMLParser.parseHTMLMetadata(html, baseURL: URL(string: "https://example.com/")!).title
+        }
+        XCTAssertEqual(title, "After blocks")
+        XCTAssertLessThan(elapsed, .seconds(3))
+    }
+
+    func testHTMLEntityDecodingMapsNBSPToSpaceAndKeepsInvalidCodePoints() {
+        XCTAssertEqual(
+            LinkHTMLParser.decodeHTMLEntities("&LAQUO;a&nbsp;b&#160;c&raquo; &Middot; &#0;&#xD800;&unknown;"),
+            "«a b c» · &#0;&#xD800;&unknown;"
+        )
+    }
+
+    func testChunkedOversizedImageWithoutContentLengthIsCancelledMidStream() async throws {
+        let stream = MockChunkStream(chunk: Data(repeating: 0xAA, count: 512 * 1024), chunkCount: 200)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.absoluteString {
+            case "https://chunked.example.com/":
+                return .response(
+                    statusCode: 200,
+                    mimeType: "text/html",
+                    chunks: [Data(#"<head><title>Chunked</title><meta property="og:image" content="/huge.png"></head>"#.utf8)]
+                )
+            case "https://chunked.example.com/huge.png":
+                return .chunkedStream(mimeType: "image/png", stream)
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+
+        let fetched = await fetcher.fetchMetadata(for: "https://chunked.example.com/")
+        let result = try XCTUnwrap(fetched)
+        XCTAssertEqual(result.pageTitle, "Chunked")
+        XCTAssertNil(result.previewImageData)
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while stream.deliveredCountAtStop == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let delivered = try XCTUnwrap(stream.deliveredCountAtStop, "stopLoading was never called")
+        XCTAssertGreaterThan(delivered * stream.chunk.count, BuferConstants.maxLinkPreviewImageBytes)
+        XCTAssertLessThan(delivered, stream.chunkCount)
+    }
+
     func testVisionHandlesEmptyCorruptAndBlankInputsCleanly() async throws {
         let extractor = VisionImageExtractor()
 
@@ -1757,6 +1814,7 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
             declaredContentLength: Int64? = nil,
             remoteAddressMetrics: (delegate: any URLSessionTaskDelegate, address: String)? = nil
         )
+        case chunkedStream(mimeType: String, MockChunkStream)
         case redirect(to: String)
         case error(Error)
     }
@@ -1780,6 +1838,30 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
         switch current(request) {
         case let .error(error):
             client?.urlProtocol(self, didFailWithError: error)
+        case let .chunkedStream(mimeType, stream):
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": mimeType, "Transfer-Encoding": "chunked"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            activeStream = stream
+            // Paced on the loading thread's run loop so `stopLoading` can interrupt the stream.
+            let timer = Timer(timeInterval: 0.005, repeats: true) { [weak self] timer in
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                if stream.takeNextChunk() {
+                    self.client?.urlProtocol(self, didLoad: stream.chunk)
+                } else {
+                    timer.invalidate()
+                    self.client?.urlProtocolDidFinishLoading(self)
+                }
+            }
+            streamTimer = timer
+            RunLoop.current.add(timer, forMode: .common)
         case let .redirect(destination):
             guard let nextURL = URL(string: destination),
                   let response = HTTPURLResponse(
@@ -1821,7 +1903,46 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() {}
+    private var activeStream: MockChunkStream?
+    private var streamTimer: Timer?
+
+    override func stopLoading() {
+        streamTimer?.invalidate()
+        streamTimer = nil
+        activeStream?.recordStop()
+        activeStream = nil
+    }
+}
+
+private final class MockChunkStream: @unchecked Sendable {
+    let chunk: Data
+    let chunkCount: Int
+    private let lock = NSLock()
+    private var deliveredCount = 0
+    private var stoppedAt: Int?
+
+    init(chunk: Data, chunkCount: Int) {
+        self.chunk = chunk
+        self.chunkCount = chunkCount
+    }
+
+    var deliveredCountAtStop: Int? {
+        lock.withLock { stoppedAt }
+    }
+
+    func takeNextChunk() -> Bool {
+        lock.withLock {
+            guard deliveredCount < chunkCount else {
+                return false
+            }
+            deliveredCount += 1
+            return true
+        }
+    }
+
+    func recordStop() {
+        lock.withLock { stoppedAt = stoppedAt ?? deliveredCount }
+    }
 }
 
 private final class ConcurrencyTracker: @unchecked Sendable {

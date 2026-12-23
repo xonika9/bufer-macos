@@ -13,6 +13,7 @@ public enum HistoryStoreError: Error, Equatable, Sendable {
 
 public final class HistoryStore: @unchecked Sendable {
     public static let currentSchemaVersion = 1
+    private static let corruptBackupPrefix = "history"
     internal static let maxThumbnailBlobBytes = 2 * 1024 * 1024
 
     private struct LoadResult {
@@ -94,6 +95,12 @@ public final class HistoryStore: @unchecked Sendable {
 
     public var didPreserveCorruptManifest: Bool {
         preservedCorruptManifest
+    }
+
+    /// Whether a backup of a damaged history file, from this or an earlier launch, still sits
+    /// beside `history.json`. Reads the support directory on every call.
+    public var hasPreservedCorruptManifest: Bool {
+        preservedCorruptManifestExists() ?? false
     }
 
     public var items: [ClipboardItem] {
@@ -257,7 +264,7 @@ public final class HistoryStore: @unchecked Sendable {
                             hasExisting ? "\(UUID().uuidString).png" : "\(newItemID.uuidString).png"
                         },
                         validateExisting: {
-                            blobExistsAsRegularFile(named: $0, maxBytes: Self.maxThumbnailBlobBytes)
+                            blobExistsAsRegularFile(named: $0, maxBytes: BuferConstants.maxBlobBytes)
                         },
                         inFlightNames: &inFlightNames,
                         writtenNames: &writtenNames,
@@ -853,7 +860,7 @@ public final class HistoryStore: @unchecked Sendable {
     @discardableResult
     public func cleanupOrphanBlobs() -> Int {
         guard !hasUnreadableManifest,
-              !hasPreservedCorruptManifest() else {
+              preservedCorruptManifestExists() == false else {
             return 0
         }
         guard let entries = BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: blobsDirectoryURL),
@@ -875,13 +882,8 @@ public final class HistoryStore: @unchecked Sendable {
         return removed
     }
 
-    private func hasPreservedCorruptManifest() -> Bool {
-        guard let entries = BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: directoryURL) else {
-            return true
-        }
-        return entries.contains { name in
-            name.hasPrefix("history.corrupt-") && name.hasSuffix(".json")
-        }
+    private func preservedCorruptManifestExists() -> Bool? {
+        BuferPrivateStorage.containsPreservedCorruptFile(in: directoryURL, backupPrefix: Self.corruptBackupPrefix)
     }
 
     // MARK: - Blob reads
@@ -1292,7 +1294,7 @@ public final class HistoryStore: @unchecked Sendable {
         at historyFileURL: URL,
         preserve: (URL, String) -> Bool
     ) -> LoadResult {
-        if preserve(historyFileURL, "history") {
+        if preserve(historyFileURL, corruptBackupPrefix) {
             return LoadResult(items: [], hasUnreadableManifest: false, didPreserveCorruptManifest: true)
         }
         return LoadResult(items: [], hasUnreadableManifest: true, didPreserveCorruptManifest: false)

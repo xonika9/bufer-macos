@@ -18,8 +18,13 @@ final class SettingsViewModel {
     private(set) var configErrorMessage: String?
     private(set) var configLoadStatus: BuferConfigStore.LoadStatus
     private(set) var hasDegradedHistoryStorage: Bool
+    private(set) var hasPreservedCorruptHistory: Bool
+    private(set) var hasHistoryWriteFailure = false
     private(set) var unpinnedItemCount: Int
 
+    var hasHistoryStorageIssue: Bool {
+        hasDegradedHistoryStorage || hasHistoryWriteFailure || hasPreservedCorruptHistory
+    }
     var hasUnreadableConfig: Bool { configLoadStatus.isDegraded }
     var isTrackingPaused: Bool { config.isTrackingPaused }
     var historyLimit: HistoryLimitOption { config.historyLimit }
@@ -32,6 +37,7 @@ final class SettingsViewModel {
     let updates: UpdateViewModel
 
     @ObservationIgnored var onTrackingPausedChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onHistoryWriteFailureChanged: ((Bool) -> Void)?
     @ObservationIgnored var onHistoryCleared: (() -> Void)?
     @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
     @ObservationIgnored var onFetchLinkPreviewsChanged: ((Bool) -> Void)?
@@ -71,6 +77,7 @@ final class SettingsViewModel {
         config = loadedConfig
         configLoadStatus = loadResult.status
         hasDegradedHistoryStorage = historyStore.isStorageDegraded
+        hasPreservedCorruptHistory = historyStore.hasPreservedCorruptManifest
         unpinnedItemCount = historyStore.unpinnedItemCount
         pasteboardAccessState = monitor.accessState
         hotkey = loadedConfig.hotkey
@@ -224,6 +231,7 @@ final class SettingsViewModel {
         refreshPermissions()
         refreshLoginItemStatus()
         refreshHistoryStatus()
+        hasPreservedCorruptHistory = historyStore.hasPreservedCorruptManifest
         appIconCache = appIconCache.filter { $0.value != nil }
     }
 
@@ -236,6 +244,16 @@ final class SettingsViewModel {
     func refreshHistoryStatus() {
         hasDegradedHistoryStorage = historyStore.isStorageDegraded
         unpinnedItemCount = historyStore.unpinnedItemCount
+    }
+
+    /// Records whether the latest clipboard capture reached the disk. Carries no error details,
+    /// so paths and clipboard contents can't leak into the UI.
+    func setHistoryWriteFailure(_ failed: Bool) {
+        guard failed != hasHistoryWriteFailure else {
+            return
+        }
+        hasHistoryWriteFailure = failed
+        onHistoryWriteFailureChanged?(failed)
     }
 
     func openAccessibilitySettings() {

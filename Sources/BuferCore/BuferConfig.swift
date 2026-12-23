@@ -217,13 +217,18 @@ public final class BuferConfigStore: @unchecked Sendable {
     }
 
     /// Safe fallback config used when an existing `config.json` is unreadable or corrupt:
-    /// pauses clipboard capture and disables outbound link previews to prevent privacy regressions.
+    /// pauses clipboard capture and disables outbound link previews to prevent privacy regressions,
+    /// and keeps the widest history limits because the user's own limits are unknown.
     public static var degradedDefault: BuferConfig {
         var config = BuferConfig.default
         config.isTrackingPaused = true
         config.fetchLinkPreviews = false
+        config.historyLimit = .items1000
+        config.retentionPeriod = .forever
         return config
     }
+
+    private static let corruptBackupPrefix = "config"
 
     private let fileURL: URL
     private let fileManager: FileManager
@@ -238,6 +243,7 @@ public final class BuferConfigStore: @unchecked Sendable {
     }
 
     /// Loads the persisted config along with whether an existing file was unreadable or preserved.
+    /// After a corrupt config was moved aside, every load stays degraded until a config is saved.
     public func loadWithStatus() -> LoadResult {
         lock.withLock {
             let probe = BuferPrivateStorage.entryExistsWithoutFollowingSymlinks(at: fileURL)
@@ -245,6 +251,13 @@ public final class BuferConfigStore: @unchecked Sendable {
                 return LoadResult(config: Self.degradedDefault, status: .unreadable)
             }
             guard probe.exists else {
+                let hasPreservedCorruptConfig = BuferPrivateStorage.containsPreservedCorruptFile(
+                    in: fileURL.deletingLastPathComponent(),
+                    backupPrefix: Self.corruptBackupPrefix
+                )
+                if hasPreservedCorruptConfig == true {
+                    return LoadResult(config: Self.degradedDefault, status: .corruptPreserved)
+                }
                 return LoadResult(config: .default, status: .missing)
             }
             if let data = BuferPrivateStorage.readRegularFileIfExists(
@@ -256,7 +269,7 @@ public final class BuferConfigStore: @unchecked Sendable {
             }
             let preserved = BuferPrivateStorage.preserveCorruptFile(
                 at: fileURL,
-                backupPrefix: "config"
+                backupPrefix: Self.corruptBackupPrefix
             )
             return LoadResult(
                 config: Self.degradedDefault,

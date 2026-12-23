@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import XCTest
 @testable import BuferCore
 
@@ -2165,5 +2167,45 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertThrowsError(try degradedStore.markCopied(id: first.id, now: t5)) { error in
             XCTAssertEqual(error as? HistoryStoreError, .unreadableHistoryPreserved)
         }
+    }
+
+    func testRecopyingImageLargerThanThumbnailLimitKeepsExistingBlob() throws {
+        let (store, _) = try makeStore()
+        let png = makeNoisePNG(side: 1_024)
+        XCTAssertGreaterThan(png.count, HistoryStore.maxThumbnailBlobBytes)
+        let snapshot = PasteboardSnapshot(imageData: png, imageIsPNG: true)
+
+        let first = try XCTUnwrap(try store.record(snapshot: snapshot, now: fixedDate()))
+        let second = try XCTUnwrap(try store.record(snapshot: snapshot, now: fixedDate(minute: 1)))
+
+        XCTAssertEqual(second.id, first.id)
+        XCTAssertEqual(second.timesCopied, 2)
+        XCTAssertEqual(second.image?.blobFilename, first.image?.blobFilename)
+        XCTAssertGreaterThan(store.readImageData(for: second)?.count ?? 0, HistoryStore.maxThumbnailBlobBytes)
+    }
+
+    private func makeNoisePNG(side: Int) -> Data {
+        var state: UInt32 = 0x1234_5678
+        var pixels = [UInt8](repeating: 255, count: side * side * 4)
+        for index in pixels.indices where index % 4 != 3 {
+            state ^= state << 13
+            state ^= state >> 17
+            state ^= state << 5
+            pixels[index] = UInt8(truncatingIfNeeded: state)
+        }
+        let context = CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let output = CFDataCreateMutable(nil, 0)!
+        let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
     }
 }

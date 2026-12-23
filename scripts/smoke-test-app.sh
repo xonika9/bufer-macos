@@ -39,28 +39,27 @@ process_is_present() {
 }
 
 process_classification() {
-  local pid=$1 expected=${smoke_start_tokens[$1]:-} state current
+  local pid=$1 expected=${smoke_start_tokens[$1]:-} snapshot state current
   [[ "$pid" == <-> ]] || {
     print unclear
     return
   }
-  state=$(process_state "$pid") || {
-    print gone
+  # One ps call, so the process cannot exit between reading stat and lstart.
+  snapshot=$(ps -p "$pid" -o stat= -o lstart= 2>/dev/null) || snapshot=
+  read -r state current <<< "$snapshot" || true
+  if [[ -z "$state" ]]; then
+    if process_is_present "$pid"; then
+      print unclear
+    else
+      print gone
+    fi
     return
-  }
+  fi
   [[ "$state" == Z* ]] && {
     print gone
     return
   }
-  [[ -n "$expected" ]] || {
-    print unclear
-    return
-  }
-  current=$(process_start_token "$pid") || {
-    print unclear
-    return
-  }
-  if [[ "$current" == "$expected" ]]; then
+  if [[ -n "$expected" && "$current" == "$expected" ]]; then
     print owned
   else
     print unclear

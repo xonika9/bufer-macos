@@ -270,6 +270,7 @@ final class TestPasteboardReader: PasteboardReading {
     var accessBehavior: NSPasteboard.AccessBehavior = .alwaysAllow
     var snapshot = PasteboardSnapshot()
     var itemTypesValue: [[String]] = [["public.utf8-plain-text"]]
+    private(set) var payloadReadCount = 0
 
     func readOutcome(
         expectedChangeCount: Int,
@@ -284,6 +285,7 @@ final class TestPasteboardReader: PasteboardReading {
         if shouldIgnore(flattenedTypes) {
             return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
         }
+        payloadReadCount += 1
         var result = snapshot
         if result.sourceApp == nil {
             result.sourceApp = sourceApp
@@ -413,6 +415,8 @@ final class TestUpdateChecker: UpdateChecking {
 func makeKeyEvent(
     keyCode: UInt16,
     modifiers: NSEvent.ModifierFlags,
+    characters: String = "",
+    windowNumber: Int = 0,
     isARepeat: Bool = false
 ) throws -> NSEvent {
     try XCTUnwrap(
@@ -421,10 +425,10 @@ func makeKeyEvent(
             location: .zero,
             modifierFlags: modifiers,
             timestamp: 0,
-            windowNumber: 0,
+            windowNumber: windowNumber,
             context: nil,
-            characters: "",
-            charactersIgnoringModifiers: "",
+            characters: characters,
+            charactersIgnoringModifiers: characters,
             isARepeat: isARepeat,
             keyCode: keyCode
         )

@@ -1222,6 +1222,191 @@ final class AppDelegateTests: XCTestCase {
 
     // MARK: - Helpers
 
+    func testCorruptConfigStaysDegradedAcrossLaunchesUntilSettingsAreSaved() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferCorruptRelaunch")
+        defer { removeTestDirectory(directory) }
+        let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
+        try Data("{corrupt".utf8).write(to: configDirectory.appendingPathComponent("config.json"))
+
+        var unlimited = BuferConfig.default
+        unlimited.retentionPeriod = .forever
+        let oldItem = try XCTUnwrap(
+            try HistoryStore(directoryURL: directory.appendingPathComponent("history", isDirectory: true)).record(
+                snapshot: PasteboardSnapshot(plainText: "older than default retention"),
+                config: unlimited,
+                now: Date().addingTimeInterval(-90 * 24 * 60 * 60)
+            )
+        )
+
+        func launch() async throws -> AppDelegateTestContext {
+            let context = try makeContext(
+                environment: [
+                    AppDelegate.disableUpdaterEnvironmentKey: "1",
+                    AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
+                ],
+                directory: directory,
+                savesInitialConfig: false
+            )
+            context.delegate.applicationDidFinishLaunching(
+                Notification(name: NSApplication.didFinishLaunchingNotification)
+            )
+            await context.delegate.maintenanceTask?.value
+            return context
+        }
+        func quit(_ context: AppDelegateTestContext) {
+            context.delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        }
+
+        for launchNumber in 1...2 {
+            let context = try await launch()
+            XCTAssertEqual(context.delegate.settings.configLoadStatus, .corruptPreserved, "Launch \(launchNumber)")
+            XCTAssertTrue(context.delegate.settings.isTrackingPaused, "Launch \(launchNumber)")
+            XCTAssertFalse(context.delegate.clipboardMonitor.isRunning, "Launch \(launchNumber)")
+            XCTAssertEqual(context.historyStore.items.map(\.id), [oldItem.id], "Launch \(launchNumber)")
+            if launchNumber == 2 {
+                context.delegate.settings.setTrackingPaused(false)
+            }
+            quit(context)
+        }
+
+        let recovered = try await launch()
+        XCTAssertEqual(recovered.delegate.settings.configLoadStatus, .loaded)
+        XCTAssertFalse(recovered.delegate.settings.isTrackingPaused)
+        XCTAssertTrue(recovered.delegate.clipboardMonitor.isRunning)
+        quit(recovered)
+    }
+
+    func testCaptureWriteFailureShowsContentFreeStatusUntilNextSuccess() async throws {
+        let attempts = LockedCounter()
+        let context = try makeContext(recordCapture: { _, _, _, _ in
+            if attempts.increment() == 1 {
+                throw BuferPrivateStorageError.writeFailed(ENOSPC)
+            }
+            return true
+        })
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+        delegate.configureStatusItem()
+        let button = try XCTUnwrap(delegate.statusItem?.button)
+        let normalToolTip = button.toolTip
+        delegate.clipboardMonitor.start()
+
+        context.reader.snapshot = PasteboardSnapshot(plainText: "secret clipboard text")
+        context.reader.changeCount = 1
+        delegate.clipboardMonitor.pollOnce()
+        await delegate.clipboardMonitor.flushPendingCaptures()
+        XCTAssertTrue(delegate.settings.hasHistoryWriteFailure)
+        XCTAssertEqual(
+            button.toolTip,
+            "Bufer — clipboard history\nCouldn't update history on disk."
+        )
+
+        context.reader.changeCount = 2
+        delegate.clipboardMonitor.pollOnce()
+        await delegate.clipboardMonitor.flushPendingCaptures()
+        XCTAssertFalse(delegate.settings.hasHistoryWriteFailure)
+        XCTAssertEqual(button.toolTip, normalToolTip)
+    }
+
+    func testTerminationIsBoundedWhileAnotherWriteHoldsTheStoreLock() async throws {
+        let parent = try makeTestDirectory(prefix: "BuferBlockedStore")
+        defer { removeTestDirectory(parent) }
+        let fileManager = BlockingDirectoryFileManager()
+        defer { fileManager.release() }
+        let storeRoot = parent.appendingPathComponent("root", isDirectory: true)
+        let store = HistoryStore(
+            directoryURL: storeRoot.appendingPathComponent("history", isDirectory: true),
+            fileManager: fileManager
+        )
+        let context = try makeContext(shutdownFlushTimeout: .milliseconds(80), historyStore: store)
+        defer { cleanUp(context) }
+
+        // With its parent gone, the next write recreates the directory while holding the store lock.
+        try FileManager.default.removeItem(at: storeRoot)
+        fileManager.blockNextCreation()
+        let blockedWrite = Task.detached { _ = try? store.flush() }
+        XCTAssertEqual(fileManager.waitUntilBlocked(), .success)
+
+        let start = ContinuousClock.now
+        XCTAssertEqual(context.delegate.applicationShouldTerminate(.shared), .terminateLater)
+        await context.delegate.terminationTask?.value
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+
+        fileManager.release()
+        await blockedWrite.value
+    }
+
+    func testNormalTerminationUpgradesLegacyHistoryManifest() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferLegacyQuit")
+        let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
+        try FileManager.default.createDirectory(at: historyDirectory, withIntermediateDirectories: true)
+        let historyURL = historyDirectory.appendingPathComponent("history.json")
+        try JSONEncoder().encode([makeItem(title: "legacy", plainText: "legacy")]).write(to: historyURL)
+        let context = try makeContext(directory: directory)
+        defer { cleanUp(context) }
+
+        XCTAssertEqual(context.delegate.applicationShouldTerminate(.shared), .terminateLater)
+        await context.delegate.terminationTask?.value
+
+        let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: historyURL)) as? [String: Any]
+        XCTAssertEqual(manifest?["schemaVersion"] as? Int, HistoryStore.currentSchemaVersion)
+    }
+
+    func testDataDirectoryOverrideIsolatesPreviewCleanupAndPurge() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferPreviewIsolation")
+        let context = try makeContext(
+            environment: [BuferConstants.dataDirectoryEnvironmentKey: directory.path],
+            directory: directory,
+            usesDefaultPreviewDirectory: true
+        )
+        defer { cleanUp(context) }
+        try FileManager.default.createDirectory(at: context.previewDirectory, withIntermediateDirectories: true)
+        let stale = context.previewDirectory.appendingPathComponent("stale.png")
+        let recent = context.previewDirectory.appendingPathComponent("recent.png")
+        try Data("stale".utf8).write(to: stale)
+        try Data("recent".utf8).write(to: recent)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-3 * 24 * 60 * 60)],
+            ofItemAtPath: stale.path
+        )
+
+        _ = await context.delegate.runMaintenance()
+        XCTAssertEqual(directoryEntryNames(at: context.previewDirectory), ["recent.png"])
+
+        context.delegate.settings.clearUnpinnedHistory()
+        XCTAssertEqual(directoryEntryNames(at: context.previewDirectory), [])
+    }
+
+    func testCopyFromPanelIsNotCapturedBackIntoHistory() async throws {
+        let writer = AppDelegatePasteboardWriterStub(changeCount: 41)
+        let context = try makeContext(pasteboardWriter: writer)
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+        _ = try context.historyStore.record(snapshot: PasteboardSnapshot(plainText: "own copy"))
+        delegate.historyViewModel.reloadItems()
+        context.reader.changeCount = 41
+        delegate.clipboardMonitor.start()
+
+        let copied = await delegate.historyViewModel.performCopy()
+        XCTAssertNotNil(copied)
+        XCTAssertEqual(writer.payloads.map(\.plainText), ["own copy"])
+        let timesCopied = context.historyStore.items.first?.timesCopied
+
+        context.reader.snapshot = PasteboardSnapshot(plainText: "own copy")
+        context.reader.changeCount = writer.changeCount
+        delegate.clipboardMonitor.pollOnce()
+        await delegate.clipboardMonitor.flushPendingCaptures()
+        XCTAssertEqual(context.reader.payloadReadCount, 0)
+        XCTAssertEqual(context.historyStore.items.map(\.timesCopied), [timesCopied])
+
+        context.reader.changeCount += 1
+        delegate.clipboardMonitor.pollOnce()
+        await delegate.clipboardMonitor.flushPendingCaptures()
+        XCTAssertEqual(context.reader.payloadReadCount, 1, "A later external copy must still be read")
+    }
+
     private static func validUpdaterInfo() -> [String: Any] {
         [
             "SUFeedURL": "https://github.com/xonika9/bufer-macos/releases/latest/download/appcast.xml",
@@ -1236,18 +1421,25 @@ final class AppDelegateTests: XCTestCase {
         linkMetadataFetcher: (any LinkMetadataFetching)? = nil,
         imageTextExtractor: any ImageTextExtracting = VisionImageExtractor(),
         shutdownFlushTimeout: Duration = AppDelegate.defaultShutdownFlushTimeout,
-        excludedAppPicker: AppDelegateExcludedAppPickerBox? = nil
+        excludedAppPicker: AppDelegateExcludedAppPickerBox? = nil,
+        directory existingDirectory: URL? = nil,
+        historyStore existingHistoryStore: HistoryStore? = nil,
+        savesInitialConfig: Bool = true,
+        usesDefaultPreviewDirectory: Bool = false,
+        pasteboardWriter: any PasteboardWriting = SystemPasteboardWriter()
     ) throws -> AppDelegateTestContext {
         _ = NSApplication.shared
-        let directory = try makeTestDirectory(prefix: "BuferAppDelegateTests")
+        let directory = try existingDirectory ?? makeTestDirectory(prefix: "BuferAppDelegateTests")
         let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
         let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
         let previewDirectory = directory.appendingPathComponent("bufer-preview", isDirectory: true)
-        let historyStore = HistoryStore(directoryURL: historyDirectory)
+        let historyStore = existingHistoryStore ?? HistoryStore(directoryURL: historyDirectory)
         let configStore = BuferConfigStore(
             fileURL: configDirectory.appendingPathComponent("config.json", isDirectory: false)
         )
-        try configStore.save(initialConfig)
+        if savesInitialConfig {
+            try configStore.save(initialConfig)
+        }
 
         let reader = TestPasteboardReader()
         let provider = TestFrontmostAppProvider()
@@ -1314,8 +1506,9 @@ final class AppDelegateTests: XCTestCase {
             },
             linkMetadataFetcher: linkMetadataFetcher,
             imageTextExtractor: imageTextExtractor,
+            pasteboardWriter: pasteboardWriter,
             shutdownFlushTimeout: shutdownFlushTimeout,
-            previewDirectoryURL: previewDirectory,
+            previewDirectoryURL: usesDefaultPreviewDirectory ? nil : previewDirectory,
             excludedAppPicker: pickerClosure
         )
 
@@ -1604,5 +1797,57 @@ private final class AnnotatorTestWorkspace: NSWorkspace {
     override func open(_ url: URL) -> Bool {
         fallbackOpenedURLs.append(url)
         return fallbackOpenResult
+    }
+}
+
+@MainActor
+private final class AppDelegatePasteboardWriterStub: PasteboardWriting {
+    private(set) var changeCount: Int
+    private(set) var payloads: [PasteboardPayload] = []
+
+    init(changeCount: Int) {
+        self.changeCount = changeCount
+    }
+
+    func write(_ payload: PasteboardPayload) -> Int? {
+        payloads.append(payload)
+        changeCount += 1
+        return changeCount
+    }
+}
+
+/// Blocks inside directory creation, which `HistoryStore` performs while holding its lock.
+private final class BlockingDirectoryFileManager: FileManager {
+    private let lock = NSLock()
+    private let blocked = DispatchSemaphore(value: 0)
+    private let released = DispatchSemaphore(value: 0)
+    private var shouldBlock = false
+
+    func blockNextCreation() {
+        lock.withLock { shouldBlock = true }
+    }
+
+    func waitUntilBlocked() -> DispatchTimeoutResult {
+        blocked.wait(timeout: .now() + 2)
+    }
+
+    func release() {
+        released.signal()
+    }
+
+    override func createDirectory(
+        at url: URL,
+        withIntermediateDirectories createIntermediates: Bool,
+        attributes: [FileAttributeKey: Any]? = nil
+    ) throws {
+        let blocks = lock.withLock {
+            defer { shouldBlock = false }
+            return shouldBlock
+        }
+        if blocks {
+            blocked.signal()
+            _ = released.wait(timeout: .now() + 5)
+        }
+        try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
     }
 }

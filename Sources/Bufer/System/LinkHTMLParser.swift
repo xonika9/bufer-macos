@@ -275,6 +275,16 @@ enum LinkHTMLParser {
         var copyStart = html.startIndex
         var scanCursor = html.startIndex
         let end = html.endIndex
+        var didReserve = false
+
+        // `result` stays empty while blocks are adjacent, so its emptiness can't mark the first pass.
+        func reserveOnce() {
+            guard !didReserve else {
+                return
+            }
+            didReserve = true
+            result.reserveCapacity(html.utf8.count)
+        }
 
         while scanCursor < end {
             guard let lt = html[scanCursor...].firstIndex(of: "<") else {
@@ -282,9 +292,7 @@ enum LinkHTMLParser {
             }
 
             if matchesASCIIPrefix("<!--", in: html, at: lt) {
-                if result.isEmpty {
-                    result.reserveCapacity(html.count)
-                }
+                reserveOnce()
                 result.append(contentsOf: html[copyStart..<lt])
                 let afterOpen = html.utf8.index(lt, offsetBy: 4)
                 guard afterOpen < html.utf8.endIndex,
@@ -299,9 +307,7 @@ enum LinkHTMLParser {
             }
 
             if let matched = matchRawElementOpen(in: html, at: lt) {
-                if result.isEmpty {
-                    result.reserveCapacity(html.count)
-                }
+                reserveOnce()
                 result.append(contentsOf: html[copyStart..<lt])
                 guard let openEnd = findTagEnd(in: html, from: matched.afterName) else {
                     copyStart = end
@@ -547,8 +553,8 @@ enum LinkHTMLParser {
             if text[index] == "&",
                let semicolon = text[index...].prefix(maxEntityCharacters).firstIndex(of: ";") {
                 let entity = String(text[text.index(after: index)..<semicolon])
-                if let decoded = decodeSingleEntity(entity) {
-                    result.append(decoded)
+                if let decoded = HTMLEntityDecoder.resolve(entity) {
+                    result.append(decoded == "\u{00A0}" ? " " : decoded)
                     index = text.index(after: semicolon)
                     continue
                 }
@@ -557,45 +563,5 @@ enum LinkHTMLParser {
             index = text.index(after: index)
         }
         return result
-    }
-
-    private static func decodeSingleEntity(_ entity: String) -> String? {
-        let lowered = entity.lowercased()
-        switch lowered {
-        case "amp": return "&"
-        case "lt": return "<"
-        case "gt": return ">"
-        case "quot": return "\""
-        case "apos": return "'"
-        case "nbsp": return " "
-        case "mdash": return "—"
-        case "ndash": return "–"
-        case "hellip": return "…"
-        case "laquo": return "«"
-        case "raquo": return "»"
-        case "copy": return "©"
-        case "reg": return "®"
-        case "trade": return "™"
-        case "lsquo": return "‘"
-        case "rsquo": return "’"
-        case "ldquo": return "“"
-        case "rdquo": return "”"
-        case "bull": return "•"
-        case "middot": return "·"
-        case "times": return "×"
-        default:
-            if lowered.hasPrefix("#x") {
-                let hex = String(lowered.dropFirst(2))
-                if let code = UInt32(hex, radix: 16), let scalar = UnicodeScalar(code) {
-                    return String(scalar)
-                }
-            } else if lowered.hasPrefix("#") {
-                let dec = String(lowered.dropFirst())
-                if let code = UInt32(dec, radix: 10), let scalar = UnicodeScalar(code) {
-                    return String(scalar)
-                }
-            }
-            return nil
-        }
     }
 }

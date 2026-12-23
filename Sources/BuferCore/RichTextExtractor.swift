@@ -301,7 +301,7 @@ enum RichTextExtractor {
             if ch == ";" {
                 let entity = String(scalars[bodyStart..<scan])
                 let afterSemi = scalars.index(after: scan)
-                if let resolved = resolveHTMLEntity(entity) {
+                if let resolved = HTMLEntityDecoder.resolve(entity) {
                     return (resolved, afterSemi)
                 }
                 return nil
@@ -313,46 +313,6 @@ enum RichTextExtractor {
             length += 1
         }
         return nil
-    }
-
-    private static func resolveHTMLEntity(_ entity: String) -> String? {
-        guard !entity.isEmpty else {
-            return nil
-        }
-        if entity.hasPrefix("#") {
-            let numeric = entity.dropFirst()
-            let codePoint: UInt32?
-            if numeric.hasPrefix("x") || numeric.hasPrefix("X") {
-                codePoint = UInt32(numeric.dropFirst(), radix: 16)
-            } else {
-                codePoint = UInt32(numeric, radix: 10)
-            }
-            guard let value = codePoint, value > 0, let scalar = UnicodeScalar(value) else {
-                return nil
-            }
-            return String(scalar)
-        }
-        switch entity {
-        case "amp": return "&"
-        case "lt": return "<"
-        case "gt": return ">"
-        case "quot": return "\""
-        case "apos": return "'"
-        case "nbsp": return "\u{00A0}"
-        case "mdash": return "\u{2014}"
-        case "ndash": return "\u{2013}"
-        case "hellip": return "\u{2026}"
-        case "lsquo": return "\u{2018}"
-        case "rsquo": return "\u{2019}"
-        case "ldquo": return "\u{201C}"
-        case "rdquo": return "\u{201D}"
-        case "bull": return "\u{2022}"
-        case "copy": return "\u{00A9}"
-        case "reg": return "\u{00AE}"
-        case "trade": return "\u{2122}"
-        default:
-            return nil
-        }
     }
 }
 

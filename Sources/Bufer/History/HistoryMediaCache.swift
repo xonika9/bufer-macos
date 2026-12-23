@@ -51,6 +51,11 @@ private final class TrackedImageCache {
 
 @MainActor
 final class HistoryMediaCache {
+    private struct FileTextPreview {
+        let lastCopiedAt: Date
+        let text: String?
+    }
+
     private static let maxFilePreviewDimension = 1600
 
     private static let previewableTextExtensions: Set<String> = [
@@ -77,7 +82,7 @@ final class HistoryMediaCache {
     private let linkFaviconCache: TrackedImageCache
     private var appIconCache: [String: NSImage?] = [:]
     private var fileIconCache: [String: NSImage?] = [:]
-    private var fileTextPreviewCache: [UUID: String?] = [:]
+    private var fileTextPreviewCache: [UUID: FileTextPreview] = [:]
     private(set) var pruneCount: Int = 0
 
     init(
@@ -148,17 +153,20 @@ final class HistoryMediaCache {
         linkFaviconCache.remove(id)
     }
 
+    /// Drops large images and everything read from user files, so a file that was edited or
+    /// restored while the panel was hidden is read again on the next presentation.
     func releaseLargeImages() {
         fullImageCache.removeAll()
         linkPreviewImageCache.removeAll()
         fileImagePreviewCache.removeAll()
         missingFileImagePreviewIDs.removeAll()
+        fileTextPreviewCache.removeAll()
+        fileIconCache = fileIconCache.filter { $0.value != nil }
     }
 
     func clearAll() {
         thumbnailCache.removeAll()
         linkFaviconCache.removeAll()
-        fileTextPreviewCache.removeAll()
         releaseLargeImages()
         appIconCache.removeAll()
         fileIconCache.removeAll()
@@ -280,12 +288,12 @@ final class HistoryMediaCache {
         guard item.type == .file, item.files.count == 1, let file = item.files.first else {
             return nil
         }
-        if let cached = fileTextPreviewCache[item.id] {
-            return cached
+        if let cached = fileTextPreviewCache[item.id], cached.lastCopiedAt == item.lastCopiedAt {
+            return cached.text
         }
-        let preview = Self.readTextFilePreview(atPath: file.path)
-        fileTextPreviewCache[item.id] = preview
-        return preview
+        let text = Self.readTextFilePreview(atPath: file.path)
+        fileTextPreviewCache[item.id] = FileTextPreview(lastCopiedAt: item.lastCopiedAt, text: text)
+        return text
     }
 
     private func cachedFileIcon(forPath path: String) -> NSImage? {
@@ -442,7 +450,9 @@ final class HistoryMediaCache {
         let url = URL(fileURLWithPath: path)
         let ext = url.pathExtension.lowercased()
         let baseName = url.lastPathComponent.lowercased()
-        let isKnownTextName = previewableTextExtensions.contains(ext)
+        let isKnownDotfile = ext.isEmpty && baseName.hasPrefix(".")
+            && previewableTextExtensions.contains(String(baseName.dropFirst()))
+        let isKnownTextName = isKnownDotfile || previewableTextExtensions.contains(ext)
             || baseName == "readme" || baseName == "license" || baseName == "makefile"
             || baseName == "dockerfile"
         guard isKnownTextName else {

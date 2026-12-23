@@ -814,4 +814,10 @@ final class ColorParserAndClassifierTests: XCTestCase {
             "missing.key.no.value"
         )
     }
+
+    func testHTMLOnlySnapshotDecodesTypographicAndUppercaseEntities() throws {
+        let html = Data("<p>&laquo;A&raquo; &middot; 2&times;3 &AMP; &LAQUO;B&RAQUO;&NBSP;&#x41;&#0;&#xD800;</p>".utf8)
+        let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: html)))
+        XCTAssertEqual(result.plainText, "«A» · 2×3 & «B» A&#0;&#xD800;")
+    }
 }

@@ -51,17 +51,19 @@ hdiutil_attempt=1
 while true; do
   rm -f "$staged_dmg"
   hdiutil_status=0
-  hdiutil_output=$(hdiutil create \
+  # -quiet would discard the error text, and hdiutil localizes that text by the
+  # system language even under LC_ALL=C; -verbose adds the numeric errno.
+  hdiutil_output=$(LC_ALL=C hdiutil create \
     -volname "Bufer $display_version" \
     -srcfolder "$content_dir" \
     -fs HFS+ \
     -format ULMO \
-    -quiet \
+    -verbose \
     "$staged_dmg" 2>&1) || hdiutil_status=$?
   if (( hdiutil_status == 0 )); then
     break
   fi
-  if (( hdiutil_attempt < hdiutil_max_attempts )) && print -r -- "$hdiutil_output" | grep -iq 'resource busy'; then
+  if (( hdiutil_attempt < hdiutil_max_attempts )) && print -r -- "$hdiutil_output" | grep -Eiq 'resource busy|hdiutil: create: returning 16$'; then
     print -u2 "hdiutil create hit transient Resource busy (attempt $hdiutil_attempt/$hdiutil_max_attempts); retrying..."
     hdiutil_attempt=$(( hdiutil_attempt + 1 ))
     sleep 1

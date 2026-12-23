@@ -252,6 +252,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private(set) var savedPanelOrigin: PanelOrigin?
     private(set) var presentationGeneration: UInt64 = 0
     private let isAppActive: () -> Bool
+    private let mouseLocation: () -> NSPoint
     private let onPanelOriginChanged: ((PanelOrigin?) -> Void)?
     private var isExternalModalPresented = false
     private var isProgrammaticMove = false
@@ -282,6 +283,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         calendar: Calendar = .current,
         configProvider: @escaping () -> BuferConfig = { .default },
         isAppActive: @escaping () -> Bool = { NSApp?.isActive ?? false },
+        mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
         onPanelOriginChanged: ((PanelOrigin?) -> Void)? = nil,
         notificationCenter: NotificationCenter = .default,
         addLocalKeyMonitor: @escaping (@escaping (NSEvent) -> NSEvent?) -> Any? = { handler in
@@ -301,6 +303,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         self.appearanceMode = appearance
         self.savedPanelOrigin = initialPanelOrigin.flatMap { $0.isFinite ? $0 : nil }
         self.isAppActive = isAppActive
+        self.mouseLocation = mouseLocation
         self.onPanelOriginChanged = onPanelOriginChanged
         self.notificationCenter = notificationCenter
         self.addLocalKeyMonitor = addLocalKeyMonitor
@@ -434,12 +437,18 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     func show(previousApplication: NSRunningApplication?) {
         navigationState.mode = .history
-        self.previousApplication = previousApplication
-        self.suspendedPreviousApplication = previousApplication
-        let target = previousApplication.map { TargetApplication(runningApplication: $0) }
-        viewModel.prepareForPresentation(target: target)
+        beginPresentation(previousApplication: previousApplication)
         presentPanel()
         viewModel.requestSearchFocus()
+    }
+
+    /// Resets the search, selection, and paste target left over from the previous presentation.
+    private func beginPresentation(previousApplication: NSRunningApplication?) {
+        self.previousApplication = previousApplication
+        suspendedPreviousApplication = previousApplication
+        viewModel.prepareForPresentation(
+            target: previousApplication.map { TargetApplication(runningApplication: $0) }
+        )
     }
 
     func showHistory(previousApplication: NSRunningApplication? = nil) {
@@ -457,7 +466,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     func showSettings(previousApplication: NSRunningApplication? = nil) {
         flushSavedPanelOrigin()
-        if previousApplication != nil, self.previousApplication == nil {
+        if !panel.isVisible {
+            beginPresentation(previousApplication: previousApplication)
+        } else if previousApplication != nil, self.previousApplication == nil {
             self.previousApplication = previousApplication
             self.suspendedPreviousApplication = previousApplication
         }
@@ -818,7 +829,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                   self.presentationGeneration == generation,
                   self.panel.isVisible,
                   !self.suppressesAutoDismiss,
-                  self.isClickInsideStatusItem?(NSEvent.mouseLocation) != true,
+                  self.isClickInsideStatusItem?(self.mouseLocation()) != true,
                   NSApp.keyWindow !== self.panel else {
                 return
             }
@@ -837,7 +848,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                       !self.suppressesAutoDismiss else {
                     return
                 }
-                let screenPoint = NSEvent.mouseLocation
+                let screenPoint = self.mouseLocation()
                 if self.isClickInsideStatusItem?(screenPoint) == true {
                     return
                 }
@@ -868,7 +879,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 guard let self,
                       self.panel.isVisible,
                       !self.suppressesAutoDismiss,
-                      self.isClickInsideStatusItem?(NSEvent.mouseLocation) != true else {
+                      self.isClickInsideStatusItem?(self.mouseLocation()) != true else {
                     return
                 }
                 self.hide(restoreFocus: false)
@@ -928,6 +939,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             let handled = handleSettingsKeyDown(
                 keyCode: event.keyCode,
                 modifiers: modifiers,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 isRepeat: event.isARepeat
             )
             return handled ? nil : event
@@ -949,17 +961,22 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     func handleSettingsKeyDown(
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags,
+        charactersIgnoringModifiers: String? = nil,
         isRepeat: Bool = false
     ) -> Bool {
+        let shortcutKey = Self.shortcutKeyCode(
+            keyCode: keyCode,
+            charactersIgnoringModifiers: charactersIgnoringModifiers
+        )
         if keyCode == UInt16(kVK_Escape) && modifiers.isEmpty && !isRepeat {
             showHistory()
             return true
         }
-        if keyCode == UInt16(kVK_ANSI_Comma) && modifiers == .command && !isRepeat {
+        if shortcutKey == UInt16(kVK_ANSI_Comma) && modifiers == .command && !isRepeat {
             showHistory()
             return true
         }
-        if keyCode == UInt16(kVK_ANSI_W) && modifiers == .command && !isRepeat {
+        if shortcutKey == UInt16(kVK_ANSI_W) && modifiers == .command && !isRepeat {
             hide(restoreFocus: true)
             return true
         }
@@ -993,12 +1010,16 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         charactersIgnoringModifiers: String? = nil,
         isRepeat: Bool = false
     ) -> Bool {
+        let shortcutKey = Self.shortcutKeyCode(
+            keyCode: keyCode,
+            charactersIgnoringModifiers: charactersIgnoringModifiers
+        )
         let isReturn = keyCode == UInt16(kVK_Return) || keyCode == UInt16(kVK_ANSI_KeypadEnter)
         let isEscape = keyCode == UInt16(kVK_Escape)
         let isMoveUp = (modifiers.isEmpty && keyCode == UInt16(kVK_UpArrow))
-            || (modifiers == .control && keyCode == UInt16(kVK_ANSI_P))
+            || (modifiers == .control && shortcutKey == UInt16(kVK_ANSI_P))
         let isMoveDown = (modifiers.isEmpty && keyCode == UInt16(kVK_DownArrow))
-            || (modifiers == .control && keyCode == UInt16(kVK_ANSI_N))
+            || (modifiers == .control && shortcutKey == UInt16(kVK_ANSI_N))
 
         if let overlay = viewModel.activeOverlay {
             switch overlay {
@@ -1058,7 +1079,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.toggleQuickLook()
                     return true
                 }
-                if (keyCode == UInt16(kVK_ANSI_Y) && modifiers == .command)
+                if (shortcutKey == UInt16(kVK_ANSI_Y) && modifiers == .command)
                     || (keyCode == UInt16(kVK_Space) && modifiers.isEmpty) {
                     guard !isRepeat else { return true }
                     viewModel.toggleQuickLook()
@@ -1071,7 +1092,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.activeOverlay = nil
                     return true
                 }
-                if keyCode == UInt16(kVK_ANSI_P) && modifiers == .command {
+                if shortcutKey == UInt16(kVK_ANSI_P) && modifiers == .command {
                     guard !isRepeat else { return true }
                     viewModel.activeOverlay = nil
                     return true
@@ -1101,7 +1122,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     }
                     return true
                 }
-                if keyCode == UInt16(kVK_ANSI_K) && modifiers == .command {
+                if shortcutKey == UInt16(kVK_ANSI_K) && modifiers == .command {
                     guard !isRepeat else { return true }
                     viewModel.toggleActionsMenu()
                     return true
@@ -1138,7 +1159,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     return true
                 }
                 if let command = actionCommand(
-                    keyCode: keyCode,
+                    shortcutKey: shortcutKey,
                     modifiers: modifiers,
                     isReturn: isReturn
                 ) {
@@ -1175,20 +1196,20 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             return true
         }
 
-        if keyCode == UInt16(kVK_ANSI_K) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_K) && modifiers == .command {
             guard !isRepeat else { return true }
             viewModel.toggleActionsMenu()
             return true
         }
 
-        if keyCode == UInt16(kVK_ANSI_P) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_P) && modifiers == .command {
             guard !isRepeat else { return true }
             viewModel.toggleFilterMenu()
             return true
         }
 
         if let command = actionCommand(
-            keyCode: keyCode,
+            shortcutKey: shortcutKey,
             modifiers: modifiers,
             isReturn: isReturn
         ) {
@@ -1224,6 +1245,37 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         return false
     }
 
+    private static let shortcutKeyCodesByCharacter: [Character: Int] = [
+        "a": kVK_ANSI_A,
+        "c": kVK_ANSI_C,
+        "e": kVK_ANSI_E,
+        "k": kVK_ANSI_K,
+        "n": kVK_ANSI_N,
+        "o": kVK_ANSI_O,
+        "p": kVK_ANSI_P,
+        "r": kVK_ANSI_R,
+        "s": kVK_ANSI_S,
+        "w": kVK_ANSI_W,
+        "x": kVK_ANSI_X,
+        "y": kVK_ANSI_Y,
+        ",": kVK_ANSI_Comma
+    ]
+
+    /// Maps the typed character to the ANSI key code used by letter and comma shortcuts, so they
+    /// follow the printed keys on QWERTZ, AZERTY, and Dvorak. Layouts that type a non-ASCII
+    /// character, such as Cyrillic, keep the physical key. Visible ASCII that no shortcut uses
+    /// maps to a code that matches nothing.
+    static func shortcutKeyCode(keyCode: UInt16, charactersIgnoringModifiers: String?) -> UInt16 {
+        guard let characters = charactersIgnoringModifiers?.lowercased(),
+              characters.count == 1,
+              let character = characters.first,
+              let ascii = character.asciiValue,
+              (0x21...0x7E).contains(ascii) else {
+            return keyCode
+        }
+        return shortcutKeyCodesByCharacter[character].map(UInt16.init) ?? .max
+    }
+
     static func commandDigit(
         keyCode: UInt16,
         charactersIgnoringModifiers: String?
@@ -1249,7 +1301,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
 
     private func actionCommand(
-        keyCode: UInt16,
+        shortcutKey: UInt16,
         modifiers: NSEvent.ModifierFlags,
         isReturn: Bool
     ) -> PanelCommand? {
@@ -1268,53 +1320,53 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             }
             return nil
         }
-        if keyCode == UInt16(kVK_ANSI_C) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_C) && modifiers == .command {
             if let editor = panel.firstResponder as? NSTextView,
                editor.selectedRange().length > 0 {
                 return nil
             }
             return .copy
         }
-        if keyCode == UInt16(kVK_ANSI_C) && modifiers == [.option, .command] {
+        if shortcutKey == UInt16(kVK_ANSI_C) && modifiers == [.option, .command] {
             return .copyTextFromImage
         }
-        if keyCode == UInt16(kVK_ANSI_C) && modifiers == [.option, .shift, .command] {
+        if shortcutKey == UInt16(kVK_ANSI_C) && modifiers == [.option, .shift, .command] {
             return .copyTextFromQRCode
         }
-        if keyCode == UInt16(kVK_ANSI_P) && modifiers == [.command, .shift] {
+        if shortcutKey == UInt16(kVK_ANSI_P) && modifiers == [.command, .shift] {
             return .togglePin
         }
-        if keyCode == UInt16(kVK_ANSI_O) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_O) && modifiers == .command {
             return .openOrReveal
         }
-        if keyCode == UInt16(kVK_ANSI_X) && modifiers == .control {
+        if shortcutKey == UInt16(kVK_ANSI_X) && modifiers == .control {
             return .delete
         }
-        if keyCode == UInt16(kVK_ANSI_X) && modifiers == [.shift, .command] {
+        if shortcutKey == UInt16(kVK_ANSI_X) && modifiers == [.shift, .command] {
             return .deleteRecent
         }
-        if keyCode == UInt16(kVK_ANSI_X) && modifiers == [.control, .shift] {
+        if shortcutKey == UInt16(kVK_ANSI_X) && modifiers == [.control, .shift] {
             return .clearHistory
         }
-        if keyCode == UInt16(kVK_ANSI_Y) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_Y) && modifiers == .command {
             return .quickLook
         }
-        if keyCode == UInt16(kVK_ANSI_E) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_E) && modifiers == .command {
             return .editContent
         }
-        if keyCode == UInt16(kVK_ANSI_R) && modifiers == [.command, .shift] {
+        if shortcutKey == UInt16(kVK_ANSI_R) && modifiers == [.command, .shift] {
             return .rename
         }
-        if keyCode == UInt16(kVK_ANSI_S) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_S) && modifiers == .command {
             return .saveImage
         }
-        if keyCode == UInt16(kVK_ANSI_A) && modifiers == [.shift, .command] {
+        if shortcutKey == UInt16(kVK_ANSI_A) && modifiers == [.shift, .command] {
             return .annotateInPreview
         }
-        if keyCode == UInt16(kVK_ANSI_Comma) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_Comma) && modifiers == .command {
             return .openSettings
         }
-        if keyCode == UInt16(kVK_ANSI_W) && modifiers == .command {
+        if shortcutKey == UInt16(kVK_ANSI_W) && modifiers == .command {
             return .closePanel
         }
         return nil
