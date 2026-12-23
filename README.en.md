@@ -24,6 +24,17 @@ Clipboard history in the macOS menu bar: a native glass panel with instant searc
 
 > I publish field notes on AI models and developer tooling in [Контролируемые галлюцинации](https://t.me/+DOZWlhI4r4EyYjgy), a Russian-language Telegram channel.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/bufer-history-dark.png">
+    <img src="assets/bufer-history-light.png" alt="The history panel: entries on the left, preview and information on the right" width="640">
+  </picture>
+</p>
+
+<p align="center">
+  <sub>On the left, everything you copied. On the right, what is about to be pasted.</sub>
+</p>
+
 ## Installation
 
 Requires macOS 26 or newer on Apple Silicon.

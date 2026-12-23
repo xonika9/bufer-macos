@@ -24,6 +24,17 @@
 
 > Полевые заметки об ИИ-моделях и инструментах разработчика я пишу в телеграм-канале [Контролируемые галлюцинации](https://t.me/+DOZWlhI4r4EyYjgy).
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/bufer-history-dark.png">
+    <img src="assets/bufer-history-light.png" alt="Панель истории: слева записи, справа превью и информация" width="640">
+  </picture>
+</p>
+
+<p align="center">
+  <sub>Слева всё, что скопировано. Справа то, что сейчас вставится.</sub>
+</p>
+
 ## Установка
 
 Нужна macOS 26 или новее на Apple Silicon.
