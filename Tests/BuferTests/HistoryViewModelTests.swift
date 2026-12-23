@@ -3,7 +3,6 @@ import BuferCore
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
-import ImageIO
 import SwiftUI
 import XCTest
 @testable import Bufer
@@ -158,7 +157,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
 
-        // Empty list: moveSelection does not increment scroll token.
         let initialToken = viewModel.selectionKeyboardScrollToken
         viewModel.moveSelection(delta: 1)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
@@ -170,7 +168,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedItemID, first.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
 
-        // Mouse selection must never trigger keyboard scroll.
         viewModel.selectItem(third.id)
         XCTAssertEqual(viewModel.selectedItemID, third.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
@@ -183,7 +180,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedItemID, second.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken)
 
-        // Keyboard navigation increments scroll token (including clamped bounds and nil recovery).
         viewModel.moveSelection(delta: 1)
         XCTAssertEqual(viewModel.selectedItemID, third.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 1)
@@ -197,12 +193,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedItemID, third.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 3)
 
-        // Presentation reset selects first item and increments scroll token.
         viewModel.prepareForPresentation(target: nil)
         XCTAssertEqual(viewModel.selectedItemID, first.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 4)
 
-        // Jump-to-first / jump-to-last keyboard shortcuts also increment scroll token.
         viewModel.selectLastItem()
         XCTAssertEqual(viewModel.selectedItemID, third.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 5)
@@ -211,7 +205,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedItemID, first.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 6)
 
-        // Mouse click right after keyboard jump still leaves scroll token unchanged.
         viewModel.selectItem(third.id)
         XCTAssertEqual(viewModel.selectedItemID, third.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, initialToken + 6)
@@ -251,20 +244,17 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.flatItems.map(\.id), [today.id, yesterday.id, older.id])
         assertIndexConsistency()
 
-        // Insert a newer item into Today and verify downstream offsets shift cleanly.
         let inserted = try recordText("Today newest", source: nil, at: dayDate(day: 19, hour: 12), in: harness.store)
         viewModel.reloadItems()
         XCTAssertEqual(viewModel.flatItems.map(\.id), [inserted.id, today.id, yesterday.id, older.id])
         assertIndexConsistency()
 
-        // Pin an older item so a new Pinned section appears at index 0.
         viewModel.selectItem(older.id)
         XCTAssertTrue(viewModel.performTogglePin())
         XCTAssertEqual(viewModel.sections.first?.kind, .pinned)
         XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id, inserted.id, today.id, yesterday.id])
         assertIndexConsistency()
 
-        // Filter by type and by search query (including no-match).
         viewModel.selectedFilter = .link
         XCTAssertEqual(viewModel.flatItems.map(\.id), [yesterday.id])
         assertIndexConsistency()
@@ -281,7 +271,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.searchQuery = ""
         assertIndexConsistency()
 
-        // Delete a middle item and then unpin the pinned item.
         viewModel.selectItem(today.id)
         viewModel.performDeleteSelected()
         XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id, inserted.id, yesterday.id])
@@ -311,7 +300,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             localizedName: "TextEdit"
         )
 
-        // 1. Untrusted + no target -> Copy-only, Accessibility hint, no duplicate Copy row
         XCTAssertFalse(viewModel.isAccessibilityGranted)
         XCTAssertFalse(viewModel.canAutoPaste)
         XCTAssertEqual(viewModel.primaryActionTitle, appLocalized("history.action.copy", fallback: "Copy"))
@@ -337,7 +325,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(untrustedNoTargetActions.first(where: { $0.kind == .pasteAndKeepOpen })?.usesTargetAppIcon, false)
 
-        // 2. Untrusted + target -> still Copy-only, Accessibility hint, no duplicate Copy row
         viewModel.setTargetApplication(target)
         XCTAssertFalse(viewModel.isAccessibilityGranted)
         XCTAssertFalse(viewModel.canAutoPaste)
@@ -350,7 +337,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .copy }))
         XCTAssertEqual(viewModel.availableActions.first(where: { $0.kind == .paste })?.usesTargetAppIcon, false)
 
-        // 3. Trusted + target -> Auto-paste enabled, Paste labels, distinct Copy row
         harness.trust.trusted = true
         viewModel.refreshAccessibility()
         XCTAssertTrue(viewModel.isAccessibilityGranted)
@@ -373,14 +359,12 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(trustedWithTargetActions.first(where: { $0.kind == .pasteAndKeepOpen })?.usesTargetAppIcon, true)
 
-        // Trusted + target with image item -> "Paste as PNG"
         viewModel.selectItem(imageItem.id)
         XCTAssertEqual(
             viewModel.availableActions.first(where: { $0.kind == .pasteAsPNG })?.title,
             appLocalized("actions.pasteAsPNG", fallback: "Paste as PNG")
         )
 
-        // 4. Trusted + no target -> Copy-only, noTarget tooltip, no duplicate Copy row, no Enable Auto-Paste
         viewModel.setTargetApplication(nil)
         XCTAssertNil(viewModel.targetAppName)
         XCTAssertTrue(viewModel.isAccessibilityGranted)
@@ -397,7 +381,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("actions.copyAsPNG", fallback: "Copy as PNG")
         )
 
-        // Trusted + target with blank name -> falls back to generic "Paste"
         viewModel.selectItem(textItem.id)
         viewModel.setTargetApplication(TargetApplication(processIdentifier: 77, localizedName: "   "))
         XCTAssertTrue(viewModel.canAutoPaste)
@@ -1171,7 +1154,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             links.append(updatedLink)
         }
 
-        // Count limits bound both thumbnailCache and linkFaviconCache.
         let countBounded = HistoryMediaCache(
             store: store,
             thumbnailCountLimit: 3,
@@ -1211,7 +1193,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertGreaterThan(costBounded.cachedFaviconCount, 0)
         XCTAssertLessThanOrEqual(costBounded.cachedFaviconCount, 2)
 
-        // prune(keeping:), invalidateLinkMetadata(for:), and clearAll() remove evicted/deleted IDs.
         let cache = HistoryMediaCache(store: store)
         let keptThumb = try XCTUnwrap(cache.thumbnailImage(for: images[0]))
         XCTAssertNotNil(cache.thumbnailImage(for: images[1]))
@@ -1282,7 +1263,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(smallFallback.size.width, 24)
         XCTAssertEqual(smallFallback.size.height, 16)
 
-        // Replace bombItem's full blob with a header-patched PNG claiming 20_000 x 20_000 pixels.
         let bombBlobName = try XCTUnwrap(bombItem.image?.blobFilename)
         let bombPNG = makePixelBombHeaderPNG(width: 20_000, height: 20_000)
         try BuferPrivateStorage.writeAtomically(
@@ -1302,21 +1282,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         var crc = pngCRC32(bytes[12..<29]).bigEndian
         withUnsafeBytes(of: &crc) { bytes.replaceSubrange(29..<33, with: $0) }
         return Data(bytes)
-    }
-
-    private func pngCRC32<S: Collection>(_ slice: S) -> UInt32 where S.Element == UInt8 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in slice {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                if (crc & 1) != 0 {
-                    crc = (crc >> 1) ^ 0xEDB8_8320
-                } else {
-                    crc >>= 1
-                }
-            }
-        }
-        return crc ^ 0xFFFF_FFFF
     }
 
     @MainActor
@@ -1858,8 +1823,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(mkfifo(fifoImageURL.path, 0o600), 0)
 
         let cyrillicURL = directory.appendingPathComponent("notes.txt")
-        // 1 ASCII byte + 5000 2-byte Cyrillic chars ("Ж") -> byte 8192 lands in the middle of a 2-byte UTF-8 sequence
         let cyrillicText = "A" + String(repeating: "Ж", count: 5_000)
+        XCTAssertNil(String(data: Data(cyrillicText.utf8).prefix(8_192), encoding: .utf8))
         try Data(cyrillicText.utf8).write(to: cyrillicURL)
 
         let nulURL = directory.appendingPathComponent("binary.txt")
@@ -1903,7 +1868,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.filePreviewImage(for: bombItem))
 
         let rotatedURL = directory.appendingPathComponent("rotated-photo.jpg")
-        let rotatedJPEG = makeEXIFRotatedSplitJPEG(rawWidth: 2400, rawHeight: 1200, orientation: 6)
+        let rotatedJPEG = makeEXIFRotatedSplitJPEG(rawWidth: 2400, rawHeight: 1200, orientation: 6, quality: 0.9)
         try rotatedJPEG.write(to: rotatedURL)
         let rotatedItem = try XCTUnwrap(
             try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [rotatedURL]), config: .default, now: date(11, 1))
@@ -1916,110 +1881,12 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(Int(preview.size.width), 800)
         XCTAssertEqual(Int(preview.size.height), 1600)
 
-        let topPixel = try XCTUnwrap(sampleRGBPixel(in: cgImage, x: 400, y: 200))
-        let bottomPixel = try XCTUnwrap(sampleRGBPixel(in: cgImage, x: 400, y: 1400))
+        let topPixel = try XCTUnwrap(sampleRGBPixel(in: cgImage, xFromLeft: 400, yFromTop: 200))
+        let bottomPixel = try XCTUnwrap(sampleRGBPixel(in: cgImage, xFromLeft: 400, yFromTop: 1400))
         XCTAssertGreaterThan(topPixel.r, 200)
         XCTAssertLessThan(topPixel.b, 60)
         XCTAssertGreaterThan(bottomPixel.b, 200)
         XCTAssertLessThan(bottomPixel.r, 60)
-    }
-
-    private func makeCraftedHeaderPNG(width: UInt32, height: UInt32) -> Data {
-        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        var ihdr = Data()
-        var w = width.bigEndian
-        var h = height.bigEndian
-        ihdr.append(Data(bytes: &w, count: 4))
-        ihdr.append(Data(bytes: &h, count: 4))
-        ihdr.append(contentsOf: [8, 2, 0, 0, 0])
-        data.append(pngChunk(type: "IHDR", payload: ihdr))
-        data.append(pngChunk(type: "IDAT", payload: Data([0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01])))
-        data.append(pngChunk(type: "IEND", payload: Data()))
-        return data
-    }
-
-    private func pngChunk(type: String, payload: Data) -> Data {
-        let typeBytes = Data(type.utf8)
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in typeBytes {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
-            }
-        }
-        for byte in payload {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
-            }
-        }
-        crc ^= 0xFFFF_FFFF
-
-        var chunk = Data()
-        var lengthBE = UInt32(payload.count).bigEndian
-        var crcBE = crc.bigEndian
-        chunk.append(Data(bytes: &lengthBE, count: 4))
-        chunk.append(typeBytes)
-        chunk.append(payload)
-        chunk.append(Data(bytes: &crcBE, count: 4))
-        return chunk
-    }
-
-    private func makeEXIFRotatedSplitJPEG(rawWidth: Int, rawHeight: Int, orientation: UInt32) -> Data {
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        let context = CGContext(
-            data: nil,
-            width: rawWidth,
-            height: rawHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: rawWidth / 2, height: rawHeight))
-        context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
-        context.fill(CGRect(x: rawWidth / 2, y: 0, width: rawWidth - rawWidth / 2, height: rawHeight))
-        let cgImage = context.makeImage()!
-
-        let output = CFDataCreateMutable(nil, 0)!
-        let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil)!
-        let properties: [CFString: Any] = [
-            kCGImagePropertyOrientation: orientation,
-            kCGImageDestinationLossyCompressionQuality: 0.9
-        ]
-        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-        return output as Data
-    }
-
-    private func sampleRGBPixel(in image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8)? {
-        guard x >= 0, x < image.width, y >= 0, y < image.height,
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
-            return nil
-        }
-        var rgba = [UInt8](repeating: 0, count: 4)
-        guard let context = CGContext(
-            data: &rgba,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-        context.draw(
-            image,
-            in: CGRect(
-                x: -x,
-                y: -(image.height - 1 - y),
-                width: image.width,
-                height: image.height
-            )
-        )
-        return (rgba[0], rgba[1], rgba[2])
     }
 
     @MainActor
@@ -2035,13 +1902,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
         viewModel.reloadItems()
 
-        // OKLCH search matches color item
         let oklch = try XCTUnwrap(color.color?.oklchString)
         viewModel.searchQuery = oklch
         XCTAssertEqual(viewModel.flatItems.map(\.id), [color.id])
         viewModel.searchQuery = ""
 
-        // Overlay mutual exclusion clears actionSearchQuery when transitioning
         viewModel.selectItem(first.id)
         viewModel.toggleActionsMenu()
         viewModel.actionSearchQuery = "pin"
@@ -2050,7 +1915,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(viewModel.isActionsMenuOpen)
         XCTAssertEqual(viewModel.actionSearchQuery, "")
 
-        // Rename stays pinned to original item even if selectedItem changes before confirm
         viewModel.selectItem(first.id)
         viewModel.beginRename()
         XCTAssertEqual(viewModel.activeOverlay, .rename)
@@ -2060,7 +1924,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.customTitle, "Pinned Name")
         XCTAssertNil(harness.store.items.first(where: { $0.id == second.id })?.customTitle)
 
-        // Edit content stays pinned to original item even if selectedItem changes before confirm
         viewModel.selectItem(first.id)
         viewModel.beginEditContent()
         viewModel.editDraft = "Edited First"
@@ -2139,7 +2002,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
         viewModel.selectItem(image.id)
 
-        // OCR: banner visible while suspended, cleared on completion.
         let ocrTask = Task { @MainActor in
             await viewModel.performCopyTextFromImage()
         }
@@ -2153,7 +2015,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(ocrResult, "Banner OCR Result")
         XCTAssertNil(viewModel.statusBannerMessage)
 
-        // QR: banner visible while suspended, cleared immediately on cancel.
         viewModel.selectItem(image.id)
         viewModel.startCopyTextFromQRCodeTask()
         await gated.waitForQRStart()
@@ -2259,7 +2120,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(firstResult, "Sensitive OCR")
         XCTAssertEqual(extractor.ocrCallCount, 1)
 
-        // Deleting the image calls reloadItems() (not clearCaches()); its cache entry must be evicted.
         viewModel.selectItem(first.id)
         viewModel.performDeleteSelected()
         let reRecorded = try recordImage(width: 40, height: 24, source: nil, at: date(14, 1), in: harness.store)
@@ -2271,7 +2131,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(secondResult, "Sensitive OCR")
         XCTAssertEqual(extractor.ocrCallCount, 2)
 
-        // Clearing history outside confirmClearHistory (e.g. menu bar / Settings) + reloadItems() also evicts.
         _ = try harness.store.clearUnpinned()
         viewModel.reloadItems()
         let afterClear = try recordImage(width: 40, height: 24, source: nil, at: date(14, 2), in: harness.store)
@@ -2282,7 +2141,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(thirdResult, "Sensitive OCR")
         XCTAssertEqual(extractor.ocrCallCount, 3)
 
-        // An in-flight extraction whose image is deleted before completion must not populate the cache.
         final class TwoShotExtractor: ImageTextExtracting, @unchecked Sendable {
             private let lock = NSLock()
             private var callCount = 0
@@ -2363,7 +2221,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(staleResult)
         XCTAssertEqual(twoShot.ocrCalls, 1)
 
-        // Re-recording the same image bytes must invoke the extractor again rather than hitting a stale cache entry.
         let replacement = try recordImage(width: 44, height: 28, source: nil, at: date(14, 4), in: gatedHarness.store)
         XCTAssertEqual(replacement.contentHash, target.contentHash)
         gatedVM.reloadItems()
@@ -2534,7 +2391,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testPanelControllerFocusGuardEscPrecedenceAndRepeatSuppression() throws {
+    func testPanelControllerFocusGuardEscPrecedenceAndRepeatSuppression() async throws {
         let directory = try makeDirectory()
         let store = HistoryStore(directoryURL: directory)
         let first = try recordText("Alpha", source: nil, at: date(10, 0), in: store)
@@ -2544,19 +2401,16 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let vm = controller.viewModel
         vm.reloadItems()
 
-        // windowDidBecomeKey does not steal focus when overlay is active
         let focusBefore = vm.searchFocusRequestID
         vm.beginRename()
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         XCTAssertEqual(vm.searchFocusRequestID, focusBefore)
         vm.cancelRename()
 
-        // Esc clears searchQuery before hiding
         vm.searchQuery = "Al"
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
         XCTAssertEqual(vm.searchQuery, "")
 
-        // Esc clears actionSearchQuery before closing ActionsMenu
         vm.toggleActionsMenu()
         vm.actionSearchQuery = "pin"
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
@@ -2565,15 +2419,20 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
         XCTAssertFalse(vm.isActionsMenuOpen)
 
-        // Repeated delete key does not fire action
         let countBefore = store.itemCount
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 7, modifiers: .control, isRepeat: true))
         XCTAssertEqual(store.itemCount, countBefore)
 
-        // suppressesAutoDismiss prevents resign-key from dismissing Rename overlay
+        controller.show(previousApplication: nil)
+        defer { controller.hide() }
         vm.beginRename()
         XCTAssertTrue(vm.suppressesAutoDismiss)
+        let otherWindow = requestKeyStatusForAnotherWindow()
+        defer { otherWindow.close() }
+        XCTAssertFalse(controller.panel.isKeyWindow)
         controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        try await waitForDeferredResignKeyDismissal()
+        XCTAssertTrue(controller.isVisible)
         XCTAssertTrue(vm.isRenameOverlayPresented)
         vm.cancelRename()
     }
@@ -2587,7 +2446,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let harness = try makeHarness(directory: directory, linkMetadataFetcher: fetcher)
         let viewModel = harness.viewModel
 
-        // Record 10 links so links beyond the initial 8-item prefetch wave remain unfetched.
         for index in 1...10 {
             _ = try recordLink(
                 "https://example.com/item-\(index)",
@@ -2604,7 +2462,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let pruneCountAfterReload = viewModel.mediaCachePruneCount
         XCTAssertGreaterThan(pruneCountAfterReload, 0)
 
-        // Type search queries (including matching unfetched item-1 and item-2) and change filters.
         viewModel.searchQuery = "item"
         viewModel.searchQuery = "item-1"
         viewModel.searchQuery = "item-2"
@@ -2637,13 +2494,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             _ = try recordLink("https://example.com/fail-\(index)", source: nil, at: date(13, index), in: harness.store)
         }
 
-        // First reload attempts the top 8 failing links.
         viewModel.reloadItems()
         await viewModel.flushPendingLinkMetadataFetches()
         XCTAssertEqual(fetcher.requestedURLs.count, 8)
         XCTAssertNil(harness.store.items.first(where: { $0.id == ninthLink.id })?.linkMetadata)
 
-        // Subsequent reload / presentation skips the 8 attempted links without counting them toward the budget and fetches the 9th.
         viewModel.reloadItems()
         await viewModel.flushPendingLinkMetadataFetches()
 
@@ -2669,13 +2524,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let firstLink = try recordLink("https://example.com/offline-1", source: nil, at: date(14, 1), in: harness.store)
         let secondLink = try recordLink("https://example.com/offline-2", source: nil, at: date(14, 0), in: harness.store)
 
-        // Initial offline attempt fails for both links.
         viewModel.reloadItems()
         await viewModel.flushPendingLinkMetadataFetches()
         XCTAssertEqual(fetcher.requestedURLs.count, 2)
         XCTAssertNil(viewModel.selectedItem?.linkMetadata)
 
-        // Before 5-minute cooldown expires (4m59s), neither selection nor presentation retries.
         fetcher.isEnabled = true
         currentNow = currentNow.addingTimeInterval(HistoryViewModel.linkMetadataRetryCooldown - 1)
         viewModel.selectItem(secondLink.id)
@@ -2683,7 +2536,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         await viewModel.flushPendingLinkMetadataFetches()
         XCTAssertEqual(fetcher.requestedURLs.count, 2)
 
-        // At 5 minutes exactly, selection retries the selected link and presentation retries remaining links.
         currentNow = currentNow.addingTimeInterval(1)
         viewModel.selectItem(secondLink.id)
         await viewModel.flushPendingLinkMetadataFetches()
@@ -2717,14 +2569,12 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
         await gatedFetcher.waitForActiveCount(HistoryViewModel.maxConcurrentLinkMetadataFetches)
 
-        // Rapidly selecting all remaining links while at cap must never exceed concurrency cap.
         for link in links {
             viewModel.selectItem(link.id)
         }
         XCTAssertEqual(gatedFetcher.activeCount, HistoryViewModel.maxConcurrentLinkMetadataFetches)
         XCTAssertEqual(gatedFetcher.maxObservedConcurrency, HistoryViewModel.maxConcurrentLinkMetadataFetches)
 
-        // Complete the first 6 -> remaining 2 from the 8-item prefetch batch start, still <= 6 concurrent.
         let firstBatch = gatedFetcher.inFlightURLs
         XCTAssertEqual(firstBatch.count, HistoryViewModel.maxConcurrentLinkMetadataFetches)
         for url in firstBatch {
@@ -2769,7 +2619,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = try harness.store.togglePin(id: pinnedRecent.id, now: fixedNow)
         viewModel.reloadItems()
 
-        // Snapshot delete-recent counts once on open.
         viewModel.requestDeleteRecent()
         XCTAssertTrue(viewModel.isDeleteRecentPresented)
         for window in RecentDeleteWindow.allCases {
@@ -2783,7 +2632,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.deleteRecentCount(for: .oneHour), 3)
         XCTAssertEqual(viewModel.deleteRecentCount(for: .twentyFourHours), 4)
 
-        // Mutating the store directly does not alter the snapshot while hovering rows.
         _ = try recordText("Just arrived", source: nil, at: fixedNow, in: harness.store)
         viewModel.selectedDeleteRecentIndex = 1
         viewModel.selectedDeleteRecentIndex = 2
@@ -2791,7 +2639,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.cancelDeleteRecent()
         XCTAssertTrue(viewModel.deleteRecentCounts.isEmpty)
 
-        // Actions menu caches availableActions while open across hover index changes and action search.
         viewModel.reloadItems()
         viewModel.selectItem(within5m.id)
         viewModel.toggleActionsMenu()
@@ -2809,19 +2656,16 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = viewModel.filteredActions
         XCTAssertEqual(viewModel.availableActionsBuildCount, buildsAfterFirstRead)
 
-        // Searching actions reuses cached availableActions without rebuilding it.
         viewModel.actionSearchQuery = "pin"
         XCTAssertEqual(viewModel.filteredActions.map(\.kind), [.togglePin])
         XCTAssertEqual(viewModel.availableActionsBuildCount, buildsAfterFirstRead)
 
-        // Accessibility change invalidates cached availableActions.
         viewModel.actionSearchQuery = ""
         harness.trust.trusted = true
         viewModel.refreshAccessibility()
         XCTAssertFalse(viewModel.availableActions.contains(where: { $0.kind == .enableAutoPaste }))
         XCTAssertEqual(viewModel.availableActionsBuildCount, buildsAfterFirstRead + 1)
 
-        // Changing selection invalidates cached availableActions.
         viewModel.selectItem(pinnedRecent.id)
         let togglePin = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .togglePin }))
         XCTAssertEqual(togglePin.title, appLocalized("actions.unpin", fallback: "Unpin"))
@@ -2837,7 +2681,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = try recordText("Overlay focus target", source: nil, at: defaultNow.addingTimeInterval(-60), in: harness.store)
         viewModel.reloadItems()
 
-        // .actionsMenu
         viewModel.toggleActionsMenu()
         XCTAssertEqual(viewModel.activeOverlay, .actionsMenu)
         var focusBefore = viewModel.searchFocusRequestID
@@ -2845,7 +2688,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
 
-        // .filterMenu (toggle close, confirm, and direct select)
         viewModel.toggleFilterMenu()
         XCTAssertEqual(viewModel.activeOverlay, .filterMenu)
         focusBefore = viewModel.searchFocusRequestID
@@ -2865,7 +2707,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
 
-        // .quickLook
         viewModel.toggleQuickLook()
         XCTAssertEqual(viewModel.activeOverlay, .quickLook)
         focusBefore = viewModel.searchFocusRequestID
@@ -2873,7 +2714,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
 
-        // .rename
         viewModel.beginRename()
         XCTAssertEqual(viewModel.activeOverlay, .rename)
         focusBefore = viewModel.searchFocusRequestID
@@ -2881,7 +2721,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
 
-        // .editContent
         viewModel.beginEditContent()
         XCTAssertEqual(viewModel.activeOverlay, .editContent)
         focusBefore = viewModel.searchFocusRequestID
@@ -2889,7 +2728,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
 
-        // .deleteRecent
         viewModel.requestDeleteRecent()
         XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
         focusBefore = viewModel.searchFocusRequestID
@@ -2897,7 +2735,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
 
-        // .clearConfirmation
         viewModel.requestClearHistory()
         XCTAssertEqual(viewModel.activeOverlay, .clearConfirmation)
         focusBefore = viewModel.searchFocusRequestID
@@ -2905,7 +2742,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBefore + 1)
 
-        // Transitioning directly from .actionsMenu to .rename does not spuriously request search focus
         viewModel.toggleActionsMenu()
         let renameIndex = try XCTUnwrap(viewModel.filteredActions.firstIndex(where: { $0.kind == .rename }))
         viewModel.selectedActionIndex = renameIndex
@@ -2954,6 +2790,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeActionsEvict + 1)
     }
 
+    private func replaceHistoryFileWithDirectoryToFailWrites(at historyURL: URL) throws {
+        try FileManager.default.removeItem(at: historyURL)
+        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+    }
+
     @MainActor
     func testConfirmRenameAndEditPreserveOverlayAndDraftOnStorageErrorAndOversizedText() throws {
         let directory = try makeDirectory()
@@ -2972,7 +2813,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
         viewModel.selectItem(richItem.id)
 
-        // Oversized edit (> 2 MB) keeps overlay open, preserves draft, and shows localized banner
         viewModel.beginEditContent()
         XCTAssertEqual(viewModel.activeOverlay, .editContent)
         XCTAssertNotNil(viewModel.editingItem?.richText)
@@ -2989,12 +2829,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("status.edit.tooLarge", fallback: "Text is too large to save (2 MB max).")
         )
 
-        // Simulate disk failure by replacing history.json with a directory so atomic rename fails with EISDIR
         let historyURL = BuferConstants.historyFileURL(in: directory)
-        try FileManager.default.removeItem(at: historyURL)
-        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+        try replaceHistoryFileWithDirectoryToFailWrites(at: historyURL)
 
-        // Edit content storage error keeps overlay open and preserves draft
         viewModel.editDraft = "Edited draft awaiting disk"
         XCTAssertFalse(viewModel.confirmEditContent())
         XCTAssertEqual(viewModel.activeOverlay, .editContent)
@@ -3004,17 +2841,14 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
         )
 
-        // Restore disk writability and retry edit — pinned target still saves cleanly
         try FileManager.default.removeItem(at: historyURL)
         XCTAssertTrue(viewModel.confirmEditContent())
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.selectedItem?.plainText, "Edited draft awaiting disk")
 
-        // Rename storage error keeps overlay open and preserves draft
         viewModel.beginRename()
         viewModel.renameDraft = "Unsaved Title Draft"
-        try FileManager.default.removeItem(at: historyURL)
-        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+        try replaceHistoryFileWithDirectoryToFailWrites(at: historyURL)
         let focusBeforeFailedRename = viewModel.searchFocusRequestID
 
         XCTAssertFalse(viewModel.confirmRename())
@@ -3026,7 +2860,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
         )
 
-        // Restore disk writability and retry rename — succeeds on preserved target
         try FileManager.default.removeItem(at: historyURL)
         XCTAssertTrue(viewModel.confirmRename())
         XCTAssertNil(viewModel.activeOverlay)
@@ -3045,7 +2878,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let keeper = try recordText("Keeper", source: nil, at: date(12, 0), in: harness.store)
         viewModel.reloadItems()
 
-        // Evicting rename target dismisses overlay, sets banner, and restores focus
         viewModel.selectItem(first.id)
         viewModel.beginRename()
         viewModel.renameDraft = "Draft for evicted item"
@@ -3060,7 +2892,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("status.entryRemoved", fallback: "Entry is no longer in history.")
         )
 
-        // Evicting edit target dismisses overlay, sets banner, and restores focus
         viewModel.clearStatusBanner()
         viewModel.selectItem(second.id)
         viewModel.beginEditContent()
@@ -3096,12 +2927,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.countRecentEntries(in: .oneHour), 1)
         XCTAssertEqual(viewModel.countRecentEntries(in: .twentyFourHours), 2)
 
-        // Opening DeleteRecent selects the first non-empty window (.oneHour, index 2)
         viewModel.requestDeleteRecent()
         XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
         XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
 
-        // Keyboard movement increments deleteRecentKeyboardScrollToken and stays within enabled windows
         let tokenBefore = viewModel.deleteRecentKeyboardScrollToken
         viewModel.moveDeleteRecentSelection(delta: -1)
         XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
@@ -3115,7 +2944,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
         XCTAssertEqual(viewModel.deleteRecentKeyboardScrollToken, tokenBefore + 3)
 
-        // Confirming .oneHour removes 1 entry and sets singular banner
         let removedOne = viewModel.confirmSelectedDeleteRecent()
         XCTAssertEqual(removedOne, 1)
         XCTAssertNil(viewModel.activeOverlay)
@@ -3126,7 +2954,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.flatItems.map(\.id), [pinnedRecent.id, twoHoursAgo.id])
         _ = twentyMinsAgo
 
-        // Add another recent item so 24h removes 2 entries and sets plural count banner
         _ = try recordText("Fresh entry", source: nil, at: defaultNow.addingTimeInterval(-30), in: harness.store)
         viewModel.reloadItems()
         viewModel.clearStatusBanner()
@@ -3139,7 +2966,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(viewModel.flatItems.map(\.id), [pinnedRecent.id])
 
-        // When only pinned items remain (all windows 0), confirmSelectedDeleteRecent is a no-op
         viewModel.clearStatusBanner()
         viewModel.requestDeleteRecent()
         XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
@@ -3252,7 +3078,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(colorFailed, .failed)
         XCTAssertEqual(viewModel.statusBannerMessage, expectedFailed)
 
-        // pasteAndKeepOpen cancelled by held modifier -> "Copied — paste with ⌘V"
         harness.writer.shouldFailWrite = false
         harness.modifierChecker.hasHeldModifiers = true
         viewModel.selectItem(textItem.id)
@@ -3276,7 +3101,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let missingPath = try XCTUnwrap(missingItem.files.first?.path)
         try FileManager.default.removeItem(atPath: missingPath)
 
-        // Multi-file item where one file is deleted and one remains
         let survivingURL = directory.appendingPathComponent("kept.txt")
         let removedURL = directory.appendingPathComponent("gone.txt")
         try Data("kept".utf8).write(to: survivingURL)
@@ -3319,7 +3143,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(harness.itemSharer.sharedBatches.isEmpty)
         XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
 
-        // Partial multi-file item reveals only the surviving file
         viewModel.selectItem(partialItem.id)
         viewModel.clearStatusBanner()
         viewModel.performRevealInFinder()
@@ -3330,7 +3153,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     @MainActor
     func testActionFailureBannersForLinkEmailShareAnnotateAndImageSave() throws {
         let directory = try makeDirectory()
-        let failingURLOpener = ConfigurableURLOpener(shouldSucceed: false)
+        let failingURLOpener = TestURLOpener(shouldSucceed: false)
         let imageSaver = FakeImageSaver(result: .cancelled)
         let imageAnnotator = FakeImageAnnotator(shouldSucceed: false)
         let itemSharer = FakeItemSharer(shouldSucceed: false)
@@ -3380,13 +3203,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("status.annotate.failed", fallback: "Couldn't open image in Preview")
         )
 
-        // User cancel in NSSavePanel must stay silent
         viewModel.clearStatusBanner()
         imageSaver.result = .cancelled
         XCTAssertFalse(viewModel.performSaveImage())
         XCTAssertNil(viewModel.statusBannerMessage)
 
-        // Disk write failure in NSSavePanel must surface banner
         imageSaver.result = .failed
         XCTAssertFalse(viewModel.performSaveImage())
         XCTAssertEqual(
@@ -3394,7 +3215,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("status.image.saveFailed", fallback: "Couldn't save image")
         )
 
-        // Successful save surfaces saved banner
         imageSaver.result = .saved
         XCTAssertTrue(viewModel.performSaveImage())
         XCTAssertEqual(
@@ -3445,7 +3265,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         controllerRef = controller
         defer { controller.hide() }
 
-        // Share picker cancelled while app became inactive -> hides panel
         controller.show(previousApplication: nil)
         XCTAssertTrue(controller.isVisible)
         controller.viewModel.isSharePickerPresented = true
@@ -3454,7 +3273,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(controller.isVisible)
         XCTAssertFalse(controller.viewModel.isSharePickerPresented)
 
-        // Share picker cancelled while app remains active -> keeps panel open & requests focus
         controller.show(previousApplication: nil)
         controller.viewModel.isSharePickerPresented = true
         appIsActive = true
@@ -3466,12 +3284,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertGreaterThan(controller.viewModel.searchFocusRequestID, shareFocusBefore)
         XCTAssertGreaterThan(controller.presentationGeneration, shareGenBefore)
 
-        // Share picker chose a service -> hides panel even while app is active
         controller.viewModel.isSharePickerPresented = true
         controller.handleSharePickerDismissed(choseService: true)
         XCTAssertFalse(controller.isVisible)
 
-        // Save panel cancelled while app became inactive -> hides panel
         controller.show(previousApplication: nil)
         XCTAssertTrue(controller.isVisible)
         appIsActive = false
@@ -3481,7 +3297,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(controller.viewModel.isSavePanelPresented)
         XCTAssertFalse(controller.isVisible)
 
-        // Save panel dismissed while app remains active -> keeps panel open & requests focus
         controller.show(previousApplication: nil)
         appIsActive = true
         let saveFocusBefore = controller.viewModel.searchFocusRequestID
@@ -3520,7 +3335,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(controller.viewModel.targetAppName, "Notes")
         XCTAssertFalse(controller.viewModel.isAccessibilityGranted)
 
-        // Alive target survives hide(restoreFocus: false) -> reappearPreservingState()
         controller.hide(restoreFocus: false)
         trust.trusted = true
         let focusBeforeAlive = controller.viewModel.searchFocusRequestID
@@ -3531,7 +3345,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.viewModel.isAccessibilityGranted)
         XCTAssertGreaterThan(controller.viewModel.searchFocusRequestID, focusBeforeAlive)
 
-        // Terminated target is dropped on reappearPreservingState(), while Accessibility & focus refresh
         controller.hide(restoreFocus: false)
         targetApp.stubIsTerminated = true
         trust.trusted = false
@@ -3556,8 +3369,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.isVisible)
         let firstGeneration = controller.presentationGeneration
 
-        // Queue a deferred resign-key Task for the first presentation, then immediately re-show.
         controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        XCTAssertTrue(controller.isVisible, "Resign-key dismissal must be deferred")
         controller.show(previousApplication: nil)
         XCTAssertGreaterThan(controller.presentationGeneration, firstGeneration)
 
@@ -3565,7 +3378,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         try await Task.sleep(for: .milliseconds(25))
         XCTAssertTrue(controller.isVisible)
 
-        // Positive control: a resign-key Task for the current generation still hides when non-key.
         if NSApp.keyWindow == nil {
             controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
             await Task.yield()
@@ -3603,23 +3415,19 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             disconnectedOrigin
         )
 
-        // Non-drag windowDidMove (e.g. monitor disconnect / display change) must not overwrite savedPanelOrigin.
         controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
         XCTAssertEqual(controller.savedPanelOrigin, disconnectedOrigin)
         XCTAssertTrue(persistedOrigins.isEmpty)
 
-        // Queue a pending user-drag save, then resetPanelOriginToCenter() should clear & notify nil immediately.
         controller.recordMovedOrigin(NSPoint(x: 245, y: 310))
         XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 245, y: 310))
         controller.resetPanelOriginToCenter()
         XCTAssertNil(controller.savedPanelOrigin)
         XCTAssertEqual(persistedOrigins, [nil])
 
-        // Hide must not flush the cancelled pre-reset origin.
         controller.hide(restoreFocus: false)
         XCTAssertEqual(persistedOrigins, [nil])
 
-        // Double-click in WindowDragArea.DragNSView requests origin reset on its ClipboardHistoryPanel.
         let panel = ClipboardHistoryPanel(size: ClipboardPanelController.panelSize)
         var resetRequests = 0
         panel.onResetOriginRequested = {
@@ -3669,7 +3477,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.isVisible)
         XCTAssertNil(controller.savedPanelOrigin)
 
-        // Start async WindowServer drag, then move while left button is held.
         pressedButtons = 1
         controller.panel.noteWindowServerDragStarted()
 
@@ -3678,7 +3485,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
         XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 320, y: 240))
 
-        // Mouse button released, final windowDidMove arrives within grace interval.
         pressedButtons = 0
         uptime += 0.05
         let finalDragOrigin = NSPoint(x: 365, y: 275)
@@ -3686,7 +3492,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
         XCTAssertEqual(controller.savedPanelOrigin, PanelOrigin(x: 365, y: 275))
 
-        // After grace interval expires, non-drag move (e.g. display change) must not overwrite saved origin.
         uptime += ClipboardHistoryPanel.postDragMoveGraceInterval + 0.5
         controller.panel.setFrameOrigin(NSPoint(x: 10, y: 10))
         controller.windowDidMove(Notification(name: NSWindow.didMoveNotification))
@@ -3741,7 +3546,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(field.stringValue, "ni hao")
         XCTAssertEqual(boundText, "ni hao")
 
-        // Rename focus helper selects existing draft text on open
         editor.setSelectedRange(NSRange(location: 2, length: 0))
         SingleLineSearchField.applyFocus(to: field, in: window, selectAll: true)
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
@@ -3790,7 +3594,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             ClipboardPanelController.commandDigit(keyCode: UInt16(kVK_ANSI_0), charactersIgnoringModifiers: "à")
         )
 
-        // Key repeat is consumed without triggering
         XCTAssertTrue(
             controller.handlePanelKeyDown(
                 keyCode: UInt16(kVK_ANSI_2),
@@ -3802,7 +3605,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         await Task.yield()
         XCTAssertTrue(harness.writer.payloads.isEmpty)
 
-        // AZERTY ⌘2 triggers second entry
         XCTAssertTrue(
             controller.handlePanelKeyDown(
                 keyCode: UInt16(kVK_ANSI_2),
@@ -3815,7 +3617,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         }
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "Item Two")
 
-        // Keypad ⌘3 triggers third entry
         XCTAssertTrue(
             controller.handlePanelKeyDown(
                 keyCode: UInt16(kVK_ANSI_Keypad3),
@@ -3857,13 +3658,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.panel.makeFirstResponder(editor))
         editor.setSelectedRange(NSRange(location: 0, length: 3))
 
-        // With selected text in Actions search editor, ⌘C is not consumed so AppKit copies selection
         XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_C), modifiers: .command))
         XCTAssertTrue(controller.viewModel.isActionsMenuOpen)
         await Task.yield()
         XCTAssertTrue(harness.writer.payloads.isEmpty)
 
-        // With no text selected, ⌘C copies the history item and closes Actions Menu
         editor.setSelectedRange(NSRange(location: 3, length: 0))
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_C), modifiers: .command))
         XCTAssertFalse(controller.viewModel.isActionsMenuOpen)
@@ -3894,7 +3693,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = try recordLink("https://example.com", source: nil, at: date(13, 0), in: harness.store)
         vm.reloadItems()
 
-        // Filter menu consumes stray keys instead of leaking them to background search field
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .command))
         XCTAssertTrue(vm.isFilterMenuOpen)
         XCTAssertTrue(
@@ -3907,7 +3705,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(vm.isFilterMenuOpen)
         XCTAssertEqual(vm.searchQuery, "")
 
-        // Move down with ⌃N and confirm highlighted filter with bare Space
         let linkFilterIndex = try XCTUnwrap(ClipboardFilterType.allCases.firstIndex(of: .link))
         for _ in 0..<linkFilterIndex {
             XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_N), modifiers: .control))
@@ -3918,7 +3715,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(vm.isFilterMenuOpen)
         XCTAssertEqual(vm.selectedFilter, .link)
 
-        // Quick Look closes on bare Space (not on repeat or modified Space)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
         XCTAssertTrue(vm.isQuickLookPresented)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Space), modifiers: .shift))
@@ -3960,13 +3756,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(vm.flatItems.map(\.id), items.map(\.id))
         XCTAssertEqual(vm.selectedItemID, items[0].id)
 
-        // ⌃N / ⌃P move down / up by 1
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_N), modifiers: .control))
         XCTAssertEqual(vm.selectedItemID, items[1].id)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .control))
         XCTAssertEqual(vm.selectedItemID, items[0].id)
 
-        // PageDown / PageUp jump ±10
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_PageDown), modifiers: []))
         XCTAssertEqual(vm.selectedItemID, items[10].id)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_PageDown), modifiers: []))
@@ -3974,13 +3768,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_PageUp), modifiers: []))
         XCTAssertEqual(vm.selectedItemID, items[4].id)
 
-        // ⌘↓ / ⌘↑ jump to last / first
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: .command))
         XCTAssertEqual(vm.selectedItemID, items[14].id)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_UpArrow), modifiers: .command))
         XCTAssertEqual(vm.selectedItemID, items[0].id)
 
-        // 4-step Esc cascade: overlay -> search -> filter -> close panel
         controller.show(previousApplication: nil)
         XCTAssertTrue(controller.isVisible)
         vm.selectedFilter = .text
@@ -3988,33 +3780,27 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.toggleQuickLook()
         XCTAssertEqual(vm.activeOverlay, .quickLook)
 
-        // Step 1: closes overlay
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(vm.searchQuery, "Entry 1")
         XCTAssertEqual(vm.selectedFilter, .text)
         XCTAssertTrue(controller.isVisible)
 
-        // Step 2: clears search
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
         XCTAssertEqual(vm.searchQuery, "")
         XCTAssertEqual(vm.selectedFilter, .text)
         XCTAssertTrue(controller.isVisible)
 
-        // Step 3: clears active type filter
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
         XCTAssertEqual(vm.selectedFilter, .all)
         XCTAssertTrue(controller.isVisible)
 
-        // Repeated Esc does not hide
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: [], isRepeat: true))
         XCTAssertTrue(controller.isVisible)
 
-        // Step 4: hides panel
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
         XCTAssertFalse(controller.isVisible)
 
-        // ⌘W closes panel and ignores key-repeat
         controller.show(previousApplication: nil)
         XCTAssertTrue(controller.isVisible)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_W), modifiers: .command, isRepeat: true))
@@ -4055,13 +3841,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.reloadItems()
         vm.selectItem(item.id)
 
-        // Untrusted wording: "Copy Path"
         let untrustedAction = try XCTUnwrap(
             vm.availableActions.first(where: { $0.kind == .pasteWithoutFormatting })
         )
         XCTAssertEqual(untrustedAction.title, appLocalized("actions.copyPath", fallback: "Copy Path"))
 
-        // Trusted wording: "Paste Path as Plain Text"
         harness.trust.trusted = true
         vm.refreshAccessibility()
         let trustedAction = try XCTUnwrap(
@@ -4072,7 +3856,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             appLocalized("actions.pastePathAsPlainText", fallback: "Paste Path as Plain Text")
         )
 
-        // ⇧↵ writes newline-joined POSIX paths as plain text with no fileURLs
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .shift))
         for _ in 0..<5 where harness.writer.payloads.isEmpty {
             await Task.yield()
@@ -4106,11 +3889,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.beginRename()
         vm.renameDraft = "Shortcut Title"
 
-        // Repeat ⌘↵ is consumed without confirming
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command, isRepeat: true))
         XCTAssertTrue(vm.isRenameOverlayPresented)
 
-        // Non-repeat ⌘↵ confirms rename
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command))
         XCTAssertFalse(vm.isRenameOverlayPresented)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == item.id })?.customTitle, "Shortcut Title")
@@ -4199,14 +3980,12 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         vm.reloadItems()
         XCTAssertEqual(vm.flatItems.map(\.id), [pinned.id, recent.id, older.id])
 
-        // Base navigation with Down/Up arrows
         XCTAssertEqual(vm.selectedItemID, pinned.id)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
         XCTAssertEqual(vm.selectedItemID, recent.id)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_UpArrow), modifiers: []))
         XCTAssertEqual(vm.selectedItemID, pinned.id)
 
-        // Rename overlay: typing passes through, repeat Return ignored, Return confirms
         vm.selectItem(recent.id)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_R), modifiers: [.command, .shift]))
         XCTAssertEqual(vm.activeOverlay, .rename)
@@ -4218,7 +3997,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == recent.id })?.customTitle, "Custom Recent")
 
-        // Edit Content overlay: plain Return passes through for multiline editing; Cmd+Return confirms (repeat ignored); Esc cancels
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_E), modifiers: .command))
         XCTAssertEqual(vm.activeOverlay, .editContent)
         XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
@@ -4236,7 +4014,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == recent.id })?.plainText, "Edited Recent\nLine 2")
 
-        // Quick Look swallows unrelated keys and closes on Cmd+Y
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
         XCTAssertEqual(vm.activeOverlay, .quickLook)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
@@ -4244,7 +4021,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
         XCTAssertNil(vm.activeOverlay)
 
-        // Delete Recent overlay: Down/Up moves window selection, repeat Return ignored, Return deletes recent unpinned
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.shift, .command]))
         XCTAssertEqual(vm.activeOverlay, .deleteRecent)
         XCTAssertEqual(vm.selectedDeleteRecentIndex, 0)
@@ -4258,7 +4034,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(Set(harness.store.items.map(\.id)), Set([pinned.id, older.id]))
 
-        // Clear Confirmation overlay: swallows arbitrary keys, repeat Return ignored, Return clears remaining unpinned
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.control, .shift]))
         XCTAssertEqual(vm.activeOverlay, .clearConfirmation)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: []))
@@ -4268,19 +4043,16 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(harness.store.items.map(\.id), [pinned.id])
 
-        // Filter Menu toggles via Cmd+P and closes on second Cmd+P
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .command))
         XCTAssertEqual(vm.activeOverlay, .filterMenu)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: .command))
         XCTAssertNil(vm.activeOverlay)
 
-        // Actions Menu toggles via Cmd+K and closes on second Cmd+K
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
         XCTAssertEqual(vm.activeOverlay, .actionsMenu)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
         XCTAssertNil(vm.activeOverlay)
 
-        // Show panel and verify IME marked text & text-selection Cmd+C pass through handleKeyDown
         controller.show(previousApplication: nil)
         XCTAssertTrue(controller.isVisible)
         let panel = try XCTUnwrap(
@@ -4314,7 +4086,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handleKeyDown(imeEscape) === imeEscape)
         XCTAssertTrue(controller.isVisible)
 
-        // Unmarked editor with active text selection lets Cmd+C pass through to copy selected search text
         editor.unmarkText()
         editor.string = "search"
         editor.setSelectedRange(NSRange(location: 0, length: 6))
@@ -4334,7 +4105,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
         XCTAssertTrue(controller.handleKeyDown(cmdC) === cmdC)
 
-        // Share picker dismissal without choosing keeps panel open; choosing a service hides panel
         vm.isSharePickerPresented = true
         controller.handleSharePickerDismissed(choseService: false)
         XCTAssertFalse(vm.isSharePickerPresented)
@@ -4345,7 +4115,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(vm.isSharePickerPresented)
         XCTAssertFalse(controller.isVisible)
 
-        // Esc with empty search hides the visible panel
         controller.show(previousApplication: nil)
         XCTAssertTrue(controller.isVisible)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
@@ -4445,7 +4214,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         ]
         for sample in proseSamples {
             XCTAssertFalse(
-                EntryPreviewView.looksLikeCode(sample),
+                CodeDetector.looksLikeCode(sample),
                 "Expected prose, got code for: \(sample)"
             )
         }
@@ -4483,7 +4252,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         ]
         for sample in codeSamples {
             XCTAssertTrue(
-                EntryPreviewView.looksLikeCode(sample),
+                CodeDetector.looksLikeCode(sample),
                 "Expected code, got prose for: \(sample)"
             )
         }
@@ -4581,7 +4350,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             [pinnedTop.id, pinnedSecond.id, newestToday.id, secondImage.id, yesterdayImage.id, olderFormatted.id]
         )
 
-        // 1. Primary action (Enter) on an image from Yesterday moves it to the top of Today (below Pinned).
         currentTime = dayDate(day: 19, hour: 15, minute: 1)
         viewModel.selectItem(yesterdayImage.id)
         let primaryOutcome = await viewModel.performPrimaryAction()
@@ -4594,7 +4362,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(promotedYesterday.lastCopiedAt, currentTime)
         XCTAssertEqual(promotedYesterday.timesCopied, 2)
 
-        // 2. Paste and Keep Open (Option-Enter) promotes item to top of Today and triggers scroll token.
         currentTime = dayDate(day: 19, hour: 15, minute: 2)
         viewModel.selectItem(secondImage.id)
         let scrollTokenBeforeKeepOpen = viewModel.selectionKeyboardScrollToken
@@ -4607,7 +4374,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedItemID, secondImage.id)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, scrollTokenBeforeKeepOpen + 1)
 
-        // 3. Paste Without Formatting (Shift-Enter) promotes older text entry to top of Today.
         currentTime = dayDate(day: 19, hour: 15, minute: 3)
         viewModel.selectItem(olderFormatted.id)
         let plainOutcome = await viewModel.performPasteWithoutFormatting()
@@ -4621,7 +4387,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             [olderFormatted.id, secondImage.id, yesterdayImage.id, newestToday.id]
         )
 
-        // 4. Paste as PNG (Shift-Enter on image) promotes the image to top of Today.
         currentTime = dayDate(day: 19, hour: 15, minute: 4)
         viewModel.selectItem(yesterdayImage.id)
         let pngOutcome = await viewModel.performPasteAsPNG()
@@ -4631,7 +4396,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             yesterdayImage.id
         )
 
-        // 5. Copy (Cmd-C / Cmd-Enter) promotes the entry to top of Today.
         currentTime = dayDate(day: 19, hour: 15, minute: 5)
         viewModel.selectItem(newestToday.id)
         let copyOutcome = await viewModel.performCopy()
@@ -4641,7 +4405,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             newestToday.id
         )
 
-        // 6. Pasting a pinned item updates its metadata without changing pinned section order.
         currentTime = dayDate(day: 19, hour: 15, minute: 6)
         viewModel.selectItem(pinnedSecond.id)
         let pinnedOutcome = await viewModel.performPrimaryAction()
@@ -4655,7 +4418,6 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(updatedPinned.timesCopied, 2)
         XCTAssertEqual(updatedPinned.pinnedAt, dayDate(day: 19, hour: 10))
 
-        // 7. Failed pasteboard write leaves order, lastCopiedAt, and timesCopied unchanged.
         let orderBeforeFailure = viewModel.flatItems.map(\.id)
         let timestampBeforeFailure = try XCTUnwrap(harness.store.items.first(where: { $0.id == secondImage.id })).lastCopiedAt
         let countBeforeFailure = try XCTUnwrap(harness.store.items.first(where: { $0.id == secondImage.id })).timesCopied
@@ -4683,7 +4445,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         trustInitially: Bool = false,
         configProvider: @escaping () -> BuferConfig = { .default },
         reopenPanel: ClosePanelRecorder = ClosePanelRecorder(),
-        urlOpener: any URLOpening = TestURLOpener(),
+        urlOpener: TestURLOpener = TestURLOpener(),
         imageSaver: any ImageSaving = FakeImageSaver(),
         imageAnnotator: any ImageAnnotating = FakeImageAnnotator(),
         itemSharer: FakeItemSharer = FakeItemSharer(),
@@ -4748,7 +4510,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             modifierChecker: modifierChecker,
             poster: poster,
             closePanel: closePanel,
-            urlOpener: urlOpener as? TestURLOpener ?? TestURLOpener(),
+            urlOpener: urlOpener,
             fileRevealer: fileRevealer,
             itemSharer: itemSharer
         )
@@ -4967,22 +4729,6 @@ private final class FakeHistoryFileRevealer: FileRevealing {
 
     func reveal(files: [URL]) {
         revealed.append(files)
-    }
-}
-
-@MainActor
-private final class ConfigurableURLOpener: URLOpening {
-    var shouldSucceed: Bool
-    private(set) var openedURLs: [URL] = []
-
-    init(shouldSucceed: Bool = true) {
-        self.shouldSucceed = shouldSucceed
-    }
-
-    @discardableResult
-    func open(_ url: URL) -> Bool {
-        openedURLs.append(url)
-        return shouldSucceed
     }
 }
 

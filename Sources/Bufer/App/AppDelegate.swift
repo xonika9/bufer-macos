@@ -247,19 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         _ = notification
-        isTerminating = true
-        cancelUpdaterStartup()
-        maintenanceTimer?.invalidate()
-        maintenanceTimer = nil
-        maintenanceTask?.cancel()
-        maintenanceTask = nil
-        historyViewModel.cancelBackgroundWork()
-        clipboardMonitor.stop()
-        hotkeyManager.removeEventHandler()
-        if panelController.isVisible {
-            panelController.hide(restoreFocus: false)
-        }
-        panelController.flushSavedPanelOrigin()
+        tearDownForTermination { hotkeyManager.removeEventHandler() }
         singleInstanceGate.onActivationRequest = nil
         if let observer = workspaceActivationObserver {
             workspaceNotificationCenter.removeObserver(observer)
@@ -272,19 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
-        isTerminating = true
-        cancelUpdaterStartup()
-        maintenanceTimer?.invalidate()
-        maintenanceTimer = nil
-        maintenanceTask?.cancel()
-        maintenanceTask = nil
-        historyViewModel.cancelBackgroundWork()
-        clipboardMonitor.stop()
-        hotkeyManager.unregister()
-        if panelController.isVisible {
-            panelController.hide(restoreFocus: false)
-        }
-        panelController.flushSavedPanelOrigin()
+        tearDownForTermination { hotkeyManager.unregister() }
 
         let monitor = clipboardMonitor
         let store = historyStore
@@ -302,6 +278,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         return .terminateLater
+    }
+
+    private func tearDownForTermination(releaseHotkeys: () -> Void) {
+        isTerminating = true
+        cancelUpdaterStartup()
+        maintenanceTimer?.invalidate()
+        maintenanceTimer = nil
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
+        historyViewModel.cancelBackgroundWork()
+        clipboardMonitor.stop()
+        releaseHotkeys()
+        if panelController.isVisible {
+            panelController.hide(restoreFocus: false)
+        }
+        panelController.flushSavedPanelOrigin()
     }
 
     private func deliverTerminationReplyOnce(
@@ -410,9 +402,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onResetPanelOrigin = { [weak self] in
             self?.panelController.resetPanelOriginToCenter()
         }
-        settings.onOpenHistory = { [weak self] in
-            self?.openHistory()
-        }
         historyViewModel.onOpenSettings = { [weak self] in
             self?.showSettings()
         }
@@ -435,8 +424,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleHotkeyTriggered() {
-        guard !isTerminating, !settings.isRecordingShortcut else { return }
-        panelController.toggle(previousApplication: currentExternalApplication())
+        guard !settings.isRecordingShortcut else { return }
+        togglePanel()
     }
 
     func openHistory() {
@@ -528,25 +517,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func appendApplicationMenuItems(to menu: NSMenu) {
-        let settingsItem = NSMenuItem(
+        menu.addItem(makeSettingsMenuItem())
+        menu.addItem(.separator())
+        menu.addItem(makeQuitMenuItem())
+    }
+
+    private func makeSettingsMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(
             title: appLocalized("menuBar.menu.settings", fallback: "Settings…"),
             action: #selector(openSettingsFromMenu),
             keyEquivalent: ","
         )
-        settingsItem.keyEquivalentModifierMask = [.command]
-        settingsItem.target = self
-        menu.addItem(settingsItem)
+        item.keyEquivalentModifierMask = [.command]
+        item.target = self
+        return item
+    }
 
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
+    private func makeQuitMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(
             title: appLocalized("menuBar.menu.quit", fallback: "Quit Bufer"),
             action: #selector(quitFromMenu),
             keyEquivalent: "q"
         )
-        quitItem.keyEquivalentModifierMask = [.command]
-        quitItem.target = self
-        menu.addItem(quitItem)
+        item.keyEquivalentModifierMask = [.command]
+        item.target = self
+        return item
     }
 
     private func appendEditMenuItems(to menu: NSMenu) {
@@ -707,14 +702,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let settingsItem = NSMenuItem(
-            title: appLocalized("menuBar.menu.settings", fallback: "Settings…"),
-            action: #selector(contextSettings),
-            keyEquivalent: ","
-        )
-        settingsItem.keyEquivalentModifierMask = [.command]
-        settingsItem.target = self
-        menu.addItem(settingsItem)
+        menu.addItem(makeSettingsMenuItem())
 
         let clearHistoryItem = NSMenuItem(
             title: appLocalized("menuBar.menu.clearHistory", fallback: "Clear History…"),
@@ -726,14 +714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(
-            title: appLocalized("menuBar.menu.quit", fallback: "Quit Bufer"),
-            action: #selector(contextQuit),
-            keyEquivalent: "q"
-        )
-        quitItem.keyEquivalentModifierMask = [.command]
-        quitItem.target = self
-        menu.addItem(quitItem)
+        menu.addItem(makeQuitMenuItem())
 
         return menu
     }
@@ -745,10 +726,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func contextToggleTracking() {
         guard !isTerminating else { return }
         settings.toggleTrackingPause()
-    }
-
-    @objc func contextSettings() {
-        showSettings()
     }
 
     @objc func contextClearHistory() {
@@ -767,10 +744,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.configErrorMessage != nil {
             showSettings()
         }
-    }
-
-    @objc func contextQuit() {
-        quit()
     }
 
     func makeClearHistoryAlert() -> NSAlert {

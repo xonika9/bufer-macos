@@ -197,3 +197,13 @@ public struct ClipboardItem: Codable, Sendable, Equatable, Identifiable {
         self.pinnedAt = pinnedAt
     }
 }
+
+extension ClipboardItem {
+    /// Newest `lastCopiedAt` first; equal dates fall back to ascending `id` for a stable order.
+    static func isOrderedNewestFirst(_ lhs: ClipboardItem, _ rhs: ClipboardItem) -> Bool {
+        if lhs.lastCopiedAt != rhs.lastCopiedAt {
+            return lhs.lastCopiedAt > rhs.lastCopiedAt
+        }
+        return lhs.id < rhs.id
+    }
+}

@@ -81,10 +81,7 @@ final class MainAppLoginItemService: LoginItemServicing {
             .appendingPathComponent("\(bundleIdentifier).plist", isDirectory: false)
     }
 
-    convenience init(
-        bundle: Bundle = .main,
-        fileManager: FileManager = .default
-    ) {
+    convenience init(bundle: Bundle = .main) {
         let fallback: LaunchAgentLoginItemService?
         if let executableURL = bundle.executableURL,
            bundle.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/") {
@@ -93,8 +90,7 @@ final class MainAppLoginItemService: LoginItemServicing {
             fallback = LaunchAgentLoginItemService(
                 plistURL: plistURL,
                 executableURL: executableURL,
-                bundleIdentifier: identifier,
-                fileManager: fileManager
+                bundleIdentifier: identifier
             )
         } else {
             fallback = nil
@@ -183,8 +179,7 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     init(
         plistURL: URL,
         executableURL: URL,
-        bundleIdentifier: String,
-        fileManager _: FileManager = .default
+        bundleIdentifier: String
     ) {
         self.plistURL = plistURL
         self.executableURL = executableURL
@@ -204,37 +199,23 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
 
     private var plistFileName: String? {
         let name = plistURL.lastPathComponent
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+        guard BuferPrivateStorage.isPlainFileName(name) else {
             return nil
         }
         return name
     }
 
-    private static func normalizedDirectoryPath(for directoryURL: URL) -> String? {
-        var path = directoryURL.standardizedFileURL.path
-        while path.count > 1 && path.hasSuffix("/") {
-            path.removeLast()
-        }
-        guard !path.isEmpty, path != "/" else {
+    private static func nonRootDirectoryPath(for directoryURL: URL) -> String? {
+        guard let path = BuferPrivateStorage.normalizedDirectoryPath(for: directoryURL), path != "/" else {
             return nil
         }
         return path
     }
 
-    private static func openDirectoryNoFollow(_ path: String) -> Int32 {
-        var descriptor: Int32
-        repeat {
-            descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        } while descriptor < 0 && errno == EINTR
-        return descriptor
-    }
-
     private static func openDirectoryAtNoFollow(_ parentDescriptor: Int32, name: String) -> Int32 {
-        var descriptor: Int32
-        repeat {
-            descriptor = openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        } while descriptor < 0 && errno == EINTR
-        return descriptor
+        BuferPrivateStorage.retryOnEINTR {
+            openat(parentDescriptor, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
     }
 
     private static func verifyDirectoryDescriptor(
@@ -255,11 +236,11 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     private func openVerifiedExistingDirectory() -> DirectoryLookup {
-        guard let path = Self.normalizedDirectoryPath(for: directoryURL) else {
+        guard let path = Self.nonRootDirectoryPath(for: directoryURL) else {
             return .invalid(EINVAL)
         }
 
-        let descriptor = Self.openDirectoryNoFollow(path)
+        let descriptor = BuferPrivateStorage.openDirectoryNoFollow(path)
         guard descriptor >= 0 else {
             let code = errno
             return code == ENOENT ? .missing : .invalid(code)
@@ -274,11 +255,11 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
     }
 
     private func openOrCreateVerifiedDirectory() throws -> Int32 {
-        guard let targetPath = Self.normalizedDirectoryPath(for: directoryURL) else {
+        guard let targetPath = Self.nonRootDirectoryPath(for: directoryURL) else {
             throw POSIXError(.EINVAL)
         }
 
-        let directDescriptor = Self.openDirectoryNoFollow(targetPath)
+        let directDescriptor = BuferPrivateStorage.openDirectoryNoFollow(targetPath)
         if directDescriptor >= 0 {
             if let errorCode = Self.verifyDirectoryDescriptor(
                 directDescriptor,
@@ -295,8 +276,6 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             throw POSIXError(POSIXErrorCode(rawValue: initialError) ?? .EACCES)
         }
 
-        // Walk upward with O_NOFOLLOW to anchor on the deepest existing real directory,
-        // then create missing components via mkdirat/openat without following symlinks.
         var missingComponents: [String] = []
         var ancestorURL = URL(fileURLWithPath: targetPath, isDirectory: true)
         var currentDescriptor: Int32 = -1
@@ -310,8 +289,8 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             missingComponents.append(component)
             ancestorURL = parentURL
 
-            let candidatePath = Self.normalizedDirectoryPath(for: ancestorURL) ?? "/"
-            let descriptor = Self.openDirectoryNoFollow(candidatePath)
+            let candidatePath = Self.nonRootDirectoryPath(for: ancestorURL) ?? "/"
+            let descriptor = BuferPrivateStorage.openDirectoryNoFollow(candidatePath)
             if descriptor >= 0 {
                 if let errorCode = Self.verifyDirectoryDescriptor(
                     descriptor,
@@ -383,14 +362,13 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
         in directoryDescriptor: Int32,
         fileName: String
     ) -> ExistingPlistState {
-        var descriptor: Int32
-        repeat {
-            descriptor = openat(
+        let descriptor = BuferPrivateStorage.retryOnEINTR {
+            openat(
                 directoryDescriptor,
                 fileName,
                 O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
             )
-        } while descriptor < 0 && errno == EINTR
+        }
         guard descriptor >= 0 else {
             return errno == ENOENT ? .missing : .foreign
         }
@@ -477,16 +455,15 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             throw LoginItemError.foreignLaunchAgent
         }
 
-        let tempName = ".\(fileName).\(UUID().uuidString).tmp"
-        var descriptor: Int32
-        repeat {
-            descriptor = openat(
+        let tempName = BuferPrivateStorage.temporaryFileName(for: fileName)
+        let descriptor = BuferPrivateStorage.retryOnEINTR {
+            openat(
                 directoryDescriptor,
                 tempName,
                 O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
                 0o600
             )
-        } while descriptor < 0 && errno == EINTR
+        }
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

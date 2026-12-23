@@ -265,37 +265,34 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertTrue(delegate.panelController.isVisible)
         XCTAssertEqual(delegate.panelController.mode, .settings)
 
-        // Focus loss while an external modal (e.g. NSOpenPanel) is open must not dismiss the panel.
-        delegate.panelController.withExternalModalPresented {
+        let otherWindow = delegate.panelController.withExternalModalPresented {
+            let window = requestKeyStatusForAnotherWindow()
             delegate.panelController.windowDidResignKey(
                 Notification(name: NSWindow.didResignKeyNotification)
             )
+            return window
         }
+        defer { otherWindow.close() }
+        XCTAssertFalse(delegate.panelController.panel.isKeyWindow)
+        try await waitForDeferredResignKeyDismissal()
         XCTAssertTrue(delegate.panelController.isVisible)
 
-        // Esc returns from Settings to History without closing the panel.
+        delegate.panelController.windowDidResignKey(
+            Notification(name: NSWindow.didResignKeyNotification)
+        )
+        try await waitForDeferredResignKeyDismissal()
+        XCTAssertFalse(delegate.panelController.isVisible)
+
+        delegate.showSettings()
         XCTAssertTrue(delegate.panelController.handleSettingsKeyDown(keyCode: 53, modifiers: []))
         XCTAssertTrue(delegate.panelController.isVisible)
         XCTAssertEqual(delegate.panelController.mode, .history)
 
-        // Re-enter Settings and verify Cmd+W closes the panel.
         delegate.showSettings()
         XCTAssertEqual(delegate.panelController.mode, .settings)
         XCTAssertTrue(delegate.panelController.handleSettingsKeyDown(keyCode: 13, modifiers: .command))
         XCTAssertFalse(delegate.panelController.isVisible)
         XCTAssertEqual(delegate.panelController.mode, .history)
-
-        // Normal focus loss in Settings dismisses the panel (when no modal/recording is active).
-        delegate.showSettings()
-        XCTAssertTrue(delegate.panelController.isVisible)
-        delegate.panelController.windowDidResignKey(
-            Notification(name: NSWindow.didResignKeyNotification)
-        )
-        await Task.yield()
-        try await Task.sleep(for: .milliseconds(25))
-        if NSApp.keyWindow !== delegate.panelController.panel {
-            XCTAssertFalse(delegate.panelController.isVisible)
-        }
     }
 
     // MARK: - Status item appearance
@@ -327,7 +324,7 @@ final class AppDelegateTests: XCTestCase {
 
     // MARK: - Updater configuration and startup
 
-    func testUpdaterConfigurationStatusValidation() {
+    func testUpdaterConfigurationStatusValidatesKeysAndFeedURLs() {
         let validKey = Data(repeating: 0x11, count: 32).base64EncodedString()
         let validFeed = "https://github.com/xonika9/bufer-macos/releases/latest/download/appcast.xml"
         let validInfo: [String: Any] = [
@@ -357,6 +354,48 @@ final class AppDelegateTests: XCTestCase {
                 AppDelegate.updaterConfigurationStatus(info: invalidInfo),
                 .invalid,
                 "Expected invalid updater configuration for \(invalidInfo)"
+            )
+        }
+
+        let validFeeds = [
+            "https://github.com/xonika9/bufer-macos/releases/latest/download/appcast.xml",
+            "https://updates.example.com./appcast.xml"
+        ]
+        for feed in validFeeds {
+            XCTAssertEqual(
+                AppDelegate.updaterConfigurationStatus(info: [
+                    "SUFeedURL": feed,
+                    "SUPublicEDKey": validKey
+                ]),
+                .valid,
+                "Expected valid feed URL: \(feed)"
+            )
+        }
+
+        let rejectedFeeds = [
+            "https://user:pass@github.com/appcast.xml",
+            "https://user@github.com/appcast.xml",
+            "https://:pass@github.com/appcast.xml",
+            "https://@github.com/appcast.xml",
+            "https://localhost/appcast.xml",
+            "https://LOCALHOST/appcast.xml",
+            "https://localhost:8443/appcast.xml",
+            "https://localhost./appcast.xml",
+            "https://updates.localhost/appcast.xml",
+            "https://intranet/appcast.xml",
+            "https://intranet:8443/appcast.xml",
+            "https://intranet./appcast.xml",
+            "https://.github.com/appcast.xml",
+            "https://github..com/appcast.xml"
+        ]
+        for feed in rejectedFeeds {
+            XCTAssertEqual(
+                AppDelegate.updaterConfigurationStatus(info: [
+                    "SUFeedURL": feed,
+                    "SUPublicEDKey": validKey
+                ]),
+                .invalid,
+                "Expected invalid feed URL: \(feed)"
             )
         }
     }
@@ -598,7 +637,6 @@ final class AppDelegateTests: XCTestCase {
         let extractionCancelled = await imageExtractor.waitUntilCancelled(timeout: .seconds(2))
         XCTAssertTrue(extractionCancelled)
 
-        // Release the blocked capture after timeout and verify no duplicate reply is sent.
         didReleaseCapture = true
         releaseCapture.signal()
         await delegate.clipboardMonitor.flushPendingCaptures()
@@ -667,16 +705,13 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertTrue(delegate.panelController.isVisible)
         XCTAssertEqual(delegate.panelController.mode, .settings)
 
-        // Hotkey toggles the open panel closed.
         delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
         XCTAssertFalse(delegate.panelController.isVisible)
 
-        // Hotkey opens the panel in history mode.
         delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
         XCTAssertTrue(delegate.panelController.isVisible)
         XCTAssertEqual(delegate.panelController.mode, .history)
 
-        // Unknown hotkey ID is ignored.
         delegate.hotkeyManager.handleHotKeyPressed(id: activeID &+ 99)
         XCTAssertTrue(delegate.panelController.isVisible)
 
@@ -716,13 +751,12 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(delegate.historyViewModel.searchQuery, "keep-filter")
         XCTAssertTrue(delegate.historyViewModel.isAccessibilityGranted)
 
-        // Also verify Settings -> Open History path brings an already-visible panel to front.
-        let generationBeforeSettingsOpen = delegate.panelController.presentationGeneration
-        delegate.settings.openHistory()
+        let generationBeforeDirectOpen = delegate.panelController.presentationGeneration
+        delegate.openHistory()
         XCTAssertTrue(delegate.panelController.isVisible)
         XCTAssertGreaterThan(
             delegate.panelController.presentationGeneration,
-            generationBeforeSettingsOpen
+            generationBeforeDirectOpen
         )
     }
 
@@ -875,14 +909,14 @@ final class AppDelegateTests: XCTestCase {
             historyStore: historyStore,
             clipboardMonitor: monitor,
             hotkeyManager: HotkeyManager(
-                registrar: AppDelegateHotkeyRegistrar(),
+                registrar: TestHotkeyRegistrar(),
                 notificationCenter: NotificationCenter(),
                 wakeNotificationName: Notification.Name("BuferCorruptConfig.wake")
             ),
             updates: UpdateViewModel(installedVersion: "26.12.19.1", canonicalVersion: "26.12.19.1"),
             accessibilityChecker: TestAccessibilityTrustChecker(),
             urlOpener: TestURLOpener(),
-            loginItem: LoginItemController(service: AppDelegateLoginItemServiceStub()),
+            loginItem: LoginItemController(service: TestLoginItemService()),
             singleInstanceGate: SingleInstanceGate(
                 lock: InstanceLock(url: directory.appendingPathComponent("instance.lock")),
                 channel: AppDelegateActivationChannel(),
@@ -945,14 +979,14 @@ final class AppDelegateTests: XCTestCase {
                 )
             },
             hotkeyManager: HotkeyManager(
-                registrar: AppDelegateHotkeyRegistrar(),
+                registrar: TestHotkeyRegistrar(),
                 notificationCenter: NotificationCenter(),
                 wakeNotificationName: Notification.Name("BuferProductionBootstrapCorruptConfig.wake")
             ),
             updates: UpdateViewModel(installedVersion: "26.12.19.1", canonicalVersion: "26.12.19.1"),
             accessibilityChecker: TestAccessibilityTrustChecker(),
             urlOpener: TestURLOpener(),
-            loginItem: LoginItemController(service: AppDelegateLoginItemServiceStub()),
+            loginItem: LoginItemController(service: TestLoginItemService()),
             singleInstanceGate: SingleInstanceGate(
                 lock: InstanceLock(url: directory.appendingPathComponent("instance.lock")),
                 channel: AppDelegateActivationChannel(),
@@ -1162,8 +1196,7 @@ final class AppDelegateTests: XCTestCase {
         let longName = String(repeating: "a", count: 80)
         XCTAssertTrue(annotator.openInPreview(png, suggestedName: longName))
         let thirdFile = try XCTUnwrap(workspace.openedWithAppCalls.last?.urls.first)
-        // 48-char prefix + "-" + 8-char suffix + ".png" = 61 chars
-        XCTAssertEqual(thirdFile.lastPathComponent.count, 61)
+        XCTAssertEqual(thirdFile.lastPathComponent.count, 48 + "-".count + 8 + ".png".count)
 
         workspace.previewAppURL = nil
         workspace.fallbackOpenResult = true
@@ -1225,7 +1258,7 @@ final class AppDelegateTests: XCTestCase {
             config: initialConfig,
             recordCapture: recordCapture
         )
-        let registrar = AppDelegateHotkeyRegistrar()
+        let registrar = TestHotkeyRegistrar()
         let hotkeyManager = HotkeyManager(
             registrar: registrar,
             notificationCenter: NotificationCenter(),
@@ -1233,7 +1266,7 @@ final class AppDelegateTests: XCTestCase {
         )
         let trust = TestAccessibilityTrustChecker()
         let opener = TestURLOpener()
-        let loginService = AppDelegateLoginItemServiceStub()
+        let loginService = TestLoginItemService()
         let loginItem = LoginItemController(service: loginService)
         let updates = UpdateViewModel(
             installedVersion: "26.12.19.1",
@@ -1290,17 +1323,11 @@ final class AppDelegateTests: XCTestCase {
             delegate: delegate,
             directory: directory,
             previewDirectory: previewDirectory,
-            configStore: configStore,
             historyStore: historyStore,
-            clipboardMonitor: monitor,
-            hotkeyManager: hotkeyManager,
             registrar: registrar,
             reader: reader,
-            provider: provider,
             trust: trust,
-            opener: opener,
             loginService: loginService,
-            loginItem: loginItem,
             updates: updates,
             gate: gate,
             channel: channel,
@@ -1345,17 +1372,11 @@ private struct AppDelegateTestContext {
     let delegate: AppDelegate
     let directory: URL
     let previewDirectory: URL
-    let configStore: BuferConfigStore
     let historyStore: HistoryStore
-    let clipboardMonitor: ClipboardMonitor
-    let hotkeyManager: HotkeyManager
-    let registrar: AppDelegateHotkeyRegistrar
+    let registrar: TestHotkeyRegistrar
     let reader: TestPasteboardReader
-    let provider: TestFrontmostAppProvider
     let trust: TestAccessibilityTrustChecker
-    let opener: TestURLOpener
-    let loginService: AppDelegateLoginItemServiceStub
-    let loginItem: LoginItemController
+    let loginService: TestLoginItemService
     let updates: UpdateViewModel
     let gate: SingleInstanceGate
     let channel: AppDelegateActivationChannel
@@ -1363,54 +1384,6 @@ private struct AppDelegateTestContext {
     let scheduler: ManualUpdaterScheduler
     let terminationRecorder: AppDelegateTerminationRecorder
     let confirmationBox: AppDelegateConfirmationBox
-}
-
-@MainActor
-private final class AppDelegateHotkeyRegistrar: HotkeyRegistrar {
-    var installStatus: OSStatus = noErr
-    var registerStatuses: [OSStatus] = []
-    private(set) var installedOnPress: (@Sendable (UInt32) -> Void)?
-    private(set) var registerRequests: [HotkeyDescriptor] = []
-    private(set) var activeIDs: [UInt32] = []
-
-    func installEventHandler(onPress: @escaping @Sendable (UInt32) -> Void) -> OSStatus {
-        if installStatus == noErr {
-            installedOnPress = onPress
-        }
-        return installStatus
-    }
-
-    func registerHotKey(descriptor: HotkeyDescriptor, id: UInt32) -> OSStatus {
-        registerRequests.append(descriptor)
-        let status = registerStatuses.isEmpty ? noErr : registerStatuses.removeFirst()
-        if status == noErr {
-            activeIDs.append(id)
-        }
-        return status
-    }
-
-    func unregisterHotKey(id: UInt32) {
-        activeIDs.removeAll { $0 == id }
-    }
-
-    func removeEventHandler() {
-        activeIDs.removeAll()
-    }
-}
-
-@MainActor
-private final class AppDelegateLoginItemServiceStub: LoginItemServicing {
-    var status: LoginItemController.Status = .disabled
-
-    func register() throws {
-        status = .enabled
-    }
-
-    func unregister() throws {
-        status = .disabled
-    }
-
-    func openSystemSettings() {}
 }
 
 @MainActor
@@ -1523,6 +1496,17 @@ private final class AppDelegateActivationChannel: InstanceActivationChannel, @un
     }
 }
 
+private func pollUntil(timeout: Duration, _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if condition() {
+            return true
+        }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return condition()
+}
+
 private final class AppDelegateSuspendingLinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     private let lock = NSLock()
     private var started = false
@@ -1543,25 +1527,11 @@ private final class AppDelegateSuspendingLinkMetadataFetcher: LinkMetadataFetchi
     }
 
     func waitUntilStarted(timeout: Duration) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if lock.withLock({ started }) {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return lock.withLock { started }
+        await pollUntil(timeout: timeout) { lock.withLock { started } }
     }
 
     func waitUntilCancelled(timeout: Duration) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if lock.withLock({ cancelled }) {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return lock.withLock { cancelled }
+        await pollUntil(timeout: timeout) { lock.withLock { cancelled } }
     }
 }
 
@@ -1589,25 +1559,11 @@ private final class AppDelegateSuspendingImageTextExtractor: ImageTextExtracting
     }
 
     func waitUntilStarted(timeout: Duration) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if lock.withLock({ started }) {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return lock.withLock { started }
+        await pollUntil(timeout: timeout) { lock.withLock { started } }
     }
 
     func waitUntilCancelled(timeout: Duration) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if lock.withLock({ cancelled }) {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return lock.withLock { cancelled }
+        await pollUntil(timeout: timeout) { lock.withLock { cancelled } }
     }
 }
 

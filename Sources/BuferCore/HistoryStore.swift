@@ -65,23 +65,13 @@ public final class HistoryStore: @unchecked Sendable {
         self.fileManager = fileManager
         self.maxManifestBytes = maxManifestBytes
         do {
-            let descriptor = try BuferConstants.openOrCreatePrivateDirectory(
-                at: directoryURL,
-                fileManager: fileManager
-            )
-            close(descriptor)
-        } catch {
-            self.storedItems = []
-            self.hasUnreadableManifest = true
-            self.preservedCorruptManifest = false
-            return
-        }
-        do {
-            let descriptor = try BuferConstants.openOrCreatePrivateDirectory(
-                at: blobsDirectoryURL,
-                fileManager: fileManager
-            )
-            close(descriptor)
+            for url in [directoryURL, blobsDirectoryURL] {
+                let descriptor = try BuferConstants.openOrCreatePrivateDirectory(
+                    at: url,
+                    fileManager: fileManager
+                )
+                close(descriptor)
+            }
         } catch {
             self.storedItems = []
             self.hasUnreadableManifest = true
@@ -149,64 +139,8 @@ public final class HistoryStore: @unchecked Sendable {
             return nil
         }
 
-        let hasIncomingBlobs = classified.image != nil
-            || classified.rtfData != nil
-            || classified.htmlData != nil
-        if !hasIncomingBlobs {
-            let (recordedItem, blobsToRemove): (ClipboardItem?, [String]) = try lock.withLock {
-                if let expected = expectedClearGeneration, expected != clearGeneration {
-                    return (nil, [])
-                }
-                if hasUnreadableManifest {
-                    throw HistoryStoreError.unreadableHistoryPreserved
-                }
-                let previousItems = storedItems
-
-                if let index = storedItems.firstIndex(where: {
-                    $0.contentHash == classified.contentHash && $0.type == classified.type
-                }) {
-                    var existing = storedItems[index]
-                    existing.timesCopied += 1
-                    existing.lastCopiedAt = now
-                    if let newSource = classified.sourceApp {
-                        existing.sourceApp = newSource
-                    }
-                    storedItems.remove(at: index)
-                    storedItems.insert(existing, at: 0)
-                    let pruned = pruneLocked(config: config, now: now)
-                    let budgetEvicted = try persistWithBudgetEvictionLocked(
-                        previousItems: previousItems,
-                        protectedItemID: existing.id
-                    )
-                    let blobsToRemove = unreferencedBlobNamesLocked(for: pruned + budgetEvicted)
-                    let result = storedItems.first(where: { $0.id == existing.id }) ?? existing
-                    return (result, blobsToRemove)
-                }
-
-                let itemID = UUID()
-                let newItem = makeNewItem(
-                    id: itemID,
-                    classified: classified,
-                    imageMetadata: nil,
-                    richTextReference: nil,
-                    now: now
-                )
-                storedItems.insert(newItem, at: 0)
-                let pruned = pruneLocked(config: config, now: now)
-                let budgetEvicted = try persistWithBudgetEvictionLocked(
-                    previousItems: previousItems,
-                    protectedItemID: itemID
-                )
-                let blobsToRemove = unreferencedBlobNamesLocked(for: pruned + budgetEvicted)
-                let result = storedItems.first(where: { $0.id == itemID }) ?? newItem
-                return (result, blobsToRemove)
-            }
-            removeBlobs(blobsToRemove)
-            return recordedItem
-        }
-
-        return try recordWithBlobs(
-            classified: classified,
+        return try recordClassified(
+            classified,
             config: config,
             now: now,
             expectedClearGeneration: expectedClearGeneration
@@ -264,8 +198,8 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    private func recordWithBlobs(
-        classified: ContentClassifier.ClassifiedContent,
+    private func recordClassified(
+        _ classified: ContentClassifier.ClassifiedContent,
         config: BuferConfig,
         now: Date,
         expectedClearGeneration: UInt64?
@@ -357,7 +291,7 @@ public final class HistoryStore: @unchecked Sendable {
                         stagedFilenameProvider: {
                             hasExisting ? "\(UUID().uuidString).rtf" : "\(newItemID.uuidString).rtf"
                         },
-                        validateExisting: { readBlob(named: $0) == incomingRTF },
+                        validateExisting: { readBlob(named: $0, maxBytes: incomingRTF.count) == incomingRTF },
                         inFlightNames: &inFlightNames,
                         writtenNames: &writtenNames,
                         stagedAny: &stagedInThisIteration
@@ -374,7 +308,7 @@ public final class HistoryStore: @unchecked Sendable {
                         stagedFilenameProvider: {
                             hasExisting ? "\(UUID().uuidString).html" : "\(newItemID.uuidString).html"
                         },
-                        validateExisting: { readBlob(named: $0) == incomingHTML },
+                        validateExisting: { readBlob(named: $0, maxBytes: incomingHTML.count) == incomingHTML },
                         inFlightNames: &inFlightNames,
                         writtenNames: &writtenNames,
                         stagedAny: &stagedInThisIteration
@@ -455,23 +389,15 @@ public final class HistoryStore: @unchecked Sendable {
                         }
 
                         storedItems.remove(at: index)
-                        storedItems.insert(existing, at: 0)
-                        let pruned = pruneLocked(config: config, now: now)
-                        let budgetEvicted = try persistWithBudgetEvictionLocked(
+                        let (result, blobsToRemove) = try commitRecordedItemLocked(
+                            existing,
+                            replacing: previousItem,
                             previousItems: previousItems,
-                            protectedItemID: existing.id
+                            config: config,
+                            now: now,
+                            inFlightNames: &inFlightNames,
+                            writtenNames: &writtenNames
                         )
-
-                        for name in inFlightNames {
-                            inFlightStagedBlobs.remove(name)
-                        }
-                        inFlightNames.removeAll()
-                        let blobsToRemove = unreferencedBlobNamesLocked(
-                            for: pruned + budgetEvicted + [previousItem],
-                            extraCandidates: writtenNames
-                        )
-                        writtenNames.removeAll()
-                        let result = storedItems.first(where: { $0.id == existing.id }) ?? existing
                         return .committed(result, blobsToRemove)
                     } else {
                         var imageMetadata: ImageMetadata?
@@ -508,23 +434,15 @@ public final class HistoryStore: @unchecked Sendable {
                             richTextReference: richTextReference,
                             now: now
                         )
-                        storedItems.insert(newItem, at: 0)
-                        let pruned = pruneLocked(config: config, now: now)
-                        let budgetEvicted = try persistWithBudgetEvictionLocked(
+                        let (result, blobsToRemove) = try commitRecordedItemLocked(
+                            newItem,
+                            replacing: nil,
                             previousItems: previousItems,
-                            protectedItemID: newItemID
+                            config: config,
+                            now: now,
+                            inFlightNames: &inFlightNames,
+                            writtenNames: &writtenNames
                         )
-
-                        for name in inFlightNames {
-                            inFlightStagedBlobs.remove(name)
-                        }
-                        inFlightNames.removeAll()
-                        let blobsToRemove = unreferencedBlobNamesLocked(
-                            for: pruned + budgetEvicted,
-                            extraCandidates: writtenNames
-                        )
-                        writtenNames.removeAll()
-                        let result = storedItems.first(where: { $0.id == newItemID }) ?? newItem
                         return .committed(result, blobsToRemove)
                     }
                 }
@@ -544,6 +462,30 @@ public final class HistoryStore: @unchecked Sendable {
             cleanupStagedBlobs(inFlightNames: &inFlightNames, writtenNames: &writtenNames)
             throw error
         }
+    }
+
+    private func commitRecordedItemLocked(
+        _ item: ClipboardItem,
+        replacing replacedItem: ClipboardItem?,
+        previousItems: [ClipboardItem],
+        config: BuferConfig,
+        now: Date,
+        inFlightNames: inout [String],
+        writtenNames: inout [String]
+    ) throws -> (item: ClipboardItem, blobsToRemove: [String]) {
+        storedItems.insert(item, at: 0)
+        let pruned = pruneLocked(config: config, now: now)
+        let budgetEvicted = try persistWithBudgetEvictionLocked(
+            previousItems: previousItems,
+            protectedItemID: item.id
+        )
+        let blobsToRemove = finishStagedBlobsLocked(
+            replacedItems: pruned + budgetEvicted + (replacedItem.map { [$0] } ?? []),
+            inFlightNames: &inFlightNames,
+            writtenNames: &writtenNames
+        )
+        let result = storedItems.first(where: { $0.id == item.id }) ?? item
+        return (result, blobsToRemove)
     }
 
     private func makeNewItem(
@@ -736,38 +678,6 @@ public final class HistoryStore: @unchecked Sendable {
             return faviconData
         }()
 
-        if validPreviewData == nil && validFaviconData == nil {
-            let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try lock.withLock {
-                guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
-                    return (nil, [])
-                }
-                let existing = storedItems[index]
-                guard existing.type == .link else {
-                    return (nil, [])
-                }
-                if let expectedURLString, existing.urlString != expectedURLString {
-                    return (nil, [])
-                }
-
-                let previousItems = storedItems
-                let previousItem = existing
-                var updated = existing
-                updated.linkMetadata = LinkPreviewMetadata(
-                    pageTitle: cleanedTitle,
-                    previewImageFilename: nil,
-                    faviconFilename: nil,
-                    fetchedAt: fetchedAt,
-                    metadataVersion: LinkPreviewMetadata.currentVersion
-                )
-                storedItems[index] = updated
-                try persistOrRollbackLocked(previousItems: previousItems)
-                let blobsToRemove = unreferencedBlobNamesLocked(for: [previousItem])
-                return (updated, blobsToRemove)
-            }
-            removeBlobs(blobsToRemove)
-            return updatedItem
-        }
-
         let isEligible: Bool = lock.withLock {
             guard !hasUnreadableManifest,
                   let existing = storedItems.first(where: { $0.id == id }),
@@ -840,15 +750,11 @@ public final class HistoryStore: @unchecked Sendable {
                 storedItems[index] = updated
                 try persistOrRollbackLocked(previousItems: previousItems)
 
-                for name in inFlightNames {
-                    inFlightStagedBlobs.remove(name)
-                }
-                inFlightNames.removeAll()
-                let blobsToRemove = unreferencedBlobNamesLocked(
-                    for: [previousItem],
-                    extraCandidates: writtenNames
+                let blobsToRemove = finishStagedBlobsLocked(
+                    replacedItems: [previousItem],
+                    inFlightNames: &inFlightNames,
+                    writtenNames: &writtenNames
                 )
-                writtenNames.removeAll()
                 return (updated, blobsToRemove)
             }
 
@@ -883,20 +789,7 @@ public final class HistoryStore: @unchecked Sendable {
     /// Removes every unpinned entry and its blobs, preserving pinned entries.
     @discardableResult
     public func clearUnpinned() throws -> Int {
-        let (removedCount, blobsToRemove): (Int, [String]) = try lock.withLock {
-            clearGeneration &+= 1
-            let previousItems = storedItems
-            let removed = storedItems.filter { !$0.isPinned }
-            guard !removed.isEmpty else {
-                return (0, [])
-            }
-            storedItems.removeAll { !$0.isPinned }
-            try persistOrRollbackLocked(previousItems: previousItems)
-            let blobsToRemove = unreferencedBlobNamesLocked(for: removed)
-            return (removed.count, blobsToRemove)
-        }
-        removeBlobs(blobsToRemove)
-        return removedCount
+        try removeUnpinned { _ in true }
     }
 
     /// Counts unpinned entries copied at or after `cutoff`.
@@ -909,15 +802,18 @@ public final class HistoryStore: @unchecked Sendable {
     /// Removes unpinned entries copied at or after `cutoff` and deletes their unreferenced blobs.
     @discardableResult
     public func deleteRecentUnpinned(since cutoff: Date) throws -> Int {
+        try removeUnpinned { $0.lastCopiedAt >= cutoff }
+    }
+
+    private func removeUnpinned(where shouldRemove: (ClipboardItem) -> Bool) throws -> Int {
         let (removedCount, blobsToRemove): (Int, [String]) = try lock.withLock {
             clearGeneration &+= 1
             let previousItems = storedItems
-            let removed = storedItems.filter { !$0.isPinned && $0.lastCopiedAt >= cutoff }
+            let removed = storedItems.filter { !$0.isPinned && shouldRemove($0) }
             guard !removed.isEmpty else {
                 return (0, [])
             }
-            let removedIDs = Set(removed.map(\.id))
-            storedItems.removeAll { removedIDs.contains($0.id) }
+            storedItems.removeAll { !$0.isPinned && shouldRemove($0) }
             try persistOrRollbackLocked(previousItems: previousItems)
             let blobsToRemove = unreferencedBlobNamesLocked(for: removed)
             return (removed.count, blobsToRemove)
@@ -956,7 +852,7 @@ public final class HistoryStore: @unchecked Sendable {
     /// blobs needed to recover a broken history file are never wiped automatically.
     @discardableResult
     public func cleanupOrphanBlobs() -> Int {
-        guard !lock.withLock({ hasUnreadableManifest }),
+        guard !hasUnreadableManifest,
               !hasPreservedCorruptManifest() else {
             return 0
         }
@@ -965,9 +861,6 @@ public final class HistoryStore: @unchecked Sendable {
             return 0
         }
         let orphans: [String] = lock.withLock {
-            guard !hasUnreadableManifest else {
-                return []
-            }
             let protected = protectedBlobNamesLocked()
             return entries.filter { name in
                 !protected.contains(name) && !Self.isActiveTempFile(name, protectedNames: protected)
@@ -1071,6 +964,22 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Releases the in-flight protection of staged blobs after a successful persist and returns
+    /// the names, staged or previously referenced by `replacedItems`, that nothing references anymore.
+    private func finishStagedBlobsLocked(
+        replacedItems: [ClipboardItem],
+        inFlightNames: inout [String],
+        writtenNames: inout [String]
+    ) -> [String] {
+        for name in inFlightNames {
+            inFlightStagedBlobs.remove(name)
+        }
+        inFlightNames.removeAll()
+        let blobsToRemove = unreferencedBlobNamesLocked(for: replacedItems, extraCandidates: writtenNames)
+        writtenNames.removeAll()
+        return blobsToRemove
+    }
+
     internal func writeBlob(_ data: Data, named filename: String) throws {
         guard Self.isValidBlobFilename(filename) else {
             throw BuferPrivateStorageError.writeFailed(EINVAL)
@@ -1094,20 +1003,14 @@ public final class HistoryStore: @unchecked Sendable {
         guard Self.isValidBlobFilename(filename) else {
             return false
         }
-        let directoryDescriptor = open(blobsDirectoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard directoryDescriptor >= 0 else {
+        guard let directoryDescriptor = BuferPrivateStorage.openOwnedDirectory(blobsDirectoryURL.path) else {
             return false
         }
         defer { close(directoryDescriptor) }
 
-        var dirStat = stat()
-        guard fstat(directoryDescriptor, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR,
-              dirStat.st_uid == getuid() else {
-            return false
+        let descriptor = BuferPrivateStorage.retryOnEINTR {
+            openat(directoryDescriptor, filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         }
-
-        let descriptor = openat(directoryDescriptor, filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else {
             return false
         }
@@ -1150,16 +1053,10 @@ public final class HistoryStore: @unchecked Sendable {
         return !filename.hasPrefix(".")
     }
 
-    /// Matches atomic temp files (`".<target>.<uuid>.tmp"`) belonging to any protected blob.
     private static func isActiveTempFile(_ name: String, protectedNames: Set<String>) -> Bool {
-        guard name.count > 5, name.hasPrefix("."), name.hasSuffix(".tmp") else {
+        guard let targetFilename = BuferPrivateStorage.targetFileName(fromTemporary: name) else {
             return false
         }
-        let withoutPrefixAndSuffix = name.dropFirst().dropLast(4)
-        guard let separatorIndex = withoutPrefixAndSuffix.lastIndex(of: ".") else {
-            return false
-        }
-        let targetFilename = String(withoutPrefixAndSuffix[..<separatorIndex])
         return protectedNames.contains(targetFilename)
     }
 
@@ -1190,12 +1087,7 @@ public final class HistoryStore: @unchecked Sendable {
 
             let evictable = storedItems
                 .filter { !$0.isPinned && $0.id != protectedItemID }
-                .sorted { lhs, rhs in
-                    if lhs.lastCopiedAt != rhs.lastCopiedAt {
-                        return lhs.lastCopiedAt < rhs.lastCopiedAt
-                    }
-                    return Self.isUUIDLessThan(rhs.id, lhs.id)
-                }
+                .sorted { ClipboardItem.isOrderedNewestFirst($1, $0) }
             var evictableIndex = 0
             var evicted: [ClipboardItem] = []
 
@@ -1250,27 +1142,6 @@ public final class HistoryStore: @unchecked Sendable {
         try BuferPrivateStorage.writeAtomically(data, to: historyFileURL, fileManager: fileManager)
     }
 
-    private static func isUUIDLessThan(_ lhs: UUID, _ rhs: UUID) -> Bool {
-        let a = lhs.uuid
-        let b = rhs.uuid
-        if a.0 != b.0 { return a.0 < b.0 }
-        if a.1 != b.1 { return a.1 < b.1 }
-        if a.2 != b.2 { return a.2 < b.2 }
-        if a.3 != b.3 { return a.3 < b.3 }
-        if a.4 != b.4 { return a.4 < b.4 }
-        if a.5 != b.5 { return a.5 < b.5 }
-        if a.6 != b.6 { return a.6 < b.6 }
-        if a.7 != b.7 { return a.7 < b.7 }
-        if a.8 != b.8 { return a.8 < b.8 }
-        if a.9 != b.9 { return a.9 < b.9 }
-        if a.10 != b.10 { return a.10 < b.10 }
-        if a.11 != b.11 { return a.11 < b.11 }
-        if a.12 != b.12 { return a.12 < b.12 }
-        if a.13 != b.13 { return a.13 < b.13 }
-        if a.14 != b.14 { return a.14 < b.14 }
-        return a.15 < b.15
-    }
-
     private func pruneLocked(config: BuferConfig, now: Date) -> [ClipboardItem] {
         let cutoff = config.retentionPeriod.maxAge.map { now.addingTimeInterval(-$0) }
         var removedIndices: [Int] = []
@@ -1291,13 +1162,8 @@ public final class HistoryStore: @unchecked Sendable {
 
         let limit = max(0, config.historyLimit.rawValue)
         if survivingUnpinnedIndices.count > limit {
-            survivingUnpinnedIndices.sort { lhsIndex, rhsIndex in
-                let lhs = storedItems[lhsIndex]
-                let rhs = storedItems[rhsIndex]
-                if lhs.lastCopiedAt != rhs.lastCopiedAt {
-                    return lhs.lastCopiedAt > rhs.lastCopiedAt
-                }
-                return Self.isUUIDLessThan(lhs.id, rhs.id)
+            survivingUnpinnedIndices.sort {
+                ClipboardItem.isOrderedNewestFirst(storedItems[$0], storedItems[$1])
             }
             removedIndices.append(contentsOf: survivingUnpinnedIndices.dropFirst(limit))
         }
@@ -1322,33 +1188,21 @@ public final class HistoryStore: @unchecked Sendable {
         return removed
     }
 
-    private func collectBlobNames(of item: ClipboardItem, into names: inout Set<String>) {
+    private static func forEachBlobName(of item: ClipboardItem, _ body: (String) -> Void) {
         if let image = item.image {
-            names.insert(image.blobFilename)
-            names.insert(image.thumbnailFilename)
+            body(image.blobFilename)
+            body(image.thumbnailFilename)
         }
-        if let richText = item.richText {
-            if let rtf = richText.rtfBlobFilename {
-                names.insert(rtf)
-            }
-            if let html = richText.htmlBlobFilename {
-                names.insert(html)
-            }
-        }
-        if let linkMetadata = item.linkMetadata {
-            if let preview = linkMetadata.previewImageFilename {
-                names.insert(preview)
-            }
-            if let favicon = linkMetadata.faviconFilename {
-                names.insert(favicon)
-            }
-        }
+        item.richText?.rtfBlobFilename.map(body)
+        item.richText?.htmlBlobFilename.map(body)
+        item.linkMetadata?.previewImageFilename.map(body)
+        item.linkMetadata?.faviconFilename.map(body)
     }
 
     private func referencedBlobNamesLocked() -> Set<String> {
         var names: Set<String> = []
         for item in storedItems {
-            collectBlobNames(of: item, into: &names)
+            Self.forEachBlobName(of: item) { names.insert($0) }
         }
         return names
     }
@@ -1367,7 +1221,7 @@ public final class HistoryStore: @unchecked Sendable {
     ) -> [String] {
         var candidates: Set<String> = []
         for item in removedItems {
-            collectBlobNames(of: item, into: &candidates)
+            Self.forEachBlobName(of: item) { candidates.insert($0) }
         }
         for name in extraCandidates {
             candidates.insert(name)
@@ -1382,26 +1236,7 @@ public final class HistoryStore: @unchecked Sendable {
             }
         }
         for item in storedItems {
-            if let image = item.image {
-                candidates.remove(image.blobFilename)
-                candidates.remove(image.thumbnailFilename)
-            }
-            if let richText = item.richText {
-                if let rtf = richText.rtfBlobFilename {
-                    candidates.remove(rtf)
-                }
-                if let html = richText.htmlBlobFilename {
-                    candidates.remove(html)
-                }
-            }
-            if let linkMetadata = item.linkMetadata {
-                if let preview = linkMetadata.previewImageFilename {
-                    candidates.remove(preview)
-                }
-                if let favicon = linkMetadata.faviconFilename {
-                    candidates.remove(favicon)
-                }
-            }
+            Self.forEachBlobName(of: item) { candidates.remove($0) }
             if candidates.isEmpty {
                 return []
             }

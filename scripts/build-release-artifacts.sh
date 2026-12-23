@@ -11,22 +11,12 @@ require_strictly_increasing_version || exit 1
 
 notes=$(extract_release_notes) || exit 1
 
-normalize_release_dir() {
-  local target=$1
-  while [[ "$target" == */ && "$target" != "/" ]]; do
-    target=${target%/}
-  done
-  REPLY=$target
-}
-
-normalize_release_dir "$release_dir"
+strip_trailing_slashes "$release_dir"
 release_dir=$REPLY
 
 validate_release_directory() {
   local target=${1:-$release_dir}
   local check_protected=${2:-1}
-  normalize_release_dir "$target"
-  target=$REPLY
   if [[ -L "$target" ]]; then
     fail "Refusing to replace symlinked release directory: $target"
   fi

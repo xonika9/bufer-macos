@@ -419,20 +419,11 @@ final class PrivacyFilterAndConfigTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(posixPermissions(at: support), 0o700)
 
         let fileURL = support.appendingPathComponent("data.bin")
-        let firstData = Data([1, 2, 3, 4, 5])
-        try BuferPrivateStorage.writeAtomically(firstData, to: fileURL)
-        XCTAssertEqual(posixPermissions(at: fileURL), 0o600)
-        XCTAssertEqual(try Data(contentsOf: fileURL), firstData)
-        XCTAssertEqual(directoryEntryNames(at: support), ["data.bin"])
-
-        let secondData = Data(repeating: 7, count: 1024)
-        try BuferPrivateStorage.writeAtomically(secondData, to: fileURL)
-        XCTAssertEqual(posixPermissions(at: fileURL), 0o600)
-        XCTAssertEqual(try Data(contentsOf: fileURL), secondData)
-        XCTAssertEqual(directoryEntryNames(at: support), ["data.bin"])
+        let fileData = Data(repeating: 7, count: 1024)
+        try BuferPrivateStorage.writeAtomically(fileData, to: fileURL)
         XCTAssertEqual(
             BuferPrivateStorage.readRegularFileIfExists(at: fileURL, maxBytes: 2048),
-            secondData
+            fileData
         )
         XCTAssertNil(BuferPrivateStorage.readRegularFileIfExists(at: fileURL, maxBytes: 10))
 

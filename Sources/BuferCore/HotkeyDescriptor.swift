@@ -8,7 +8,6 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
     public static let knownModifiersMask: UInt32 = commandKey | shiftKey | optionKey | controlKey
     public static let requiredModifiersMask: UInt32 = commandKey | controlKey | optionKey
 
-    /// Carbon virtual key code for `V` (`kVK_ANSI_V`).
     public static let kVK_ANSI_V: UInt32 = 0x09
 
     public let keyCode: UInt32
@@ -19,8 +18,7 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
         carbonModifiers: optionKey
     )
 
-    public static func isValid(keyCode: UInt32, carbonModifiers: UInt32) -> Bool {
-        _ = keyCode
+    public static func isValid(carbonModifiers: UInt32) -> Bool {
         guard carbonModifiers & ~knownModifiersMask == 0 else {
             return false
         }
@@ -28,7 +26,7 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
     }
 
     public init?(keyCode: UInt32, carbonModifiers: UInt32) {
-        guard Self.isValid(keyCode: keyCode, carbonModifiers: carbonModifiers) else {
+        guard Self.isValid(carbonModifiers: carbonModifiers) else {
             return nil
         }
         self.keyCode = keyCode
@@ -49,7 +47,7 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let keyCode = try container.decode(UInt32.self, forKey: .keyCode)
         let carbonModifiers = try container.decode(UInt32.self, forKey: .carbonModifiers)
-        guard Self.isValid(keyCode: keyCode, carbonModifiers: carbonModifiers) else {
+        guard Self.isValid(carbonModifiers: carbonModifiers) else {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
                     codingPath: decoder.codingPath,
@@ -85,7 +83,6 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
         return "Key \(keyCode)"
     }
 
-    /// Human-readable shortcut label such as `⌥V` or `⌘⇧V`.
     public var displayString: String {
         modifierSymbols + keyDisplayName
     }
@@ -104,7 +101,6 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
         0x33: "⌫", 0x35: "⎋", 0x36: "⌘", 0x37: "⌘", 0x38: "⇧",
         0x39: "Caps Lock", 0x3A: "⌥", 0x3B: "⌃", 0x3C: "⇧", 0x3D: "⌥",
         0x3E: "⌃", 0x3F: "fn",
-        // Keypad
         0x41: "Keypad .", 0x43: "Keypad *", 0x45: "Keypad +",
         0x47: "Keypad Clear", 0x4B: "Keypad /", 0x4C: "Keypad Enter",
         0x4E: "Keypad -", 0x51: "Keypad =",
@@ -112,13 +108,11 @@ public struct HotkeyDescriptor: Codable, Sendable, Equatable, Hashable {
         0x55: "Keypad 3", 0x56: "Keypad 4", 0x57: "Keypad 5",
         0x58: "Keypad 6", 0x59: "Keypad 7", 0x5B: "Keypad 8",
         0x5C: "Keypad 9",
-        // Function keys F1-F20
         0x7A: "F1", 0x78: "F2", 0x63: "F3", 0x76: "F4",
         0x60: "F5", 0x61: "F6", 0x62: "F7", 0x64: "F8",
         0x65: "F9", 0x6D: "F10", 0x67: "F11", 0x6F: "F12",
         0x69: "F13", 0x6B: "F14", 0x71: "F15", 0x6A: "F16",
         0x40: "F17", 0x4F: "F18", 0x50: "F19", 0x5A: "F20",
-        // Navigation and editing
         0x72: "Help", 0x73: "Home", 0x74: "Page Up", 0x75: "⌦",
         0x77: "End", 0x79: "Page Down",
         0x7B: "←", 0x7C: "→", 0x7D: "↓", 0x7E: "↑"

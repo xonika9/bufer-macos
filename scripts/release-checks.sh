@@ -12,7 +12,6 @@ step "no secrets in the working tree"
 # git grep uses POSIX regular expressions, so no \b here: the pattern would be
 # rejected and a rejected pattern finds nothing, which reads exactly like a
 # clean tree. --untracked covers new non-ignored files before they are added.
-# Only filenames may leave the scanner: matching lines can contain real keys.
 set +e
 secret_hits=$(git -C "$release_repo_root" grep -lIE --untracked \
   -e '-----BEGIN [A-Z0-9 ]*PRIVATE KEY' \
@@ -196,15 +195,19 @@ guard_files = (
     "Sources/Bufer/System/ClipboardMonitor.swift",
     "Sources/Bufer/System/PasteDispatcher.swift",
     "Sources/Bufer/System/LinkMetadataFetcher.swift",
+    "Sources/Bufer/System/LinkHTMLParser.swift",
     "Sources/Bufer/System/VisionImageExtractor.swift",
     "Sources/Bufer/System/SystemServices.swift",
     "Sources/Bufer/App/AppDelegate.swift",
     "Sources/Bufer/History/HistoryViewModel.swift",
     "Sources/Bufer/History/HistoryMediaCache.swift",
+    "Sources/Bufer/History/HistoryActionCatalog.swift",
     "Sources/BuferCore/HistoryStore.swift",
     "Sources/BuferCore/ContentClassifier.swift",
     "Sources/BuferCore/BuferConfig.swift",
     "Sources/BuferCore/BuferConstants.swift",
+    "Sources/BuferCore/BuferPrivateStorage.swift",
+    "Sources/BuferCore/RichTextExtractor.swift",
     "Sources/BuferCore/PrivacyFilter.swift",
 )
 for relative in guard_files:
@@ -224,15 +227,15 @@ for relative in guard_files:
             )
 PY
 
-step "release script tests"
-(cd "$release_repo_root" && python3 scripts/test-release-scripts.py)
-
 step "version consistency"
 require_calendar_version
 require_matching_host_version
 require_strictly_increasing_version || exit 1
 extract_release_notes >/dev/null || exit 1
 print "$canonical_version is consistent"
+
+step "release script tests"
+(cd "$release_repo_root" && python3 scripts/test-release-scripts.py)
 
 step "swift build"
 (cd "$release_repo_root" && swift build)

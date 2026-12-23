@@ -23,18 +23,22 @@ info_plist_path="$repo_root/Sources/Bufer/Resources/Bufer-Info.plist"
 dist_dir="$repo_root/dist"
 app_path="$dist_dir/Bufer.app"
 
+require_replaceable_app_path() {
+  if [[ -L "$app_path" ]]; then
+    fail "Refusing to replace symlinked application bundle: $app_path"
+  fi
+  if [[ -e "$app_path" && ! -d "$app_path" ]]; then
+    fail "Refusing to replace non-directory application path: $app_path"
+  fi
+}
+
 if [[ -L "$dist_dir" ]]; then
   fail "Refusing to package into symlinked dist directory: $dist_dir"
 fi
 if [[ -e "$dist_dir" && ! -d "$dist_dir" ]]; then
   fail "Refusing to package into non-directory dist path: $dist_dir"
 fi
-if [[ -L "$app_path" ]]; then
-  fail "Refusing to replace symlinked application bundle: $app_path"
-fi
-if [[ -e "$app_path" && ! -d "$app_path" ]]; then
-  fail "Refusing to replace non-directory application path: $app_path"
-fi
+require_replaceable_app_path
 
 staging_root=
 backup_root=
@@ -74,8 +78,6 @@ staged_sparkle="$staging_app/Contents/Frameworks/Sparkle.framework"
 install -d "$staging_app/Contents/MacOS" "$staging_app/Contents/Resources" \
   "$staging_app/Contents/Frameworks"
 
-# Validate Sparkle.framework before copying with ditto so unexpected special
-# files (e.g., FIFOs) or unreadable entries fail closed instead of blocking.
 sparkle_macho_file="$staging_root/sparkle-macho.list"
 python3 - "$sparkle_framework_path" "$sparkle_macho_file" <<'PY'
 import os
@@ -156,9 +158,6 @@ PY
 ditto "$sparkle_framework_path" "$staged_sparkle"
 install -m 755 "$executable_path" "$staging_app/Contents/MacOS/Bufer"
 
-# Sparkle is distributed as universal binaries while this application is built
-# for one architecture (Apple Silicon, arm64). Keep only the slice the
-# application can load, so the update machinery carries no foreign code.
 app_architectures=$(lipo -archs "$staging_app/Contents/MacOS/Bufer" 2>/dev/null) || {
   print -u2 "Could not inspect Mach-O architectures in $staging_app/Contents/MacOS/Bufer"
   exit 1
@@ -222,22 +221,10 @@ sparkle_xpc_downloader="$staged_sparkle/Versions/B/XPCServices/Downloader.xpc"
 sparkle_xpc_installer="$staged_sparkle/Versions/B/XPCServices/Installer.xpc"
 sparkle_updater="$staged_sparkle/Versions/B/Updater.app"
 sparkle_autoupdate="$staged_sparkle/Versions/B/Autoupdate"
-[[ -d "$sparkle_xpc_downloader" ]] || {
-  print -u2 "Sparkle helper is missing: $sparkle_xpc_downloader"
-  exit 1
-}
-[[ -d "$sparkle_xpc_installer" ]] || {
-  print -u2 "Sparkle helper is missing: $sparkle_xpc_installer"
-  exit 1
-}
-[[ -d "$sparkle_updater" ]] || {
-  print -u2 "Sparkle helper is missing: $sparkle_updater"
-  exit 1
-}
-[[ -f "$sparkle_autoupdate" ]] || {
-  print -u2 "Sparkle helper is missing: $sparkle_autoupdate"
-  exit 1
-}
+for helper in "$sparkle_xpc_downloader" "$sparkle_xpc_installer" "$sparkle_updater"; do
+  [[ -d "$helper" ]] || fail "Sparkle helper is missing: $helper"
+done
+[[ -f "$sparkle_autoupdate" ]] || fail "Sparkle helper is missing: $sparkle_autoupdate"
 sign_identity=${BUFER_SIGN_IDENTITY:--}
 if [[ "$sign_identity" == "Developer ID Application:"* ]]; then
   helper_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
@@ -259,12 +246,7 @@ codesign --verify --deep --strict --verbose=2 "$staging_app"
 plutil -lint "$staging_app/Contents/Info.plist"
 BUFER_SMOKE_STATIC_ONLY=1 "$repo_root/scripts/smoke-test-app.sh" "$staging_app"
 
-if [[ -L "$app_path" ]]; then
-  fail "Refusing to replace symlinked application bundle: $app_path"
-fi
-if [[ -e "$app_path" && ! -d "$app_path" ]]; then
-  fail "Refusing to replace non-directory application path: $app_path"
-fi
+require_replaceable_app_path
 
 if [[ -e "$app_path" ]]; then
   backup_root=$(mktemp -d "$dist_dir/.package-backup.XXXXXX")

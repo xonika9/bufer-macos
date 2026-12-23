@@ -16,11 +16,7 @@ if (( $# == 1 )); then
   if (( ! force_release_notes )); then
     require_release_notes=0
   fi
-  release_dir=${1:A}
-  dmg_path="$release_dir/$dmg_name"
-  appcast_path="$release_dir/appcast.xml"
-  checksums_path="$release_dir/SHA256SUMS"
-  release_notes_path="$release_dir/RELEASE_NOTES.md"
+  set_release_paths "${1:A}"
 fi
 
 if [[ -L "$dmg_path" ]]; then
@@ -120,8 +116,6 @@ def check_https(link):
         reject("Update metadata link is not HTTPS")
 
 
-# XML namespace declarations are not attributes or link text here, so the
-# Sparkle namespace URI is not mistaken for a plain HTTP link.
 for element in root.iter():
     for name, value in element.attrib.items():
         local_name = name.rsplit("}", 1)[-1]
@@ -223,9 +217,6 @@ fi
   shasum -a 256 --check --status SHA256SUMS >/dev/null 2>&1
 ) || fail "Checksums do not match the artifacts"
 
-# A private EdDSA key is 32 bytes (new format) or 96 bytes (old format) when
-# base64-decoded and must never leave the Keychain. The public key, signature
-# and hexadecimal checksums are expected and allowed.
 command -v python3 >/dev/null 2>&1 || fail "Secret scanner is missing: python3"
 if ! offending_artifact=$(python3 - "$signature" "$public_ed_key" "${text_artifacts[@]}" <<'PY'
 import base64
@@ -237,6 +228,7 @@ import sys
 signature, public_key = sys.argv[1:3]
 paths = sys.argv[3:]
 
+SPARKLE_PRIVATE_KEY_LENGTHS = (32, 96)
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY"),
     re.compile(r"(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9_]{20,}"),
@@ -290,7 +282,7 @@ for path in paths:
         ):
             continue
         if len(token) >= 100 or (
-            decoded is not None and len(decoded) in (32, 96)
+            decoded is not None and len(decoded) in SPARKLE_PRIVATE_KEY_LENGTHS
         ):
             print(Path(path).name)
             sys.exit(1)

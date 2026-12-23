@@ -515,12 +515,17 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let typographyResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: typographyRTF)))
         XCTAssertEqual(typographyResult.plainText, "\u{201C}Hi\u{201D}\u{2014}a\u{2013}b \u{2018}c\u{2019} \u{201C}d\u{201D}\u{2022}item")
 
-        // \ucN fallback skipping and group restoration
         let ucRTF = Data("{\\rtf1\\ansi\\uc2 {\\uc0 \\u1040}B\\u1041\\'3f\\'3fC}".utf8)
         let ucResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: ucRTF)))
         XCTAssertEqual(ucResult.plainText, "АBБC")
 
-        // Skipped destinations ({\fonttbl ...}, {\*\generator ...})
+        // A missing \ucN fallback character must not swallow the control word that follows
+        let missingFallbackRTF = Data("{\\rtf1\\ansi\\uc1 \\u1040\\b B}".utf8)
+        let missingFallbackResult = try XCTUnwrap(
+            ContentClassifier.classify(PasteboardSnapshot(rtfData: missingFallbackRTF))
+        )
+        XCTAssertEqual(missingFallbackResult.plainText, "\u{0410}B")
+
         let skippedRTF = Data(
             "{\\rtf1\\ansi{\\fonttbl{\\f0 Helvetica;}}{\\*\\generator Secret;}Visible text}".utf8
         )
@@ -528,7 +533,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(skippedResult.plainText, "Visible text")
         XCTAssertEqual(skippedResult.title, "Visible text")
 
-        // Truncated EOF escapes should not crash or leak half-escape nibbles
         for truncated in [
             "{\\rtf1\\ansi Safe\\'",
             "{\\rtf1\\ansi Safe\\'a",
@@ -554,7 +558,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(result.wordCount, 6)
         XCTAssertEqual(result.contentHash, testSHA256Hex(html))
 
-        // Tag-only/comment-only HTML with no visible text still keeps empty title and nil plainText
         let markupOnlyHTML = Data("<div><!-- comment --><img src=\"icon.png\"></div>".utf8)
         let emptyResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: markupOnlyHTML)))
         XCTAssertEqual(emptyResult.type, .text)
@@ -618,7 +621,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertEqual(BuferConstants.maxImageDimension, 16_384)
         XCTAssertEqual(BuferConstants.maxImagePixels, 64_000_000)
 
-        // Tiny (<1 KB) crafted 20_000x20_000 PNG header must fail closed before decode.
         let bombPNG = makeCraftedHeaderPNG(width: 20_000, height: 20_000)
         XCTAssertLessThan(bombPNG.count, 1024)
         let bombSource = try XCTUnwrap(CGImageSourceCreateWithData(bombPNG as CFData, nil))
@@ -626,7 +628,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(imageData: bombPNG, imageIsPNG: true)))
         XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(imageData: bombPNG, imageIsPNG: false)))
 
-        // Crafted 20_000x4 PNG header that ImageIO parses with PixelWidth=20_000 must be rejected by maxImageDimension.
         let wideBombPNG = makeCraftedHeaderPNG(width: 20_000, height: 4)
         XCTAssertLessThan(wideBombPNG.count, 1024)
         let wideSource = try XCTUnwrap(CGImageSourceCreateWithData(wideBombPNG as CFData, nil))
@@ -637,17 +638,14 @@ final class ColorParserAndClassifierTests: XCTestCase {
         XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(imageData: wideBombPNG, imageIsPNG: true)))
         XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(imageData: wideBombPNG, imageIsPNG: false)))
 
-        // Each dimension within maxDimension, but total pixel count exceeds maxPixels.
         let squarePNG = makeTestPNG(width: 80, height: 80)
         let squareSource = try XCTUnwrap(CGImageSourceCreateWithData(squarePNG as CFData, nil))
         XCTAssertNotNil(BuferImageCodec.validateHeader(of: squareSource, maxDimension: 100, maxPixels: 6_400))
         XCTAssertNil(BuferImageCodec.validateHeader(of: squareSource, maxDimension: 100, maxPixels: 6_399))
 
-        // Valid small header without an IDAT body must still fail closed.
         let truncatedPNG = makeCraftedHeaderPNG(width: 32, height: 32, includeIDAT: false)
         XCTAssertNil(ContentClassifier.classify(PasteboardSnapshot(imageData: truncatedPNG, imageIsPNG: true)))
 
-        // Non-raster source without pixel dimensions must fail closed.
         let pdfData = Data("%PDF-1.4\n%%EOF\n".utf8)
         if let pdfSource = CGImageSourceCreateWithData(pdfData as CFData, nil) {
             XCTAssertNil(BuferImageCodec.validateHeader(of: pdfSource))
@@ -656,7 +654,7 @@ final class ColorParserAndClassifierTests: XCTestCase {
     }
 
     func testClassifierNormalizesEXIFRotatedJPEGDimensionsOutputAndThumbnail() throws {
-        let rotatedJPEG = makeEXIFRotatedSplitJPEG(rawWidth: 200, rawHeight: 100, orientation: 6)
+        let rotatedJPEG = makeEXIFRotatedSplitJPEG(rawWidth: 200, rawHeight: 100, orientation: 6, quality: 0.95)
         let result = try XCTUnwrap(
             ContentClassifier.classify(PasteboardSnapshot(imageData: rotatedJPEG, imageIsPNG: false))
         )
@@ -669,8 +667,8 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let decodedFull = try XCTUnwrap(decodeRawCGImage(from: image.pngData))
         XCTAssertEqual(decodedFull.width, 100)
         XCTAssertEqual(decodedFull.height, 200)
-        let fullTop = try XCTUnwrap(sampleRGBPixel(in: decodedFull, x: 50, y: 25))
-        let fullBottom = try XCTUnwrap(sampleRGBPixel(in: decodedFull, x: 50, y: 175))
+        let fullTop = try XCTUnwrap(sampleRGBPixel(in: decodedFull, xFromLeft: 50, yFromTop: 25))
+        let fullBottom = try XCTUnwrap(sampleRGBPixel(in: decodedFull, xFromLeft: 50, yFromTop: 175))
         XCTAssertGreaterThan(fullTop.r, 200)
         XCTAssertLessThan(fullTop.b, 60)
         XCTAssertGreaterThan(fullBottom.b, 200)
@@ -679,8 +677,8 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let decodedThumb = try XCTUnwrap(decodeRawCGImage(from: image.thumbnailData))
         XCTAssertEqual(decodedThumb.width, 64)
         XCTAssertEqual(decodedThumb.height, 128)
-        let thumbTop = try XCTUnwrap(sampleRGBPixel(in: decodedThumb, x: 32, y: 16))
-        let thumbBottom = try XCTUnwrap(sampleRGBPixel(in: decodedThumb, x: 32, y: 112))
+        let thumbTop = try XCTUnwrap(sampleRGBPixel(in: decodedThumb, xFromLeft: 32, yFromTop: 16))
+        let thumbBottom = try XCTUnwrap(sampleRGBPixel(in: decodedThumb, xFromLeft: 32, yFromTop: 112))
         XCTAssertGreaterThan(thumbTop.r, 200)
         XCTAssertLessThan(thumbTop.b, 60)
         XCTAssertGreaterThan(thumbBottom.b, 200)
@@ -714,8 +712,7 @@ final class ColorParserAndClassifierTests: XCTestCase {
     // MARK: - Helpers
 
     private func preparePNGThumbnail(data: Data) -> (width: Int, height: Int) {
-        let source = CGImageSourceCreateWithData(data as CFData, nil)!
-        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+        let image = decodeRawCGImage(from: data)!
         return (image.width, image.height)
     }
 
@@ -724,111 +721,6 @@ final class ColorParserAndClassifierTests: XCTestCase {
             return nil
         }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
-
-    private func makeCraftedHeaderPNG(width: UInt32, height: UInt32, includeIDAT: Bool = true) -> Data {
-        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        var ihdr = Data()
-        var w = width.bigEndian
-        var h = height.bigEndian
-        ihdr.append(Data(bytes: &w, count: 4))
-        ihdr.append(Data(bytes: &h, count: 4))
-        ihdr.append(contentsOf: [8, 2, 0, 0, 0])
-        data.append(pngChunk(type: "IHDR", payload: ihdr))
-        if includeIDAT {
-            data.append(pngChunk(type: "IDAT", payload: Data([0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01])))
-        }
-        data.append(pngChunk(type: "IEND", payload: Data()))
-        return data
-    }
-
-    private func pngChunk(type: String, payload: Data) -> Data {
-        let typeBytes = Data(type.utf8)
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in typeBytes {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
-            }
-        }
-        for byte in payload {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
-            }
-        }
-        crc ^= 0xFFFF_FFFF
-
-        var chunk = Data()
-        var lengthBE = UInt32(payload.count).bigEndian
-        var crcBE = crc.bigEndian
-        chunk.append(Data(bytes: &lengthBE, count: 4))
-        chunk.append(typeBytes)
-        chunk.append(payload)
-        chunk.append(Data(bytes: &crcBE, count: 4))
-        return chunk
-    }
-
-    /// Creates a JPEG whose left half is red and right half is blue in raw storage,
-    /// tagged with `orientation` (e.g., 6 = 90° CW, placing red at top and blue at bottom).
-    private func makeEXIFRotatedSplitJPEG(rawWidth: Int, rawHeight: Int, orientation: UInt32) -> Data {
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        let context = CGContext(
-            data: nil,
-            width: rawWidth,
-            height: rawHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: rawWidth / 2, height: rawHeight))
-        context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
-        context.fill(CGRect(x: rawWidth / 2, y: 0, width: rawWidth - rawWidth / 2, height: rawHeight))
-        let cgImage = context.makeImage()!
-
-        let output = CFDataCreateMutable(nil, 0)!
-        let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil)!
-        let properties: [CFString: Any] = [
-            kCGImagePropertyOrientation: orientation,
-            kCGImageDestinationLossyCompressionQuality: 0.95
-        ]
-        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-        return output as Data
-    }
-
-    /// Samples a pixel in top-down `(x, y)` coordinates (`y == 0` is the visual top row).
-    private func sampleRGBPixel(in image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8)? {
-        guard x >= 0, x < image.width, y >= 0, y < image.height,
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
-            return nil
-        }
-        var rgba = [UInt8](repeating: 0, count: 4)
-        guard let context = CGContext(
-            data: &rgba,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-        // In CGContext, drawing `image` into rect `(0, 0, w, h)` maps image top to `y = h - 1`,
-        // so shifting by `(-x, -(h - 1 - y))` places top-down `(x, y)` at context `(0, 0)`.
-        context.draw(
-            image,
-            in: CGRect(
-                x: -x,
-                y: -(image.height - 1 - y),
-                width: image.width,
-                height: image.height
-            )
-        )
-        return (rgba[0], rgba[1], rgba[2])
     }
 
     // MARK: - BuferImageCodec & BuferLocalization regression tests

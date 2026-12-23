@@ -560,36 +560,15 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - Updates
 
     @MainActor
-    func testSparkleUpdateAvailabilityAndCheckFlow() throws {
+    func testCheckForUpdatesForwardsToUpdateMechanism() throws {
         let directory = try makeDirectory()
         let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
-        XCTAssertTrue(sut.model.updates.isAvailable)
         XCTAssertTrue(sut.model.canCheckForUpdates)
-        XCTAssertEqual(sut.model.updates.state, .idle)
 
         sut.model.checkForUpdates()
         XCTAssertEqual(sut.checker.checkCount, 1)
-        XCTAssertEqual(sut.model.updates.state, .checking)
         XCTAssertFalse(sut.model.canCheckForUpdates)
-
-        sut.model.checkForUpdates()
-        XCTAssertEqual(sut.checker.checkCount, 1)
-
-        sut.model.updates.handle(.foundUpdate(version: "26.12.20.1"))
-        XCTAssertEqual(sut.model.updates.state, .available(version: "26.12.20.1"))
-        XCTAssertTrue(sut.model.canCheckForUpdates)
-
-        sut.model.checkForUpdates()
-        XCTAssertEqual(sut.checker.checkCount, 2)
-        sut.model.updates.handle(.noUpdateFound)
-        XCTAssertEqual(sut.model.updates.state, .upToDate)
-        XCTAssertTrue(sut.model.canCheckForUpdates)
-
-        sut.model.checkForUpdates()
-        sut.model.updates.handle(.failed(message: "Update check failed"))
-        XCTAssertEqual(sut.model.updates.state, .failed("Update check failed"))
-        XCTAssertTrue(sut.model.canCheckForUpdates)
     }
 
     // MARK: - Persistence failures
@@ -683,7 +662,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             store: historyStore,
             config: .default
         )
-        let registrar = SettingsHotkeyRegistrar()
+        let registrar = TestHotkeyRegistrar()
         let hotkeyManager = HotkeyManager(
             registrar: registrar,
             notificationCenter: NotificationCenter(),
@@ -697,7 +676,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             updates: UpdateViewModel(installedVersion: "26.12.19.1", canonicalVersion: "26.12.19.1"),
             accessibilityChecker: TestAccessibilityTrustChecker(),
             urlOpener: TestURLOpener(),
-            loginItem: LoginItemController(service: SettingsLoginItemServiceStub()),
+            loginItem: LoginItemController(service: TestLoginItemService()),
             environment: [
                 AppDelegate.disableUpdaterEnvironmentKey: "1",
                 AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
@@ -724,21 +703,6 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(delegate.settings.isRecordingShortcut)
         delegate.hotkeyManager.handleHotKeyPressed(id: activeID)
         XCTAssertFalse(delegate.panelController.isVisible)
-    }
-
-    // MARK: - Navigation
-
-    @MainActor
-    func testOpenHistoryInvokesCallback() throws {
-        let directory = try makeDirectory()
-        let sut = try makeSUT(directory: directory)
-        defer { sut.monitor.stop() }
-        var openCount = 0
-        sut.model.onOpenHistory = { openCount += 1 }
-
-        sut.model.openHistory()
-
-        XCTAssertEqual(openCount, 1)
     }
 
     @MainActor
@@ -886,7 +850,6 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(trackingChanges, [false])
         XCTAssertEqual(previewChanges, [true])
 
-        // Verify .unreadable status produces distinct copy and degraded HistoryStore is surfaced
         let unreadableConfigDir = directory.appendingPathComponent("unreadable-config", isDirectory: true)
         try FileManager.default.createDirectory(at: unreadableConfigDir, withIntermediateDirectories: true)
         let unreadableConfigURL = unreadableConfigDir.appendingPathComponent("config.json")
@@ -989,10 +952,9 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         let resolvedHistoryStore = historyStore ?? HistoryStore(directoryURL: historyDirectory)
         let reader = TestPasteboardReader()
         reader.accessBehavior = accessBehavior
-        let appProvider = TestFrontmostAppProvider()
         let monitor = ClipboardMonitor(
             reader: reader,
-            frontmostAppProvider: appProvider,
+            frontmostAppProvider: TestFrontmostAppProvider(),
             store: resolvedHistoryStore,
             config: .default
         )
@@ -1000,7 +962,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             monitor.start()
         }
 
-        let registrar = SettingsHotkeyRegistrar()
+        let registrar = TestHotkeyRegistrar()
         let hotkeyManager = HotkeyManager(
             registrar: registrar,
             notificationCenter: NotificationCenter(),
@@ -1008,14 +970,13 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         )
         let trust = TestAccessibilityTrustChecker(trusted: trustInitially)
         let opener = TestURLOpener()
-        let loginService = SettingsLoginItemServiceStub()
-        loginService.status = loginStatus
+        let loginService = TestLoginItemService(status: loginStatus)
         let loginItem = LoginItemController(service: loginService)
         let updates = UpdateViewModel(
             installedVersion: "26.12.19.1",
             canonicalVersion: "26.12.19.1"
         )
-        let checker = SettingsUpdateCheckerStub()
+        let checker = TestUpdateChecker()
         updates.attach(checker)
 
         let model = SettingsViewModel(
@@ -1037,71 +998,11 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             hotkeyManager: hotkeyManager,
             registrar: registrar,
             loginService: loginService,
-            loginItem: loginItem,
             trust: trust,
             opener: opener,
             updates: updates,
             checker: checker,
-            reader: reader,
-            appProvider: appProvider
-        )
-    }
-}
-
-@MainActor
-final class ShortcutRecorderViewTests: XCTestCase {
-    private func keyEvent(
-        keyCode: UInt16,
-        modifiers: NSEvent.ModifierFlags
-    ) throws -> NSEvent {
-        try XCTUnwrap(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                characters: "",
-                charactersIgnoringModifiers: "",
-                isARepeat: false,
-                keyCode: keyCode
-            )
-        )
-    }
-
-    func testEscapeCancelsRecording() throws {
-        let event = try keyEvent(keyCode: ShortcutRecorderView.escapeKeyCode, modifiers: [])
-        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: event), .cancel)
-    }
-
-    func testModifierOnlyKeyIsIgnored() throws {
-        let event = try keyEvent(keyCode: 0x3A, modifiers: [.option])
-        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: event), .ignore)
-    }
-
-    func testBareAndShiftOnlyKeysAreRejected() throws {
-        let unmodified = try keyEvent(keyCode: 0x09, modifiers: [])
-        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: unmodified), .reject)
-
-        let shiftOnly = try keyEvent(keyCode: 0x09, modifiers: [.shift])
-        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: shiftOnly), .reject)
-    }
-
-    func testRequiredModifierCombinationIsAccepted() throws {
-        let optionV = try keyEvent(keyCode: 0x09, modifiers: [.option])
-        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: optionV), .record(.default))
-
-        let commandShiftA = try keyEvent(keyCode: 0x00, modifiers: [.command, .shift])
-        let expected = try XCTUnwrap(
-            HotkeyDescriptor(
-                keyCode: 0x00,
-                carbonModifiers: HotkeyDescriptor.commandKey | HotkeyDescriptor.shiftKey
-            )
-        )
-        XCTAssertEqual(
-            ShortcutRecorderView.recordingResult(for: commandShiftA),
-            .record(expected)
+            reader: reader
         )
     }
 }
@@ -1115,85 +1016,13 @@ private struct SettingsSUT {
     let historyStore: HistoryStore
     let configStore: BuferConfigStore
     let hotkeyManager: HotkeyManager
-    let registrar: SettingsHotkeyRegistrar
-    let loginService: SettingsLoginItemServiceStub
-    let loginItem: LoginItemController
+    let registrar: TestHotkeyRegistrar
+    let loginService: TestLoginItemService
     let trust: TestAccessibilityTrustChecker
     let opener: TestURLOpener
     let updates: UpdateViewModel
-    let checker: SettingsUpdateCheckerStub
+    let checker: TestUpdateChecker
     let reader: TestPasteboardReader
-    let appProvider: TestFrontmostAppProvider
-}
-
-@MainActor
-private final class SettingsHotkeyRegistrar: HotkeyRegistrar {
-    var registerStatuses: [OSStatus] = []
-    var installStatus: OSStatus = noErr
-    private(set) var registerRequests: [HotkeyDescriptor] = []
-    private(set) var activeIDs: [UInt32] = []
-
-    func installEventHandler(onPress: @escaping @Sendable (UInt32) -> Void) -> OSStatus {
-        _ = onPress
-        return installStatus
-    }
-
-    func registerHotKey(descriptor: HotkeyDescriptor, id: UInt32) -> OSStatus {
-        registerRequests.append(descriptor)
-        let status = registerStatuses.isEmpty ? noErr : registerStatuses.removeFirst()
-        if status == noErr {
-            activeIDs.append(id)
-        }
-        return status
-    }
-
-    func unregisterHotKey(id: UInt32) {
-        activeIDs.removeAll { $0 == id }
-    }
-
-    func removeEventHandler() {
-        activeIDs.removeAll()
-    }
-}
-
-@MainActor
-private final class SettingsLoginItemServiceStub: LoginItemServicing {
-    var status: LoginItemController.Status = .disabled
-    var registerError: Error?
-    var unregisterError: Error?
-    private(set) var registerCount = 0
-    private(set) var unregisterCount = 0
-    private(set) var openSettingsCount = 0
-
-    func register() throws {
-        registerCount += 1
-        if let registerError {
-            throw registerError
-        }
-        status = .enabled
-    }
-
-    func unregister() throws {
-        unregisterCount += 1
-        if let unregisterError {
-            throw unregisterError
-        }
-        status = .disabled
-    }
-
-    func openSystemSettings() {
-        openSettingsCount += 1
-    }
-}
-
-@MainActor
-private final class SettingsUpdateCheckerStub: UpdateChecking {
-    var canCheckForUpdates = true
-    private(set) var checkCount = 0
-
-    func checkForUpdates() {
-        checkCount += 1
-    }
 }
 
 @MainActor

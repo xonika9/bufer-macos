@@ -11,6 +11,16 @@ fail() {
   exit 1
 }
 
+# Leaves the result in REPLY. Strip before testing -L: a trailing slash makes the
+# test follow the symlink.
+strip_trailing_slashes() {
+  local target=$1
+  while [[ "$target" == */ && "$target" != "/" ]]; do
+    target=${target%/}
+  done
+  REPLY=$target
+}
+
 [[ -x "$plist_buddy" ]] || fail "Required tool is missing: $plist_buddy"
 [[ -f "$info_plist_path" && ! -L "$info_plist_path" ]] \
   || fail "Host Info.plist is missing: $info_plist_path"
@@ -27,12 +37,16 @@ release_project_url="https://github.com/$release_repository"
 download_url_prefix="$release_project_url/releases/download/$release_tag/"
 
 app_path="$release_repo_root/dist/Bufer.app"
-release_dir=${BUFER_RELEASE_DIR:-"$release_repo_root/dist/release"}
 dmg_name="Bufer-$canonical_version.dmg"
-dmg_path="$release_dir/$dmg_name"
-appcast_path="$release_dir/appcast.xml"
-checksums_path="$release_dir/SHA256SUMS"
-release_notes_path="$release_dir/RELEASE_NOTES.md"
+
+set_release_paths() {
+  release_dir=$1
+  dmg_path="$release_dir/$dmg_name"
+  appcast_path="$release_dir/appcast.xml"
+  checksums_path="$release_dir/SHA256SUMS"
+  release_notes_path="$release_dir/RELEASE_NOTES.md"
+}
+set_release_paths "${BUFER_RELEASE_DIR:-"$release_repo_root/dist/release"}"
 
 sparkle_tools=${BUFER_SPARKLE_TOOLS_DIR:-"$release_repo_root/.build/artifacts/sparkle/Sparkle/bin"}
 keychain_timeout_seconds=${BUFER_KEYCHAIN_TIMEOUT_SECONDS:-20}
@@ -53,9 +67,6 @@ require_sparkle_tools() {
   }
 }
 
-# Runs a command in its own process group and kills the whole group when it
-# exceeds the timeout. This keeps a stalled Keychain approval prompt (for
-# example from Sparkle's signing tools) from hanging unattended release runs.
 run_with_timeout() {
   local seconds=$1
   local label=$2
@@ -94,8 +105,6 @@ def terminate_group():
     deadline = time.monotonic() + 2
     while process.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
-    # Always make sure every process in the group is gone, even when the
-    # leader exited after SIGTERM while a helper kept running.
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -154,10 +163,12 @@ is_valid_calendar_date() {
   (( day <= max_day ))
 }
 
+calendar_version_pattern='^([0-9]{2})\.([1-9][0-9]?)\.([1-9][0-9]?)\.([1-9][0-9]*)$'
+
 is_valid_calendar_version() {
   local version=$1
   local -a match mbegin mend
-  [[ "$version" =~ '^([0-9]{2})\.([1-9][0-9]?)\.([1-9][0-9]?)\.([1-9][0-9]*)$' ]] || return 1
+  [[ "$version" =~ $calendar_version_pattern ]] || return 1
   is_valid_calendar_date "${(@)match[1,3]}"
 }
 
@@ -198,7 +209,7 @@ highest_calendar_version_tag() {
 
 require_calendar_version() {
   local -a match mbegin mend
-  [[ "$canonical_version" =~ '^([0-9]{2})\.([1-9][0-9]?)\.([1-9][0-9]?)\.([1-9][0-9]*)$' ]] || {
+  [[ "$canonical_version" =~ $calendar_version_pattern ]] || {
     print -u2 "CFBundleVersion must be a YY.M.D.N version, got: $canonical_version"
     exit 1
   }

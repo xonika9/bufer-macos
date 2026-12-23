@@ -22,29 +22,9 @@ protocol PasteboardReading: AnyObject {
     func readOutcome(
         expectedChangeCount: Int,
         sourceApp: ClipboardSourceApp?,
-        shouldIgnore: ([String]) -> Bool
-    ) -> PasteboardReadOutcome
-    func readOutcome(
-        expectedChangeCount: Int,
-        sourceApp: ClipboardSourceApp?,
         shouldIgnore: ([String]) -> Bool,
         shouldIgnoreSourceBundleID: (String) -> Bool
     ) -> PasteboardReadOutcome
-}
-
-extension PasteboardReading {
-    func readOutcome(
-        expectedChangeCount: Int,
-        sourceApp: ClipboardSourceApp?,
-        shouldIgnore: ([String]) -> Bool,
-        shouldIgnoreSourceBundleID: (String) -> Bool
-    ) -> PasteboardReadOutcome {
-        readOutcome(
-            expectedChangeCount: expectedChangeCount,
-            sourceApp: sourceApp,
-            shouldIgnore: shouldIgnore
-        )
-    }
 }
 
 @MainActor
@@ -69,19 +49,6 @@ final class SystemPasteboardReader: PasteboardReading {
 
     var accessBehavior: NSPasteboard.AccessBehavior {
         pasteboard.accessBehavior
-    }
-
-    func readOutcome(
-        expectedChangeCount: Int,
-        sourceApp: ClipboardSourceApp?,
-        shouldIgnore: ([String]) -> Bool
-    ) -> PasteboardReadOutcome {
-        readOutcome(
-            expectedChangeCount: expectedChangeCount,
-            sourceApp: sourceApp,
-            shouldIgnore: shouldIgnore,
-            shouldIgnoreSourceBundleID: { _ in false }
-        )
     }
 
     func readOutcome(
@@ -278,12 +245,17 @@ final class SystemFrontmostAppProvider: FrontmostAppProviding {
     }
 
     var frontmostApp: ClipboardSourceApp? {
-        guard let application = workspace.frontmostApplication else {
-            return nil
-        }
-        let bundleIdentifier = application.bundleIdentifier ?? ""
-        let name = application.localizedName ?? bundleIdentifier
-        return ClipboardSourceApp(bundleIdentifier: bundleIdentifier, name: name)
+        workspace.frontmostApplication.map(ClipboardSourceApp.init(runningApplication:))
+    }
+}
+
+extension ClipboardSourceApp {
+    init(runningApplication: NSRunningApplication) {
+        let bundleIdentifier = runningApplication.bundleIdentifier ?? ""
+        self.init(
+            bundleIdentifier: bundleIdentifier,
+            name: runningApplication.localizedName ?? bundleIdentifier
+        )
     }
 }
 
@@ -472,11 +444,7 @@ final class ClipboardMonitor {
             queue: .main
         ) { [weak self] notification in
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            let sourceApp: ClipboardSourceApp? = app.map { runningApp in
-                let bundleIdentifier = runningApp.bundleIdentifier ?? ""
-                let name = runningApp.localizedName ?? bundleIdentifier
-                return ClipboardSourceApp(bundleIdentifier: bundleIdentifier, name: name)
-            }
+            let sourceApp = app.map(ClipboardSourceApp.init(runningApplication:))
             MainActor.assumeIsolated {
                 self?.pollOnce(sourceAppOverride: sourceApp)
             }
@@ -490,14 +458,16 @@ final class ClipboardMonitor {
         }
     }
 
-    private func readCaptureCandidate(
-        expectedChangeCount: Int,
+    /// Reads the capture candidate and advances `lastChangeCount`, except on a change-count
+    /// mismatch, which leaves the change to be picked up by the next poll.
+    private func readSnapshot(
+        at currentChangeCount: Int,
         sourceAppOverride: ClipboardSourceApp?
-    ) -> PasteboardReadOutcome {
+    ) -> PasteboardSnapshot? {
         let sourceApp = sourceAppOverride ?? frontmostAppProvider.frontmostApp
         let config = config
-        return reader.readOutcome(
-            expectedChangeCount: expectedChangeCount,
+        let outcome = reader.readOutcome(
+            expectedChangeCount: currentChangeCount,
             sourceApp: sourceApp,
             shouldIgnore: { pasteboardTypes in
                 PrivacyFilter.shouldIgnore(
@@ -513,37 +483,37 @@ final class ClipboardMonitor {
                 )
             }
         )
+        switch outcome {
+        case .changeCountMismatch:
+            return nil
+        case .noItems, .ignored:
+            lastChangeCount = currentChangeCount
+            return nil
+        case .snapshot(let snapshot):
+            lastChangeCount = currentChangeCount
+            return snapshot
+        }
     }
 
     private func handleDefaultAccessBehavior(
         at currentChangeCount: Int,
         sourceAppOverride: ClipboardSourceApp?
     ) {
-        let outcome = readCaptureCandidate(
-            expectedChangeCount: currentChangeCount,
-            sourceAppOverride: sourceAppOverride
-        )
-        switch outcome {
-        case .changeCountMismatch:
+        guard let snapshot = readSnapshot(at: currentChangeCount, sourceAppOverride: sourceAppOverride) else {
             return
-        case .noItems, .ignored:
-            lastChangeCount = currentChangeCount
+        }
+        if snapshot.hasReadablePayload {
+            accessState = .allowed
+            submitCapture(snapshot)
             return
-        case .snapshot(let snapshot):
-            lastChangeCount = currentChangeCount
-            if snapshot.hasReadablePayload {
-                accessState = .allowed
-                submitCapture(snapshot)
-                return
-            }
-            switch reader.accessBehavior {
-            case .ask:
-                accessState = .requiresApproval
-            case .alwaysDeny:
-                accessState = .denied
-            default:
-                break
-            }
+        }
+        switch reader.accessBehavior {
+        case .ask:
+            accessState = .requiresApproval
+        case .alwaysDeny:
+            accessState = .denied
+        default:
+            break
         }
     }
 
@@ -551,22 +521,11 @@ final class ClipboardMonitor {
         at currentChangeCount: Int,
         sourceAppOverride: ClipboardSourceApp?
     ) {
-        let outcome = readCaptureCandidate(
-            expectedChangeCount: currentChangeCount,
-            sourceAppOverride: sourceAppOverride
-        )
-        switch outcome {
-        case .changeCountMismatch:
+        guard let snapshot = readSnapshot(at: currentChangeCount, sourceAppOverride: sourceAppOverride),
+              snapshot.hasReadablePayload else {
             return
-        case .noItems, .ignored:
-            lastChangeCount = currentChangeCount
-        case .snapshot(let snapshot):
-            lastChangeCount = currentChangeCount
-            guard snapshot.hasReadablePayload else {
-                return
-            }
-            submitCapture(snapshot)
         }
+        submitCapture(snapshot)
     }
 
     private func submitCapture(_ snapshot: PasteboardSnapshot) {

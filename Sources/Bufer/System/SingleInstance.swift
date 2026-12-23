@@ -59,20 +59,19 @@ final class InstanceLock {
         defer { close(directoryDescriptor) }
 
         let fileName = url.lastPathComponent
-        guard !fileName.isEmpty, fileName != ".", fileName != "..", !fileName.contains("/") else {
+        guard BuferPrivateStorage.isPlainFileName(fileName) else {
             throw Failure.unavailableLockFile
         }
 
         for _ in 0..<Self.maxAcquireAttempts {
-            var opened: Int32
-            repeat {
-                opened = openat(
+            let opened = BuferPrivateStorage.retryOnEINTR {
+                openat(
                     directoryDescriptor,
                     fileName,
                     O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
                     0o600
                 )
-            } while opened < 0 && errno == EINTR
+            }
 
             guard opened >= 0 else {
                 throw Failure.unavailableLockFile
@@ -110,10 +109,9 @@ final class InstanceLock {
             // Re-verify the path still resolves to the locked inode so an unlink/replace
             // between `openat` and `flock` cannot leave two instances holding distinct inodes.
             var pathStat = stat()
-            var statResult: Int32
-            repeat {
-                statResult = fstatat(directoryDescriptor, fileName, &pathStat, AT_SYMLINK_NOFOLLOW)
-            } while statResult != 0 && errno == EINTR
+            let statResult = BuferPrivateStorage.retryOnEINTR {
+                fstatat(directoryDescriptor, fileName, &pathStat, AT_SYMLINK_NOFOLLOW)
+            }
 
             if statResult == 0 {
                 if (pathStat.st_mode & S_IFMT) == S_IFREG,

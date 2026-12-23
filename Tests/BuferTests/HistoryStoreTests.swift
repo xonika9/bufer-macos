@@ -345,7 +345,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
 
     // MARK: - Recovery, orphans, concurrency
 
-    func testOrphanCleanupCorruptManifestRecoveryAndSymlinkRejection() throws {
+    func testOrphanCleanupAndSymlinkedManifestRejection() throws {
         let (store, directory) = try makeStore()
         let image = try XCTUnwrap(
             try store.record(
@@ -366,20 +366,21 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(store.readImageData(for: image), try Data(contentsOf: blobsDirectory.appendingPathComponent(image.image!.blobFilename)))
 
-        try Data("{broken".utf8).write(to: directory.appendingPathComponent("history.json"))
-        let recovered = HistoryStore(directoryURL: directory)
-        XCTAssertTrue(recovered.items.isEmpty)
-        XCTAssertEqual(try recovered.flush(), 0)
-        XCTAssertEqual(directoryEntryNames(at: blobsDirectory).count, 2)
-
         let separate = try makeDirectory()
-        let outside = separate.appendingPathComponent("outside-history.json")
-        try Data(#"{"schemaVersion":1,"items":[]}"#.utf8).write(to: outside)
+        let outsideDirectory = try makeDirectory()
+        try writeManifest([makeItem(title: "outside", plainText: "outside")], into: outsideDirectory)
+        XCTAssertEqual(HistoryStore(directoryURL: outsideDirectory).itemCount, 1)
+        let outside = outsideDirectory.appendingPathComponent("history.json")
+        let outsideData = try Data(contentsOf: outside)
         try FileManager.default.createSymbolicLink(
             at: separate.appendingPathComponent("history.json"),
             withDestinationURL: outside
         )
-        XCTAssertTrue(HistoryStore(directoryURL: separate).items.isEmpty)
+        let symlinkedStore = HistoryStore(directoryURL: separate)
+        XCTAssertTrue(symlinkedStore.items.isEmpty)
+        XCTAssertTrue(symlinkedStore.didPreserveCorruptManifest)
+        XCTAssertEqual(try symlinkedStore.flush(), 0)
+        XCTAssertEqual(try Data(contentsOf: outside), outsideData)
 
         let missing = try makeDirectory()
         let missingStore = HistoryStore(directoryURL: missing)
@@ -404,42 +405,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
     }
 
     // MARK: - Manifest size and unreadable manifest preservation
-
-    func testManifestExceedingLimitIsRejectedAndRolledBackWithoutOverwritingDisk() throws {
-        let directory = try makeDirectory()
-        let now = fixedDate()
-        let chunk = String(repeating: "a", count: BuferConstants.maxTextPayloadBytes)
-        var items: [ClipboardItem] = []
-        for index in 0..<31 {
-            let timestamp = now.addingTimeInterval(Double(index))
-            items.append(
-                makeItem(
-                    title: "item-\(index)",
-                    plainText: chunk,
-                    lastCopiedAt: timestamp,
-                    pinned: true,
-                    pinnedAt: timestamp
-                )
-            )
-        }
-        try writeManifest(items, into: directory)
-        let historyURL = directory.appendingPathComponent("history.json")
-        let originalData = try Data(contentsOf: historyURL)
-        let store = HistoryStore(directoryURL: directory)
-        XCTAssertEqual(store.itemCount, 31)
-
-        XCTAssertThrowsError(
-            try store.record(
-                snapshot: PasteboardSnapshot(plainText: chunk),
-                config: .default,
-                now: now.addingTimeInterval(100)
-            )
-        ) { error in
-            XCTAssertEqual(error as? HistoryStoreError, .manifestTooLarge)
-        }
-        XCTAssertEqual(store.itemCount, 31)
-        XCTAssertEqual(try Data(contentsOf: historyURL), originalData)
-    }
 
     func testManifestBudgetEvictsOldestUnpinnedPreservesPinnedCleansBlobsAndAllowsSubsequentCopies() throws {
         let directory = try makeDirectory()
@@ -510,7 +475,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         let reloaded = HistoryStore(directoryURL: directory, maxManifestBytes: budget)
         XCTAssertEqual(Set(reloaded.items.map(\.id)), Set([pinnedItem.id, middleUnpinned.id, newest.id]))
 
-        // A single payload + pinned items exceeding budget throws and rolls back cleanly.
         let beforeOversizedData = try Data(contentsOf: historyURL)
         let beforeOversizedBlobs = Set(directoryEntryNames(at: blobsDirectory))
         XCTAssertThrowsError(
@@ -528,7 +492,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(try Data(contentsOf: historyURL), beforeOversizedData)
         XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), beforeOversizedBlobs)
 
-        // Subsequent normal copies continue to succeed without write-lockout.
         let tinyFollowUp = try XCTUnwrap(
             try store.record(
                 snapshot: PasteboardSnapshot(plainText: "tiny"),
@@ -594,7 +557,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertNotNil(store.readRTFData(for: pinnedItem))
         XCTAssertLessThanOrEqual(try Data(contentsOf: historyURL).count, twoItemSize + 64)
 
-        // When pinned items alone exceed budget, applyRetention throws and rolls back.
         let tinyCapStore = HistoryStore(directoryURL: directory, maxManifestBytes: 256)
         let countBefore = tinyCapStore.itemCount
         XCTAssertThrowsError(try tinyCapStore.applyRetention(config: foreverConfig, now: t0.addingTimeInterval(40))) { error in
@@ -604,7 +566,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
     }
 
     func testInvalidBlobsEntryFailsClosedMarksStorageDegradedAndRejectsWrites() throws {
-        // Symlink at blobs/
         let symlinkParent = try makeDirectory()
         let symlinkSupport = symlinkParent.appendingPathComponent("support", isDirectory: true)
         try FileManager.default.createDirectory(at: symlinkSupport, withIntermediateDirectories: true)
@@ -643,7 +604,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(directoryEntryNames(at: outsideTarget), [])
         XCTAssertEqual(try Data(contentsOf: historyURL), sentinel)
 
-        // Regular file at blobs/
         let fileSupport = try makeDirectory()
         let blobsFile = fileSupport.appendingPathComponent("blobs")
         try Data("not-a-directory".utf8).write(to: blobsFile)
@@ -1293,7 +1253,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
     func testSymlinkedBlobsAndSupportDirectoriesPreventOrphanCleanupAndFailClosed() throws {
         let parent = try makeDirectory()
 
-        // 1. Symlinked blobs/ directory must cause cleanupOrphanBlobs() to return 0 without touching target files.
         let supportWithSymlinkBlobs = parent.appendingPathComponent("support-symlink-blobs", isDirectory: true)
         let blobsStore = HistoryStore(directoryURL: supportWithSymlinkBlobs)
         let blobsURL = supportWithSymlinkBlobs.appendingPathComponent("blobs", isDirectory: true)
@@ -1311,7 +1270,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(try Data(contentsOf: outsideFile), outsideSentinel)
         XCTAssertEqual(directoryEntryNames(at: outsideTarget), ["victim.png"])
 
-        // 2. Support directory replaced by a symlink after init must make hasPreservedCorruptManifestLocked()
+        // Support directory replaced by a symlink after init must make hasPreservedCorruptManifestLocked()
         // fail closed so cleanupOrphanBlobs() returns 0 even when target blobs/ is a real directory.
         let supportPath = parent.appendingPathComponent("support-swapped", isDirectory: true)
         let swappedStore = HistoryStore(directoryURL: supportPath)
@@ -1335,6 +1294,11 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
 
     // MARK: - Out-of-lock blob staging, self-healing, dedup, and prune overlap
 
+    private func assertStoreLockIsAvailable(_ store: HistoryStore) {
+        _ = store.items
+        _ = store.currentClearGeneration()
+    }
+
     func testStagedBlobsAreWrittenOutsideLockAndProtectedFromOrphanCleanup() throws {
         let (store, directory) = try makeStore()
         let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
@@ -1348,10 +1312,8 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
 
         store.onAfterStageBlobsForTesting = {
             hookCallCount += 1
-            // Calling lock-acquiring getters on the same thread proves `lock` is NOT held during staging.
             itemCountDuringStage = store.itemCount
-            _ = store.items
-            _ = store.currentClearGeneration()
+            self.assertStoreLockIsAvailable(store)
             orphansRemovedDuringStage = store.cleanupOrphanBlobs()
         }
 
@@ -1376,8 +1338,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             Set([recorded.image!.blobFilename, recorded.image!.thumbnailFilename])
         )
 
-        // Verify `updateLinkMetadata` also stages outside `lock`, protects staged blobs from orphan cleanup,
-        // and cleans up staged blobs if the item is deleted before commit.
         let link = try XCTUnwrap(
             try store.record(
                 snapshot: PasteboardSnapshot(
@@ -1541,7 +1501,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.readImageData(for: original), png)
         XCTAssertNotNil(store.readThumbnailData(for: original))
 
-        // Healthy re-copy should not stage any blobs.
         var healthyStageCalls = 0
         store.onAfterStageBlobsForTesting = { healthyStageCalls += 1 }
         let healthyRecopy = try XCTUnwrap(
@@ -1557,7 +1516,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(healthyRecopy.timesCopied, 2)
         XCTAssertEqual(healthyRecopy.image, originalImage)
 
-        // Delete only the main `.png` blob and re-copy: main blob heals, healthy thumbnail stays intact.
         try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(originalImage.blobFilename))
         XCTAssertNil(store.readImageData(for: healthyRecopy))
 
@@ -1579,7 +1537,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             Set([healedMainMeta.blobFilename, healedMainMeta.thumbnailFilename])
         )
 
-        // Delete only the `.thumb.png` blob and re-copy: thumbnail heals, healthy main blob stays intact.
         try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(healedMainMeta.thumbnailFilename))
         XCTAssertNil(store.readThumbnailData(for: healedMain))
 
@@ -1601,7 +1558,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             Set([healedThumbMeta.blobFilename, healedThumbMeta.thumbnailFilename])
         )
 
-        // Delete both `.png` and `.thumb.png` and re-copy: both restore and persist across reload.
         try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(healedThumbMeta.blobFilename))
         try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(healedThumbMeta.thumbnailFilename))
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
@@ -1679,7 +1635,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(htmlInodeAfter, htmlInodeBefore)
         XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([initialRTFName, initialHTMLName]))
 
-        // Changing only RTF rotates only the RTF blob while preserving the identical HTML blob and inode.
         let rtfUpdated = Data("{\\rtf1\\ansi Updated Styled}".utf8)
         let partialUpdate = try XCTUnwrap(
             try store.record(
@@ -1699,7 +1654,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.readHTMLData(for: partialUpdate), html)
         XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([updatedRTFName, initialHTMLName]))
 
-        // If the RTF blob is deleted on disk, re-copying the same RTF heals it.
         try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(updatedRTFName))
         XCTAssertNil(store.readRTFData(for: partialUpdate))
 
@@ -1767,7 +1721,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             let pinnedOld = makeItem(title: "pinned-old", lastCopiedAt: now.addingTimeInterval(-45 * 86_400), pinned: true, pinnedAt: now)
             items.append(pinnedOld)
 
-            // 95 strictly newer fresh items
             var freshItems: [ClipboardItem] = []
             for idx in 0..<95 {
                 let item = makeItem(
@@ -1927,7 +1880,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         )
         _ = (exactAtCutoff, justAfter)
 
-        // Exact cutoff is inclusive (>= cutoff); unpinned at cutoff and after are counted & removed
         XCTAssertEqual(store.countRecentUnpinned(since: cutoff), 2)
         let genBefore = store.currentClearGeneration()
         let removed = try store.deleteRecentUnpinned(since: cutoff)
@@ -2030,24 +1982,31 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: nestedBlob.path))
     }
 
+    private func makePinnedItemsExemptFromEviction(
+        count: Int,
+        plainText: String,
+        startingAt start: Date
+    ) -> [ClipboardItem] {
+        (0..<count).map { index in
+            let timestamp = start.addingTimeInterval(Double(index))
+            return makeItem(
+                title: "filler-\(index)",
+                plainText: plainText,
+                lastCopiedAt: timestamp,
+                pinned: true,
+                pinnedAt: timestamp
+            )
+        }
+    }
+
     func testPersistFailureRollsBackInMemoryStateAndCleansUpNewlyWrittenBlobs() throws {
         let directory = try makeDirectory()
         let now = fixedDate()
-        let chunk = String(repeating: "z", count: BuferConstants.maxTextPayloadBytes)
-        var seeded: [ClipboardItem] = []
-        // Pin all seeded items so manifest budget eviction cannot drop them and
-        // exceeding maxHistoryManifestBytes deterministically triggers rollback.
-        for index in 0..<31 {
-            seeded.append(
-                makeItem(
-                    title: "filler-\(index)",
-                    plainText: chunk,
-                    lastCopiedAt: now.addingTimeInterval(Double(index)),
-                    pinned: true,
-                    pinnedAt: now.addingTimeInterval(Double(index))
-                )
-            )
-        }
+        var seeded = makePinnedItemsExemptFromEviction(
+            count: 31,
+            plainText: String(repeating: "z", count: BuferConstants.maxTextPayloadBytes),
+            startingAt: now
+        )
         let targetLink = makeItem(
             type: .link,
             title: "https://example.com/rollback",
@@ -2069,8 +2028,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         seeded.append(targetLink)
         seeded.append(targetText)
 
-        // Pad one final item just under the 64 MB manifest limit (~100 bytes headroom)
-        // so adding blobs/metadata/customTitle pushes past maxHistoryManifestBytes.
         let padPlaceholder = makeItem(
             title: "pad",
             plainText: "",
@@ -2082,8 +2039,8 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         try writeManifest(seeded, into: directory)
         let historyURL = directory.appendingPathComponent("history.json")
         let baseSize = try Data(contentsOf: historyURL).count
-        let desiredHeadroom = 100
-        let padLength = BuferConstants.maxHistoryManifestBytes - baseSize - desiredHeadroom
+        let headroomTooSmallForAnyMutation = 100
+        let padLength = BuferConstants.maxHistoryManifestBytes - baseSize - headroomTooSmallForAnyMutation
         XCTAssertGreaterThan(padLength, 0)
         XCTAssertLessThanOrEqual(padLength, BuferConstants.maxTextPayloadBytes)
         seeded[seeded.count - 1].plainText = String(repeating: "p", count: padLength)
@@ -2097,7 +2054,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
 
-        // 1. New image record exceeding manifest limit rolls back state and removes newly written PNG + thumb blobs
         XCTAssertThrowsError(
             try store.record(
                 snapshot: PasteboardSnapshot(imageData: makeTestPNG(width: 24, height: 24), imageIsPNG: true),
@@ -2110,7 +2066,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.items, baselineItems)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
 
-        // 2. Deduplicating an existing entry with new RTF/HTML rolls back state and removes newly written RTF/HTML blobs
         XCTAssertThrowsError(
             try store.record(
                 snapshot: PasteboardSnapshot(
@@ -2127,7 +2082,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.items, baselineItems)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
 
-        // 3. updateLinkMetadata exceeding manifest limit rolls back linkMetadata and removes newly written preview + favicon blobs
         XCTAssertThrowsError(
             try store.updateLinkMetadata(
                 id: targetLink.id,
@@ -2142,7 +2096,6 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.items, baselineItems)
         XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
 
-        // 4. rename exceeding manifest limit rolls back customTitle without modifying disk
         XCTAssertThrowsError(
             try store.rename(id: targetText.id, customTitle: String(repeating: "R", count: 200))
         ) { error in

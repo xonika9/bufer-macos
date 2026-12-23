@@ -57,13 +57,7 @@ struct SingleLineSearchField: NSViewRepresentable {
         field.cell?.isScrollable = true
         field.font = .systemFont(ofSize: fontSize, weight: .regular)
         field.textColor = NSColor(AppTheme.text)
-        field.placeholderAttributedString = NSAttributedString(
-            string: placeholder,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
-                .foregroundColor: NSColor(AppTheme.textFaint)
-            ]
-        )
+        applyPlaceholder(to: field, coordinator: context.coordinator)
         field.delegate = context.coordinator
         field.setAccessibilityIdentifier(accessibilityIdentifier)
         field.setAccessibilityLabel(accessibilityLabel)
@@ -80,13 +74,7 @@ struct SingleLineSearchField: NSViewRepresentable {
             }
         }
         nsView.textColor = NSColor(AppTheme.text)
-        nsView.placeholderAttributedString = NSAttributedString(
-            string: placeholder,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
-                .foregroundColor: NSColor(AppTheme.textFaint)
-            ]
-        )
+        applyPlaceholder(to: nsView, coordinator: context.coordinator)
         if context.coordinator.lastFocusRequestID != focusRequestID {
             context.coordinator.lastFocusRequestID = focusRequestID
             let shouldSelectAll = selectAllOnFocus
@@ -97,9 +85,26 @@ struct SingleLineSearchField: NSViewRepresentable {
         }
     }
 
+    private func applyPlaceholder(to field: NSTextField, coordinator: Coordinator) {
+        guard coordinator.lastPlaceholder != placeholder || coordinator.lastFontSize != fontSize else {
+            return
+        }
+        coordinator.lastPlaceholder = placeholder
+        coordinator.lastFontSize = fontSize
+        field.placeholderAttributedString = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
+                .foregroundColor: NSColor(AppTheme.textFaint)
+            ]
+        )
+    }
+
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var text: Binding<String>
         var lastFocusRequestID: Int = -1
+        var lastPlaceholder: String?
+        var lastFontSize: CGFloat?
 
         init(text: Binding<String>) {
             self.text = text

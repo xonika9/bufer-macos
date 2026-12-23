@@ -63,7 +63,7 @@ enum UpdateErrorMapping {
             return downloadFailureReport()
         }
         guard domain == sparkleErrorDomain else {
-            return .failed(message: appLocalized("update.error.generic", fallback: "Couldn't check for updates. Try again later."))
+            return genericFailureReport()
         }
 
         switch code {
@@ -113,8 +113,15 @@ enum UpdateErrorMapping {
             ))
 
         default:
-            return .failed(message: appLocalized("update.error.generic", fallback: "Couldn't check for updates. Try again later."))
+            return genericFailureReport()
         }
+    }
+
+    private static func genericFailureReport() -> UpdateReport {
+        .failed(message: appLocalized(
+            "update.error.generic",
+            fallback: "Couldn't check for updates. Try again later."
+        ))
     }
 
     private static func authenticityFailureReport() -> UpdateReport {

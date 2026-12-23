@@ -105,18 +105,10 @@ protocol ImageAnnotating: AnyObject {
     func openInPreview(_ data: Data, suggestedName: String) -> Bool
 
     @discardableResult
-    func cleanupStalePreviews(maxAge: TimeInterval, now: Date) -> Int
-
-    @discardableResult
     func purgeAllPreviews() -> Int
 }
 
 extension ImageAnnotating {
-    @discardableResult
-    func cleanupStalePreviews(maxAge: TimeInterval, now: Date) -> Int {
-        0
-    }
-
     @discardableResult
     func purgeAllPreviews() -> Int {
         0
@@ -184,14 +176,6 @@ final class SystemImageAnnotator: ImageAnnotating {
     }
 
     @discardableResult
-    func cleanupStalePreviews(
-        maxAge: TimeInterval = SystemImageAnnotator.defaultPreviewMaxAge,
-        now: Date = Date()
-    ) -> Int {
-        Self.cleanupStalePreviews(in: previewDirectoryURL, maxAge: maxAge, now: now)
-    }
-
-    @discardableResult
     func purgeAllPreviews() -> Int {
         Self.purgeAllPreviews(in: previewDirectoryURL)
     }
@@ -215,15 +199,11 @@ final class SystemImageAnnotator: ImageAnnotating {
         maxAge: TimeInterval?,
         now: Date
     ) -> Int {
-        var path = directoryURL.standardizedFileURL.path
-        while path.count > 1 && path.hasSuffix("/") {
-            path.removeLast()
-        }
-        guard !path.isEmpty, path != "/" else {
+        guard let path = BuferPrivateStorage.normalizedDirectoryPath(for: directoryURL), path != "/" else {
             return 0
         }
 
-        let directoryDescriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let directoryDescriptor = BuferPrivateStorage.openDirectoryNoFollow(path)
         guard directoryDescriptor >= 0 else {
             return 0
         }

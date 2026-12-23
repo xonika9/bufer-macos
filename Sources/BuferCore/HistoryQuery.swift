@@ -55,76 +55,70 @@ public struct HistorySection: Identifiable, Equatable, Sendable {
 public enum HistoryQuery {
     private static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
 
+    private static let asciiDigits = UInt8(ascii: "0")...UInt8(ascii: "9")
+    private static let asciiUppercaseLetters = UInt8(ascii: "A")...UInt8(ascii: "Z")
+    private static let hexLetters = UInt8(ascii: "a")...UInt8(ascii: "f")
+    private static let hashSign = UInt8(ascii: "#")
+    private static let rgbSymbols: [UInt8] = [
+        UInt8(ascii: "r"), UInt8(ascii: "g"), UInt8(ascii: "b"), UInt8(ascii: "a"),
+        UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: ","), UInt8(ascii: "."), UInt8(ascii: " ")
+    ]
+    private static let hslSymbols: [UInt8] = [
+        UInt8(ascii: "h"), UInt8(ascii: "s"), UInt8(ascii: "l"), UInt8(ascii: "a"),
+        UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: ","), UInt8(ascii: "."),
+        UInt8(ascii: "%"), UInt8(ascii: " ")
+    ]
+    private static let oklchSymbols: [UInt8] = [
+        UInt8(ascii: "o"), UInt8(ascii: "k"), UInt8(ascii: "l"), UInt8(ascii: "c"), UInt8(ascii: "h"),
+        UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: "."), UInt8(ascii: "%"),
+        UInt8(ascii: "/"), UInt8(ascii: " ")
+    ]
+
+    @inline(__always)
+    private static func lowercasedASCII(_ byte: UInt8) -> UInt8 {
+        asciiUppercaseLetters.contains(byte) ? (byte | 0x20) : byte
+    }
+
+    private static func canAppear(_ lowercasedByte: UInt8, in format: ColorFormat) -> Bool {
+        if asciiDigits.contains(lowercasedByte) {
+            return true
+        }
+        switch format {
+        case .hex:
+            return hexLetters.contains(lowercasedByte) || lowercasedByte == hashSign
+        case .rgb:
+            return rgbSymbols.contains(lowercasedByte)
+        case .hsl:
+            return hslSymbols.contains(lowercasedByte)
+        case .oklch:
+            return oklchSymbols.contains(lowercasedByte)
+        }
+    }
+
     private struct PreparedTerm {
         let raw: String
         let lowercasedASCII: [UInt8]?
-        let canMatchHex: Bool
-        let canMatchRGB: Bool
-        let canMatchHSL: Bool
-        let canMatchOKLCH: Bool
+        let matchableColorFormats: Set<ColorFormat>
 
         init(_ raw: String) {
             self.raw = raw
-            var bytes: [UInt8] = []
-            bytes.reserveCapacity(raw.utf8.count)
-            var isASCII = true
-            var hex = true
-            var rgb = true
-            var hsl = true
-            var oklch = true
-
-            for byte in raw.utf8 {
-                if byte >= 0x80 {
-                    isASCII = false
-                    break
-                }
-                let lower = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
-                bytes.append(lower)
-                if hex {
-                    hex = (lower >= 0x30 && lower <= 0x39)
-                        || (lower >= 0x61 && lower <= 0x66)
-                        || lower == 0x23 // '#'
-                }
-                if rgb {
-                    rgb = (lower >= 0x30 && lower <= 0x39)
-                        || lower == 0x72 || lower == 0x67 || lower == 0x62 || lower == 0x61 // r g b a
-                        || lower == 0x28 || lower == 0x29 || lower == 0x2C || lower == 0x2E || lower == 0x20 // ( ) , . ' '
-                }
-                if hsl {
-                    hsl = (lower >= 0x30 && lower <= 0x39)
-                        || lower == 0x68 || lower == 0x73 || lower == 0x6C || lower == 0x61 // h s l a
-                        || lower == 0x28 || lower == 0x29 || lower == 0x2C || lower == 0x2E || lower == 0x25 || lower == 0x20 // ( ) , . % ' '
-                }
-                if oklch {
-                    oklch = (lower >= 0x30 && lower <= 0x39)
-                        || lower == 0x6F || lower == 0x6B || lower == 0x6C || lower == 0x63 || lower == 0x68 // o k l c h
-                        || lower == 0x28 || lower == 0x29 || lower == 0x2E || lower == 0x25 || lower == 0x2F || lower == 0x20 // ( ) . % / ' '
-                }
-            }
-
-            if isASCII {
-                self.lowercasedASCII = bytes
-                self.canMatchHex = hex
-                self.canMatchRGB = rgb
-                self.canMatchHSL = hsl
-                self.canMatchOKLCH = oklch
-            } else {
+            guard raw.utf8.allSatisfy({ $0 < 0x80 }) else {
                 self.lowercasedASCII = nil
-                self.canMatchHex = true
-                self.canMatchRGB = true
-                self.canMatchHSL = true
-                self.canMatchOKLCH = true
+                self.matchableColorFormats = Set(ColorFormat.allCases)
+                return
             }
+            let bytes = raw.utf8.map(HistoryQuery.lowercasedASCII)
+            self.lowercasedASCII = bytes
+            self.matchableColorFormats = Set(ColorFormat.allCases.filter { format in
+                bytes.allSatisfy { HistoryQuery.canAppear($0, in: format) }
+            })
         }
     }
 
     private struct LazyItemSearchCache {
         var computedImageDimensions = false
         var imageDimensions: String?
-        var hexString: String?
-        var rgbString: String?
-        var hslString: String?
-        var oklchString: String?
+        var formattedColors: [ColorFormat: String] = [:]
     }
 
     /// Filters by type and case/diacritic-insensitive search terms, ordered newest first.
@@ -139,12 +133,7 @@ public enum HistoryQuery {
             filter.matches(item.type) && matches(item, terms: terms)
         }
 
-        return filtered.sorted { lhs, rhs in
-            if lhs.lastCopiedAt != rhs.lastCopiedAt {
-                return lhs.lastCopiedAt > rhs.lastCopiedAt
-            }
-            return isUUIDLessThan(lhs.id, rhs.id)
-        }
+        return filtered.sorted(by: ClipboardItem.isOrderedNewestFirst)
     }
 
     /// Groups filtered entries into `Pinned`, then `Today`, `Yesterday`, and older date buckets descending.
@@ -166,7 +155,7 @@ public enum HistoryQuery {
                 if lhsDate != rhsDate {
                     return lhsDate > rhsDate
                 }
-                return isUUIDLessThan(lhs.id, rhs.id)
+                return lhs.id < rhs.id
             }
         if !pinned.isEmpty {
             sections.append(HistorySection(kind: .pinned, items: pinned, calendar: calendar))
@@ -273,43 +262,10 @@ public enum HistoryQuery {
             if !isSameString(color.rawValue, item.title), field(color.rawValue, contains: term) {
                 return true
             }
-            if term.canMatchHex {
-                let hex = cache.hexString ?? {
-                    let value = color.hexString
-                    cache.hexString = value
-                    return value
-                }()
-                if field(hex, contains: term) {
-                    return true
-                }
-            }
-            if term.canMatchRGB {
-                let rgb = cache.rgbString ?? {
-                    let value = color.rgbString
-                    cache.rgbString = value
-                    return value
-                }()
-                if field(rgb, contains: term) {
-                    return true
-                }
-            }
-            if term.canMatchHSL {
-                let hsl = cache.hslString ?? {
-                    let value = color.hslString
-                    cache.hslString = value
-                    return value
-                }()
-                if field(hsl, contains: term) {
-                    return true
-                }
-            }
-            if term.canMatchOKLCH {
-                let oklch = cache.oklchString ?? {
-                    let value = color.oklchString
-                    cache.oklchString = value
-                    return value
-                }()
-                if field(oklch, contains: term) {
+            for format in ColorFormat.allCases where term.matchableColorFormats.contains(format) {
+                let formatted = cache.formattedColors[format] ?? color.formatted(format)
+                cache.formattedColors[format] = formatted
+                if field(formatted, contains: term) {
                     return true
                 }
             }
@@ -352,13 +308,11 @@ public enum HistoryQuery {
                 var start = 0
                 while start <= lastStart {
                     let candidate = haystack[start]
-                    let loweredCandidate = (candidate >= 0x41 && candidate <= 0x5A) ? (candidate | 0x20) : candidate
-                    if loweredCandidate == firstNeedle {
+                    if lowercasedASCII(candidate) == firstNeedle {
                         var offset = 1
                         while offset < needleCount {
                             let h = haystack[start + offset]
-                            let loweredH = (h >= 0x41 && h <= 0x5A) ? (h | 0x20) : h
-                            if loweredH != needle[offset] {
+                            if lowercasedASCII(h) != needle[offset] {
                                 break
                             }
                             offset += 1
@@ -376,27 +330,5 @@ public enum HistoryQuery {
             }
         }
         return value.range(of: term.raw, options: searchOptions) != nil
-    }
-
-    /// Compares two UUIDs in the exact same lexicographical order as `uuidString` without heap allocation.
-    private static func isUUIDLessThan(_ lhs: UUID, _ rhs: UUID) -> Bool {
-        let a = lhs.uuid
-        let b = rhs.uuid
-        if a.0 != b.0 { return a.0 < b.0 }
-        if a.1 != b.1 { return a.1 < b.1 }
-        if a.2 != b.2 { return a.2 < b.2 }
-        if a.3 != b.3 { return a.3 < b.3 }
-        if a.4 != b.4 { return a.4 < b.4 }
-        if a.5 != b.5 { return a.5 < b.5 }
-        if a.6 != b.6 { return a.6 < b.6 }
-        if a.7 != b.7 { return a.7 < b.7 }
-        if a.8 != b.8 { return a.8 < b.8 }
-        if a.9 != b.9 { return a.9 < b.9 }
-        if a.10 != b.10 { return a.10 < b.10 }
-        if a.11 != b.11 { return a.11 < b.11 }
-        if a.12 != b.12 { return a.12 < b.12 }
-        if a.13 != b.13 { return a.13 < b.13 }
-        if a.14 != b.14 { return a.14 < b.14 }
-        return a.15 < b.15
     }
 }

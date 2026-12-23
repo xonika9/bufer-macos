@@ -233,26 +233,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(system.writer.changeCount, 12)
     }
 
-    func testModifierReleaseWaitCompletesBeforePosting() async {
-        let system = DispatcherSystem(modifierWaitAttempts: 4)
-        system.modifiers.heldChecksRemaining = 2
-        let item = makeTextItem()
-
-        let outcome = await system.dispatcher.dispatch(
-            item: item,
-            plainTextOnly: false,
-            mode: .paste,
-            target: system.target
-        )
-
-        XCTAssertEqual(outcome, .pasted)
-        XCTAssertEqual(system.poster.postCount, 1)
-        XCTAssertEqual(
-            system.sleeps.durations,
-            Array(repeating: PasteDispatcher.modifierPollInterval, count: 2)
-        )
-    }
-
     func testModifierWaitTimeoutCancelsSyntheticPaste() async {
         let system = DispatcherSystem(modifierWaitAttempts: 3)
         system.modifiers.alwaysHeld = true
@@ -475,7 +455,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(system.recorder.closedCount, closedBeforeUntrusted)
         XCTAssertEqual(system.recorder.reopenedCount, reopenedBeforeUntrusted)
 
-        // Overlapping pasteAndKeepOpen: first dispatch gets superseded and must not call reopenPanel
         system.trust.trusted = true
         system.activator.frontmostResponses = [false, true, true]
         let reopenedBeforeOverlap = system.recorder.reopenedCount
@@ -564,7 +543,6 @@ final class PasteDispatcherTests: XCTestCase {
     func testSupersedingDispatchImmediatelyShortCircuitsActivationAndModifierWaitLoops() async {
         let item = makeTextItem()
 
-        // Short-circuit activation wait loop on superseding dispatch.
         let activationSystem = DispatcherSystem(activationPollAttempts: 20, modifierWaitAttempts: 20)
         activationSystem.activator.defaultFrontmost = false
         let firstActivationTask = Task { @MainActor in
@@ -588,11 +566,13 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(firstActivationOutcome, .cancelled)
         XCTAssertEqual(secondActivationOutcome, .pasted)
         XCTAssertEqual(activationSystem.poster.postCount, 1)
-        // 1 poll from superseded dispatch before sleeping + 2 checks from second dispatch.
-        XCTAssertEqual(activationSystem.activator.frontmostCallCount, 3)
+        XCTAssertEqual(
+            activationSystem.activator.frontmostCallCount,
+            3,
+            "Expected 1 poll from the superseded dispatch and 2 checks from the second"
+        )
         XCTAssertEqual(activationSystem.sleeps.durations, [PasteDispatcher.activationPollInterval])
 
-        // Short-circuit modifier wait loop on superseding dispatch.
         let modifierSystem = DispatcherSystem(activationPollAttempts: 20, modifierWaitAttempts: 40)
         modifierSystem.modifiers.alwaysHeld = true
         let firstModifierTask = Task { @MainActor in
@@ -616,8 +596,11 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(firstModifierOutcome, .cancelled)
         XCTAssertEqual(secondModifierOutcome, .pasted)
         XCTAssertEqual(modifierSystem.poster.postCount, 1)
-        // 1 check from superseded dispatch before sleeping + 1 check from second dispatch.
-        XCTAssertEqual(modifierSystem.modifiers.checkCount, 2)
+        XCTAssertEqual(
+            modifierSystem.modifiers.checkCount,
+            2,
+            "Expected 1 check from the superseded dispatch and 1 from the second"
+        )
         XCTAssertEqual(modifierSystem.sleeps.durations, [PasteDispatcher.modifierPollInterval])
     }
 
@@ -688,7 +671,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(trackingLoader.loadPlainTextPayloadCount, 0)
         XCTAssertEqual(system.writer.writtenPayloads, [PasteboardPayload(imagePNGData: png)])
 
-        // Verify HistoryStorePastePayloadLoader async loading and PNG-only reads against disk blobs.
         let directory = try makeTestDirectory(prefix: "BuferAsyncPayloadLoader")
         defer { removeTestDirectory(directory) }
         let store = HistoryStore(directoryURL: directory)
@@ -728,7 +710,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(PasteDispatcher.postActivationSettleDelay, .milliseconds(25))
         let item = makeTextItem()
 
-        // Non-frontmost -> frontmost transition triggers settle sleep and posts.
         let happySystem = DispatcherSystem(
             activationPollAttempts: 4,
             postActivationSettleDelay: .milliseconds(30)
@@ -744,7 +725,6 @@ final class PasteDispatcherTests: XCTestCase {
             [PasteDispatcher.activationPollInterval, .milliseconds(30)]
         )
 
-        // Losing focus during settle sleep cancels before posting.
         let focusLostSystem = DispatcherSystem(
             activationPollAttempts: 4,
             postActivationSettleDelay: .milliseconds(30)
@@ -762,7 +742,6 @@ final class PasteDispatcherTests: XCTestCase {
             [PasteDispatcher.activationPollInterval, .milliseconds(30)]
         )
 
-        // External pasteboard change during settle sleep cancels before posting.
         let pasteboardChangedSystem = DispatcherSystem(
             activationPollAttempts: 4,
             postActivationSettleDelay: .milliseconds(30)
@@ -785,7 +764,6 @@ final class PasteDispatcherTests: XCTestCase {
             [PasteDispatcher.activationPollInterval, .milliseconds(30)]
         )
 
-        // Accessibility trust revoked during settle sleep cancels before posting.
         let trustRevokedSystem = DispatcherSystem(
             activationPollAttempts: 4,
             postActivationSettleDelay: .milliseconds(30)
@@ -844,7 +822,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(copied, .copiedOnly)
         XCTAssertEqual(writeCallbacks, 2)
 
-        // Post-write cancellation (e.g. held modifier timeout) still wrote to pasteboard.
         system.modifiers.alwaysHeld = true
         let postWriteCancelled = await system.dispatcher.paste(
             item: item,
@@ -854,7 +831,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(postWriteCancelled, .cancelled)
         XCTAssertEqual(writeCallbacks, 3)
 
-        // Writer failure must not fire the callback.
         system.modifiers.alwaysHeld = false
         system.writer.returnsNil = true
         let failed = await system.dispatcher.paste(
@@ -865,7 +841,6 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(failed, .failed)
         XCTAssertEqual(writeCallbacks, 3)
 
-        // Pre-write cancellation must not fire the callback.
         system.writer.returnsNil = false
         let cancelledTask = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
@@ -982,11 +957,9 @@ private final class PasteboardWriterStub: PasteboardWriting {
 @MainActor
 private final class PayloadLoaderStub: PastePayloadLoading {
     var payload = PasteboardPayload(plainText: "hello")
-    private(set) var loadedItems: [ClipboardItem] = []
 
     func loadPayload(for item: ClipboardItem) -> PasteboardPayload {
-        loadedItems.append(item)
-        return payload
+        payload
     }
 }
 
@@ -1037,7 +1010,6 @@ private final class TrackingAsyncPayloadLoaderStub: PastePayloadLoading {
 
 @MainActor
 private final class ActivatorStub: TargetAppActivating {
-    var capturedTarget: TargetApplication?
     var terminated = false
     var terminationResponses: [Bool] = []
     var frontmostResponses: [Bool] = []

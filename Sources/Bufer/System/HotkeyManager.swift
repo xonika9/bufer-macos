@@ -143,8 +143,8 @@ final class HotkeyManager {
 
     static let wakeRetryDelay: Duration = .milliseconds(500)
 
-    private static let hotKeyExistsStatus = OSStatus(-9878)
-    private static let hotKeyDisallowedStatus = OSStatus(-9868)
+    private static let hotKeyExistsStatus = OSStatus(eventHotKeyExistsErr)
+    private static let hotKeyDisallowedStatus = OSStatus(eventInternalErr)
 
     private let registrar: any HotkeyRegistrar
     private let notificationCenter: NotificationCenter
@@ -200,20 +200,13 @@ final class HotkeyManager {
             updateState(.registered(descriptor))
             return state
         }
-        if !handlerInstalled {
-            let installStatus = registrar.installEventHandler { [weak self] id in
-                Task { @MainActor [weak self] in
-                    self?.handleHotKeyPressed(id: id)
-                }
+        let installStatus = ensureHandlerInstalled()
+        guard installStatus == noErr else {
+            if activeRegistration == nil && desiredDescriptor == nil {
+                desiredDescriptor = descriptor
             }
-            guard installStatus == noErr else {
-                if activeRegistration == nil && desiredDescriptor == nil {
-                    desiredDescriptor = descriptor
-                }
-                updateState(.failed(descriptor, installStatus))
-                return state
-            }
-            handlerInstalled = true
+            updateState(.failed(descriptor, installStatus))
+            return state
         }
 
         let newID = makeNextID()
@@ -278,20 +271,13 @@ final class HotkeyManager {
             registrar.unregisterHotKey(id: active.id)
             activeRegistration = nil
         }
-        if !handlerInstalled {
-            let installStatus = registrar.installEventHandler { [weak self] id in
-                Task { @MainActor [weak self] in
-                    self?.handleHotKeyPressed(id: id)
-                }
+        let installStatus = ensureHandlerInstalled()
+        guard installStatus == noErr else {
+            updateState(.failed(descriptor, installStatus))
+            if allowRetry {
+                scheduleWakeRetry(for: descriptor)
             }
-            guard installStatus == noErr else {
-                updateState(.failed(descriptor, installStatus))
-                if allowRetry {
-                    scheduleWakeRetry(for: descriptor)
-                }
-                return
-            }
-            handlerInstalled = true
+            return
         }
         let newID = makeNextID()
         let status = registrar.registerHotKey(descriptor: descriptor, id: newID)
@@ -308,6 +294,19 @@ final class HotkeyManager {
         if shouldRestoreRegisteredState(for: descriptor) {
             updateState(.registered(descriptor))
         }
+    }
+
+    private func ensureHandlerInstalled() -> OSStatus {
+        guard !handlerInstalled else {
+            return noErr
+        }
+        let status = registrar.installEventHandler { [weak self] id in
+            Task { @MainActor [weak self] in
+                self?.handleHotKeyPressed(id: id)
+            }
+        }
+        handlerInstalled = status == noErr
+        return status
     }
 
     private func isTransientWakeFailure(_ status: OSStatus) -> Bool {

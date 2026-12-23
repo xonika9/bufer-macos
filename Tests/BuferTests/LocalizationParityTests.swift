@@ -87,7 +87,7 @@ final class LocalizationParityTests: XCTestCase {
     func testAllSourceLocalizationKeysExistInBothLanguages() throws {
         let russian = loadStrings(from: resources.appendingPathComponent("ru.lproj/Localizable.strings"))
         let english = loadStrings(from: resources.appendingPathComponent("en.lproj/Localizable.strings"))
-        let calls = try scanAllSourceLocalizationCalls()
+        let calls = try Self.cachedSourceLocalizationCalls.get()
 
         var discoveredKeys = Set(calls.map(\.key))
         for filter in ClipboardFilterType.allCases {
@@ -111,7 +111,7 @@ final class LocalizationParityTests: XCTestCase {
 
     func testAllSourceLocalizationFallbacksMatchEnglishStrings() throws {
         let english = loadStrings(from: resources.appendingPathComponent("en.lproj/Localizable.strings"))
-        let calls = try scanAllSourceLocalizationCalls()
+        let calls = try Self.cachedSourceLocalizationCalls.get()
         let callsWithFallback = calls.filter { $0.fallback != nil }
 
         XCTAssertGreaterThan(callsWithFallback.count, 190)
@@ -205,163 +205,14 @@ final class LocalizationParityTests: XCTestCase {
         XCTAssertTrue(violations[0].contains("entry.plain"))
     }
 
-    func testCriticalUISurfaceKeysExistInBothLanguages() {
+    func testKeysInvisibleToSourceScannerExistInBothLanguages() {
         let tables = [
             loadStrings(from: resources.appendingPathComponent("ru.lproj/Localizable.strings")),
             loadStrings(from: resources.appendingPathComponent("en.lproj/Localizable.strings"))
         ]
         let requiredKeys = [
-            "history.title",
-            "history.searchPlaceholder",
-            "history.search.clear",
-            "history.emptySearch.reset",
-            "history.filter.all",
-            "history.filter.text",
-            "history.filter.link",
-            "history.filter.email",
-            "history.filter.image",
-            "history.filter.file",
-            "history.filter.color",
-            "history.section.pinned",
-            "history.section.today",
-            "history.section.yesterday",
-            "history.action.pasteTo",
-            "history.action.copy",
-            "history.action.noTarget",
-            "history.action.actions",
-            "entry.information",
-            "entry.source",
-            "entry.type",
-            "entry.characters",
-            "entry.words",
-            "entry.dimensions",
-            "entry.size",
-            "entry.timesCopied",
-            "entry.lastCopied",
-            "entry.link.url",
-            "entry.link.title",
-            "entry.pinned",
-            "type.email",
-            "actions.paste",
-            "actions.pastePlainText",
-            "actions.copyPlainText",
-            "actions.pastePathAsPlainText",
-            "actions.copyPath",
-            "actions.pasteAsPNG",
-            "actions.copyAsPNG",
-            "actions.pasteKeepOpen",
-            "actions.copyKeepOpen",
-            "actions.copy",
-            "actions.share",
-            "actions.copyHex",
-            "actions.copyRGB",
-            "actions.copyHSL",
-            "actions.copyTextFromImage",
-            "actions.copyTextFromQRCode",
-            "actions.saveImage",
-            "actions.annotateInPreview",
-            "actions.quickLook",
-            "actions.editContent",
-            "actions.rename",
-            "actions.pin",
-            "actions.unpin",
-            "actions.openLink",
-            "actions.composeEmail",
-            "actions.showInFinder",
-            "actions.delete",
-            "actions.deleteRecent",
-            "actions.clearHistory",
-            "actions.searchPlaceholder",
-            "actions.search.clear",
-            "actions.noMatches",
-            "deleteRecent.title",
-            "deleteRecent.fiveMinutes",
-            "deleteRecent.fifteenMinutes",
-            "deleteRecent.oneHour",
-            "deleteRecent.twentyFourHours",
-            "rename.title",
-            "editContent.title",
-            "editContent.richTextNote",
-            "action.save",
-            "quickLook.close",
-            "status.ocr.scanning",
-            "status.ocr.noText",
-            "status.qr.scanning",
-            "status.qr.none",
-            "status.image.unavailable",
-            "status.image.saved",
-            "status.edit.tooLarge",
-            "status.entryRemoved",
-            "status.deleteRecent.removedOne",
-            "status.deleteRecent.removedCount",
-            "status.image.saveFailed",
-            "status.file.missing",
-            "status.paste.failed",
-            "status.paste.copiedManual",
-            "status.share.failed",
-            "status.openLink.failed",
-            "status.composeEmail.failed",
-            "status.annotate.failed",
-            "settings.general.linkPreviews",
-            "confirm.clearHistory.title",
-            "confirm.clearHistory.message",
-            "confirm.clearHistory.confirm",
-            "confirm.cancel",
-            "settings.title",
-            "settings.openHistory",
-            "settings.tracking.pause",
-            "settings.tracking.resume",
-            "settings.shortcut.record",
-            "settings.shortcut.recording",
-            "settings.shortcut.conflict",
-            "settings.shortcut.disallowed",
-            "settings.shortcut.reserved",
-            "settings.shortcut.reset",
-            "settings.accessibility.title",
-            "settings.accessibility.granted",
-            "settings.accessibility.denied",
-            "settings.pasteboard.title",
-            "settings.pasteboard.allowed",
-            "settings.pasteboard.denied",
-            "settings.pasteboard.ask",
-            "settings.pasteboard.default",
-            "settings.pasteboard.openSettings",
-            "settings.excluded.section",
-            "settings.excluded.add",
-            "settings.excluded.remove",
-            "settings.excluded.reset",
-            "settings.excluded.empty",
-            "settings.excluded.missingBundleIdentifier",
-            "settings.storage.section",
-            "settings.storage.limitLabel",
-            "settings.storage.retentionLabel",
-            "settings.storage.retention.sevenDays",
-            "settings.storage.retention.thirtyDays",
-            "settings.storage.retention.ninetyDays",
-            "settings.storage.retention.forever",
-            "settings.storage.degradedTitle",
-            "settings.storage.degradedDetail",
-            "settings.config.corruptError",
-            "settings.config.unreadableError",
-            "settings.config.restoreDefaults",
-            "settings.appearance.section",
-            "settings.appearance.system",
-            "settings.appearance.light",
-            "settings.appearance.dark",
-            "settings.general.launchAtLogin",
-            "settings.updates.section",
-            "settings.updates.checkNow",
-            "settings.updates.upToDateTitle",
-            "settings.updates.failedTitle",
-            "settings.footer.version",
-            "settings.footer.quit",
-            "menuBar.menu.versionFormat",
-            "menuBar.menu.openHistory",
             "menuBar.menu.pauseTracking",
             "menuBar.menu.resumeTracking",
-            "menuBar.menu.settings",
-            "menuBar.menu.clearHistory",
-            "menuBar.menu.quit",
             "menu.edit.undo",
             "menu.edit.redo"
         ]
@@ -472,8 +323,10 @@ final class LocalizationParityTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func scanAllSourceLocalizationCalls() throws -> [SourceLocalizationCall] {
-        let sourcesRoot = Self.repositoryRoot.appendingPathComponent("Sources", isDirectory: true)
+    private static let cachedSourceLocalizationCalls = Result { try scanAllSourceLocalizationCalls() }
+
+    private static func scanAllSourceLocalizationCalls() throws -> [SourceLocalizationCall] {
+        let sourcesRoot = repositoryRoot.appendingPathComponent("Sources", isDirectory: true)
         let enumerator = try XCTUnwrap(
             FileManager.default.enumerator(
                 at: sourcesRoot,
@@ -492,7 +345,7 @@ final class LocalizationParityTests: XCTestCase {
         for fileURL in fileURLs {
             let contents = try String(contentsOf: fileURL, encoding: .utf8)
             let relativePath = fileURL.path.replacingOccurrences(
-                of: Self.repositoryRoot.path + "/",
+                of: repositoryRoot.path + "/",
                 with: ""
             )
             calls.append(contentsOf: SourceLocalizationScanner.scan(contents, file: relativePath))
@@ -633,7 +486,7 @@ private enum StringsFileScanner {
         }
 
         func parseQuotedString() throws -> String {
-            index = scalars.index(after: index) // consume opening '"'
+            index = scalars.index(after: index)
             var output = String.UnicodeScalarView()
             while index < end {
                 let scalar = scalars[index]
@@ -1184,15 +1037,13 @@ private enum SourceLocalizationScanner {
             }
         }
 
-        /// Parses a single-line double-quoted Swift string literal with no interpolation.
-        /// Returns `nil` and restores position if the next token is not a constant string literal.
         func parsePlainStringLiteral() -> String? {
             let savedIndex = index
             let savedLine = line
             guard index < end, scalars[index] == "\"", !(peek(1) == "\"" && peek(2) == "\"") else {
                 return nil
             }
-            _ = advance() // consume '"'
+            _ = advance()
             var output = String.UnicodeScalarView()
             while index < end {
                 let scalar = scalars[index]

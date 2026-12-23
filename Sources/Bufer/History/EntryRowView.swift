@@ -64,16 +64,7 @@ struct EntryRowView: View {
     }
 
     private var rowTitle: String {
-        if item.hasCustomTitle {
-            return item.displayTitle
-        }
-        if item.type == .image, let image = item.image {
-            return HistoryFormatting.imageTitle(width: image.width, height: image.height)
-        }
-        if item.type == .text {
-            guard let plainText = item.plainText else {
-                return appLocalized("entry.richText.title", fallback: "Formatted text")
-            }
+        if !item.hasCustomTitle, item.type == .text, let plainText = item.plainText {
             let flattened = plainText
                 .prefix(240)
                 .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
@@ -82,7 +73,7 @@ struct EntryRowView: View {
                 return flattened
             }
         }
-        return item.title
+        return HistoryFormatting.entryTitle(for: item)
     }
 
     @ViewBuilder
@@ -149,27 +140,13 @@ struct EntryRowView: View {
     }
 
     private var colorSwatch: some View {
-        let payload = item.color
-        let alpha = payload?.alpha ?? 1
-        let fill = Color(
-            .sRGB,
-            red: payload?.red ?? 0.5,
-            green: payload?.green ?? 0.5,
-            blue: payload?.blue ?? 0.5,
-            opacity: alpha
-        )
-        return ZStack {
-            if alpha < 0.999 {
-                AlphaCheckerboardView(tileSize: 4.5)
-            }
-            fill
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .frame(width: 18, height: 18)
-        .overlay(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(AppTheme.lineStrong.opacity(0.8), lineWidth: 1)
-        )
-        .frame(width: 20, height: 20)
+        ColorSwatchFill(payload: item.color, tileSize: 4.5)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .frame(width: 18, height: 18)
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .stroke(AppTheme.lineStrong.opacity(0.8), lineWidth: 1)
+            )
+            .frame(width: 20, height: 20)
     }
 }

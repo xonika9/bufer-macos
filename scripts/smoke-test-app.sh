@@ -15,8 +15,6 @@ typeset -A smoke_start_tokens
 macho_candidates_file=
 smoke_temp_root=
 
-# Ownership comes from the launch itself: the pid is this shell's child and the
-# kernel start time protects against a recycled pid during cleanup.
 process_field() {
   local pid=$1 column=$2 value
   value=$(ps -p "$pid" -o "$column=" 2>/dev/null) || return 1
@@ -219,19 +217,13 @@ verify_localization_bundle() {
     "$release_repo_root/Sources/Bufer/Resources/$language.lproj/Localizable.strings" \
     "${label}/Localizable.strings"
 
-  local expected_display_name=Bufer
-  local display_name
-  display_name=$(plutil -extract CFBundleDisplayName raw -o - "$lproj_dir/InfoPlist.strings" 2>/dev/null) \
-    || fail "${label}/InfoPlist.strings is missing CFBundleDisplayName"
-  [[ "$display_name" == "$expected_display_name" ]] \
-    || fail "${label}/InfoPlist.strings CFBundleDisplayName must be '${expected_display_name}', got '${display_name}'"
-
-  local expected_bundle_name=Bufer
-  local bundle_name
-  bundle_name=$(plutil -extract CFBundleName raw -o - "$lproj_dir/InfoPlist.strings" 2>/dev/null) \
-    || fail "${label}/InfoPlist.strings is missing CFBundleName"
-  [[ "$bundle_name" == "$expected_bundle_name" ]] \
-    || fail "${label}/InfoPlist.strings CFBundleName must be '${expected_bundle_name}', got '${bundle_name}'"
+  local key name
+  for key in CFBundleDisplayName CFBundleName; do
+    name=$(plutil -extract "$key" raw -o - "$lproj_dir/InfoPlist.strings" 2>/dev/null) \
+      || fail "${label}/InfoPlist.strings is missing ${key}"
+    [[ "$name" == Bufer ]] \
+      || fail "${label}/InfoPlist.strings ${key} must be 'Bufer', got '${name}'"
+  done
 }
 
 is_installed_app_path() {
@@ -372,8 +364,6 @@ for plist_obj, label in ((source_info, "Source Info.plist"), (host_info, "Packag
         fail(f"{label} SUFeedURL must be served over HTTPS: {feed}")
     if feed != canonical_feed_url:
         fail(f"{label} SUFeedURL does not match canonical feed URL {canonical_feed_url}: {feed}")
-if host_info["SUFeedURL"] != source_info["SUFeedURL"]:
-    fail(f"SUFeedURL does not match Bufer-Info.plist: {host_info['SUFeedURL']}")
 
 source_key = require_str(source_info, "SUPublicEDKey", label="Source Info.plist")
 packaged_key = require_str(host_info, "SUPublicEDKey", label="Packaged Info.plist")
@@ -627,11 +617,8 @@ if [[ "${BUFER_SMOKE_STATIC_ONLY:-0}" == "1" ]]; then
 fi
 
 if [[ -n "${BUFER_SMOKE_DATA_DIR:-}" ]]; then
-  smoke_data_dir_raw=$BUFER_SMOKE_DATA_DIR
-  while [[ "$smoke_data_dir_raw" == */ && "$smoke_data_dir_raw" != "/" ]]; do
-    smoke_data_dir_raw=${smoke_data_dir_raw%/}
-  done
-  [[ -n "$smoke_data_dir_raw" ]] || smoke_data_dir_raw=/
+  strip_trailing_slashes "$BUFER_SMOKE_DATA_DIR"
+  smoke_data_dir_raw=$REPLY
   if [[ -L "$smoke_data_dir_raw" ]]; then
     fail "Refusing to use symlinked BUFER_SMOKE_DATA_DIR: $BUFER_SMOKE_DATA_DIR"
   fi

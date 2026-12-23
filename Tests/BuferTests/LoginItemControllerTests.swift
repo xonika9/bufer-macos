@@ -213,7 +213,7 @@ final class LoginItemControllerTests: XCTestCase {
         defer { removeTestDirectory(root) }
         let (fallback, _, _) = makeService(in: root)
         let systemService = SystemLoginItemServiceStub(status: .notRegistered)
-        let backing = LoginItemServiceSpy(status: .disabled)
+        let backing = TestLoginItemService(status: .disabled)
         let controller = LoginItemController(service: backing)
         XCTAssertEqual(controller.status, .disabled)
         try controller.setEnabled(false)
@@ -423,31 +423,5 @@ private final class SystemLoginItemServiceStub: SystemLoginItemServicing {
     func unregister() throws {
         unregisterCount += 1
         status = .notRegistered
-    }
-}
-
-@MainActor
-private final class LoginItemServiceSpy: LoginItemServicing {
-    var status: LoginItemController.Status
-    private(set) var registerCount = 0
-    private(set) var unregisterCount = 0
-    private(set) var openSettingsCount = 0
-
-    init(status: LoginItemController.Status) {
-        self.status = status
-    }
-
-    func register() throws {
-        registerCount += 1
-        status = .enabled
-    }
-
-    func unregister() throws {
-        unregisterCount += 1
-        status = .disabled
-    }
-
-    func openSystemSettings() {
-        openSettingsCount += 1
     }
 }

@@ -164,10 +164,11 @@ final class InstanceLockTests: XCTestCase {
         XCTAssertEqual(attempts.count, 2)
         XCTAssertTrue(lock.isHeld)
 
-        // A second lock must contend on the live on-disk inode, proving the first
-        // lock did not settle for the unlinked orphan inode.
         let rival = InstanceLock(url: lockURL)
-        XCTAssertFalse(try rival.acquire())
+        XCTAssertFalse(
+            try rival.acquire(),
+            "The first lock must hold the live on-disk inode, not the unlinked orphan"
+        )
         XCTAssertFalse(rival.isHeld)
     }
 
@@ -490,25 +491,6 @@ private final class UncheckedBox<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) {
         self.value = value
-    }
-}
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = 0
-
-    @discardableResult
-    func increment() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        value += 1
-        return value
-    }
-
-    var count: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
     }
 }
 

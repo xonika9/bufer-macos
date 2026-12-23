@@ -133,7 +133,7 @@ struct ActionsMenuView: View {
                 SingleLineSearchField(
                     text: Binding(
                         get: { model.actionSearchQuery },
-                        set: { model.actionSearchQuery = HistoryViewModel.sanitizeSingleLineQuery($0) }
+                        set: { model.actionSearchQuery = $0 }
                     ),
                     placeholder: appLocalized("actions.searchPlaceholder", fallback: "Search for actions…"),
                     fontSize: 13,

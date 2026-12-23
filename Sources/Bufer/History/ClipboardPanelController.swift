@@ -244,8 +244,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private let visualEffectView: NSVisualEffectView
     private let panelCloser: PanelCloser?
     private let panelSharer: PanelItemSharer?
-    private let panelImageSaver: PanelImageSaver
-    private let hostingView: NSHostingView<ClipboardPanelRootView>
     private let notificationCenter: NotificationCenter
     private let addLocalKeyMonitor: (@escaping (NSEvent) -> NSEvent?) -> Any?
     private let addGlobalOutsideClickMonitor: (@escaping @Sendable (NSEvent) -> Void) -> Any?
@@ -340,7 +338,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         self.viewModel = model
         self.panelCloser = closer
         self.panelSharer = defaultSharer
-        self.panelImageSaver = wrappedImageSaver
 
         let panel = ClipboardHistoryPanel(size: Self.panelSize)
         self.panel = panel
@@ -363,7 +360,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 }
             )
         )
-        self.hostingView = hosting
         self.rootActionRelay = rootRelay
 
         super.init()
@@ -395,10 +391,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     var mode: PanelMode {
         navigationState.mode
-    }
-
-    var isShowingSettings: Bool {
-        navigationState.mode == .settings
     }
 
     private var suppressesAutoDismiss: Bool {
@@ -470,11 +462,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             self.suspendedPreviousApplication = previousApplication
         }
         viewModel.dismissOverlays()
-        settingsViewModel?.refreshStatus()
         navigationState.mode = .settings
         if panel.isVisible {
             bringToFront()
         } else {
+            settingsViewModel?.refreshStatus()
             presentPanel()
         }
     }
@@ -821,8 +813,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             return
         }
         let generation = presentationGeneration
-        // Delay one turn so an in-app popup (e.g. Share picker)
-        // finishes updating `suppressesAutoDismiss` or taking key window first.
         Task { @MainActor [weak self] in
             guard let self,
                   self.presentationGeneration == generation,
@@ -1332,8 +1322,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     private func execute(_ command: PanelCommand) {
         if viewModel.isActionsMenuOpen {
-            viewModel.isActionsMenuOpen = false
-            viewModel.actionSearchQuery = ""
+            viewModel.closeActionsMenu()
         }
         switch command {
         case .paste:

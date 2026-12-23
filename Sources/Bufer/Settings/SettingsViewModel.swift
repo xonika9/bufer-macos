@@ -17,10 +17,10 @@ final class SettingsViewModel {
     private(set) var excludedAppErrorMessage: String?
     private(set) var configErrorMessage: String?
     private(set) var configLoadStatus: BuferConfigStore.LoadStatus
-    private(set) var hasUnreadableConfig: Bool
     private(set) var hasDegradedHistoryStorage: Bool
     private(set) var unpinnedItemCount: Int
 
+    var hasUnreadableConfig: Bool { configLoadStatus.isDegraded }
     var isTrackingPaused: Bool { config.isTrackingPaused }
     var historyLimit: HistoryLimitOption { config.historyLimit }
     var retentionPeriod: RetentionPeriodOption { config.retentionPeriod }
@@ -36,7 +36,6 @@ final class SettingsViewModel {
     @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
     @ObservationIgnored var onFetchLinkPreviewsChanged: ((Bool) -> Void)?
     @ObservationIgnored var onResetPanelOrigin: (() -> Void)?
-    @ObservationIgnored var onOpenHistory: (() -> Void)?
 
     @ObservationIgnored private let configStore: BuferConfigStore
     @ObservationIgnored private let historyStore: HistoryStore
@@ -71,7 +70,6 @@ final class SettingsViewModel {
         let loadedConfig = loadResult.config
         config = loadedConfig
         configLoadStatus = loadResult.status
-        hasUnreadableConfig = loadResult.isDegraded
         hasDegradedHistoryStorage = historyStore.isStorageDegraded
         unpinnedItemCount = historyStore.unpinnedItemCount
         pasteboardAccessState = monitor.accessState
@@ -241,10 +239,7 @@ final class SettingsViewModel {
     }
 
     func openAccessibilitySettings() {
-        if !accessibilityChecker.isTrusted {
-            accessibilityChecker.requestTrustPrompt()
-        }
-        _ = urlOpener.open(AccessibilitySettingsLink.url)
+        accessibilityChecker.openSettings(using: urlOpener)
     }
 
     func openPasteboardSettings() {
@@ -303,12 +298,7 @@ final class SettingsViewModel {
             return
         }
         monitor.config = config
-        if let removed = try? historyStore.applyRetention(config: config), removed > 0 {
-            refreshHistoryStatus()
-            onHistoryCleared?()
-        } else {
-            refreshHistoryStatus()
-        }
+        applyRetentionToHistory()
     }
 
     func setRetentionPeriod(_ option: RetentionPeriodOption) {
@@ -321,11 +311,14 @@ final class SettingsViewModel {
             return
         }
         monitor.config = config
-        if let removed = try? historyStore.applyRetention(config: config), removed > 0 {
-            refreshHistoryStatus()
+        applyRetentionToHistory()
+    }
+
+    private func applyRetentionToHistory() {
+        let removed = (try? historyStore.applyRetention(config: config)) ?? 0
+        refreshHistoryStatus()
+        if removed > 0 {
             onHistoryCleared?()
-        } else {
-            refreshHistoryStatus()
         }
     }
 
@@ -521,12 +514,6 @@ final class SettingsViewModel {
         updates.checkForUpdates()
     }
 
-    // MARK: - Navigation
-
-    func openHistory() {
-        onOpenHistory?()
-    }
-
     // MARK: - Persistence
 
     @discardableResult
@@ -535,7 +522,6 @@ final class SettingsViewModel {
             try configStore.save(updated)
             config = updated.normalized()
             configLoadStatus = .loaded
-            hasUnreadableConfig = false
             configErrorMessage = nil
             return true
         } catch {

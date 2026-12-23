@@ -163,9 +163,6 @@ struct ShortcutRecorderView: View {
         if flags.contains(.shift) {
             carbonModifiers |= HotkeyDescriptor.shiftKey
         }
-        guard carbonModifiers & HotkeyDescriptor.requiredModifiersMask != 0 else {
-            return nil
-        }
         return HotkeyDescriptor(keyCode: UInt32(event.keyCode), carbonModifiers: carbonModifiers)
     }
 

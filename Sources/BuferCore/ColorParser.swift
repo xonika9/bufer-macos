@@ -58,15 +58,11 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
         }
     }
 
-    public var allFormattedStrings: [String] {
-        ColorFormat.allCases.map { formatted($0) }
-    }
-
     public var hexString: String {
         let r = Self.byte(red)
         let g = Self.byte(green)
         let b = Self.byte(blue)
-        if alpha >= 1 - 0.0005 {
+        if isOpaque {
             return String(format: "#%02X%02X%02X", r, g, b)
         }
         let a = Self.byte(alpha)
@@ -77,7 +73,7 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
         let r = Self.byte(red)
         let g = Self.byte(green)
         let b = Self.byte(blue)
-        if alpha >= 1 - 0.0005 {
+        if isOpaque {
             return "rgb(\(r), \(g), \(b))"
         }
         return "rgba(\(r), \(g), \(b), \(ColorParser.formatDecimal(alpha, maxFractionDigits: 3)))"
@@ -88,7 +84,7 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
         let h = ColorParser.formatDecimal(hsl.hue, maxFractionDigits: 1)
         let s = ColorParser.formatDecimal(hsl.saturation * 100, maxFractionDigits: 1)
         let l = ColorParser.formatDecimal(hsl.lightness * 100, maxFractionDigits: 1)
-        if alpha >= 1 - 0.0005 {
+        if isOpaque {
             return "hsl(\(h), \(s)%, \(l)%)"
         }
         return "hsla(\(h), \(s)%, \(l)%, \(ColorParser.formatDecimal(alpha, maxFractionDigits: 3)))"
@@ -99,10 +95,14 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
         let l = ColorParser.formatDecimal(oklch.lightness * 100, maxFractionDigits: 1)
         let c = ColorParser.formatDecimal(oklch.chroma, maxFractionDigits: 3)
         let h = ColorParser.formatDecimal(oklch.hue, maxFractionDigits: 1)
-        if alpha >= 1 - 0.0005 {
+        if isOpaque {
             return "oklch(\(l)% \(c) \(h))"
         }
         return "oklch(\(l)% \(c) \(h) / \(ColorParser.formatDecimal(alpha, maxFractionDigits: 3)))"
+    }
+
+    private var isOpaque: Bool {
+        alpha >= 1 - 0.0005
     }
 
     private static func byte(_ component: Double) -> Int {
@@ -140,17 +140,14 @@ public enum ColorParser {
 
     private static func parseHex(_ raw: String) -> ColorPayload? {
         let digits = String(raw.dropFirst())
-        guard digits.allSatisfy(isASCIIHexDigit) else {
+        guard digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             return nil
         }
 
         let values: [Double]
         switch digits.count {
         case 3, 4:
-            values = digits.map { character in
-                let nibble = hexNibble(character)
-                return Double(nibble * 17) / 255.0
-            }
+            values = digits.compactMap(\.hexDigitValue).map { Double($0 * 17) / 255.0 }
         case 6, 8:
             var bytes: [Double] = []
             var index = digits.startIndex
@@ -175,28 +172,6 @@ public enum ColorParser {
             alpha: alpha,
             rawValue: raw
         )
-    }
-
-    private static func isASCIIHexDigit(_ character: Character) -> Bool {
-        guard let ascii = character.asciiValue else {
-            return false
-        }
-        return (ascii >= 48 && ascii <= 57)
-            || (ascii >= 65 && ascii <= 70)
-            || (ascii >= 97 && ascii <= 102)
-    }
-
-    private static func hexNibble(_ character: Character) -> Int {
-        switch character {
-        case "0"..."9":
-            return Int(character.asciiValue! - 48)
-        case "a"..."f":
-            return Int(character.asciiValue! - 97 + 10)
-        case "A"..."F":
-            return Int(character.asciiValue! - 65 + 10)
-        default:
-            return 0
-        }
     }
 
     // MARK: - Functional syntax
@@ -247,35 +222,18 @@ public enum ColorParser {
     }
 
     private static func parseOKLCHFunction(_ raw: String) -> ColorPayload? {
-        let prefix = "oklch("
-        guard raw.hasSuffix(")"), raw.count > prefix.count + 1 else {
-            return nil
-        }
-        let start = raw.index(raw.startIndex, offsetBy: prefix.count)
-        let inner = String(raw[start..<raw.index(before: raw.endIndex)])
-
-        let colorPart: String
-        let alpha: Double
-        if let slashIndex = inner.firstIndex(of: "/") {
-            colorPart = String(inner[..<slashIndex])
-            let alphaPart = String(inner[inner.index(after: slashIndex)...])
-            guard !alphaPart.contains("/"), let parsedAlpha = parseUnitValue(alphaPart) else {
-                return nil
-            }
-            alpha = parsedAlpha
-        } else {
-            colorPart = inner
-            alpha = 1
-        }
-
-        let tokens = colorPart.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        guard tokens.count == 3 else {
+        guard !raw.contains(","),
+              let parsed = parseColorFunctionArguments(
+                raw,
+                prefix: "oklch(",
+                requiresAlphaWithoutSlash: false
+              ) else {
             return nil
         }
 
-        guard let lightness = parseUnitValue(tokens[0]),
-              let chroma = parseOKLCHChroma(tokens[1]),
-              let hue = parseAngleDegrees(tokens[2]) else {
+        guard let lightness = parseUnitValue(parsed.channels[0]),
+              let chroma = parseOKLCHChroma(parsed.channels[1]),
+              let hue = parseAngleDegrees(parsed.channels[2]) else {
             return nil
         }
 
@@ -284,7 +242,7 @@ public enum ColorParser {
             red: rgb.red,
             green: rgb.green,
             blue: rgb.blue,
-            alpha: alpha,
+            alpha: parsed.alpha,
             rawValue: raw
         )
     }

@@ -83,6 +83,107 @@ func makeOversizedDecodablePNG() -> Data {
     return data
 }
 
+func pngCRC32<S: Sequence>(_ bytes: S) -> UInt32 where S.Element == UInt8 {
+    var crc: UInt32 = 0xFFFF_FFFF
+    for byte in bytes {
+        crc ^= UInt32(byte)
+        for _ in 0..<8 {
+            crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+        }
+    }
+    return crc ^ 0xFFFF_FFFF
+}
+
+func pngChunk(type: String, payload: Data) -> Data {
+    let typeAndPayload = Data(type.utf8) + payload
+    var lengthBE = UInt32(payload.count).bigEndian
+    var crcBE = pngCRC32(typeAndPayload).bigEndian
+    var chunk = Data(bytes: &lengthBE, count: 4)
+    chunk.append(typeAndPayload)
+    chunk.append(Data(bytes: &crcBE, count: 4))
+    return chunk
+}
+
+func makeCraftedHeaderPNG(width: UInt32, height: UInt32, includeIDAT: Bool = true) -> Data {
+    var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    var ihdr = Data()
+    var w = width.bigEndian
+    var h = height.bigEndian
+    ihdr.append(Data(bytes: &w, count: 4))
+    ihdr.append(Data(bytes: &h, count: 4))
+    ihdr.append(contentsOf: [8, 2, 0, 0, 0])
+    data.append(pngChunk(type: "IHDR", payload: ihdr))
+    if includeIDAT {
+        data.append(pngChunk(type: "IDAT", payload: Data([0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01])))
+    }
+    data.append(pngChunk(type: "IEND", payload: Data()))
+    return data
+}
+
+/// Creates a JPEG whose left half is red and right half is blue in raw storage,
+/// tagged with `orientation` (e.g., 6 = 90° CW, placing red at top and blue at bottom).
+func makeEXIFRotatedSplitJPEG(
+    rawWidth: Int,
+    rawHeight: Int,
+    orientation: UInt32,
+    quality: Double
+) -> Data {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let context = CGContext(
+        data: nil,
+        width: rawWidth,
+        height: rawHeight,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: rawWidth / 2, height: rawHeight))
+    context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+    context.fill(CGRect(x: rawWidth / 2, y: 0, width: rawWidth - rawWidth / 2, height: rawHeight))
+    let cgImage = context.makeImage()!
+
+    let output = CFDataCreateMutable(nil, 0)!
+    let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil)!
+    let properties: [CFString: Any] = [
+        kCGImagePropertyOrientation: orientation,
+        kCGImageDestinationLossyCompressionQuality: quality
+    ]
+    CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
+    return output as Data
+}
+
+func sampleRGBPixel(
+    in image: CGImage,
+    xFromLeft: Int,
+    yFromTop: Int
+) -> (r: UInt8, g: UInt8, b: UInt8)? {
+    guard (0..<image.width).contains(xFromLeft), (0..<image.height).contains(yFromTop),
+          let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+        return nil
+    }
+    var rgba = [UInt8](repeating: 0, count: 4)
+    guard let context = CGContext(
+        data: &rgba,
+        width: 1,
+        height: 1,
+        bitsPerComponent: 8,
+        bytesPerRow: 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+        return nil
+    }
+    let yFromBottom = image.height - 1 - yFromTop
+    context.draw(
+        image,
+        in: CGRect(x: -xFromLeft, y: -yFromBottom, width: image.width, height: image.height)
+    )
+    return (rgba[0], rgba[1], rgba[2])
+}
+
 func fixedCalendar() -> Calendar {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -173,7 +274,8 @@ final class TestPasteboardReader: PasteboardReading {
     func readOutcome(
         expectedChangeCount: Int,
         sourceApp: ClipboardSourceApp?,
-        shouldIgnore: ([String]) -> Bool
+        shouldIgnore: ([String]) -> Bool,
+        shouldIgnoreSourceBundleID: (String) -> Bool
     ) -> PasteboardReadOutcome {
         guard changeCount == expectedChangeCount else {
             return .changeCountMismatch
@@ -220,12 +322,150 @@ final class TestAccessibilityTrustChecker: AccessibilityTrustChecking {
 
 @MainActor
 final class TestURLOpener: URLOpening {
+    var shouldSucceed: Bool
     private(set) var openedURLs: [URL] = []
+
+    init(shouldSucceed: Bool = true) {
+        self.shouldSucceed = shouldSucceed
+    }
 
     @discardableResult
     func open(_ url: URL) -> Bool {
         openedURLs.append(url)
-        return true
+        return shouldSucceed
+    }
+}
+
+@MainActor
+final class TestHotkeyRegistrar: HotkeyRegistrar {
+    var registerStatuses: [OSStatus] = []
+    var installStatus: OSStatus = noErr
+    private(set) var registerRequests: [HotkeyDescriptor] = []
+    private(set) var activeIDs: [UInt32] = []
+
+    func installEventHandler(onPress: @escaping @Sendable (UInt32) -> Void) -> OSStatus {
+        installStatus
+    }
+
+    func registerHotKey(descriptor: HotkeyDescriptor, id: UInt32) -> OSStatus {
+        registerRequests.append(descriptor)
+        let status = registerStatuses.isEmpty ? noErr : registerStatuses.removeFirst()
+        if status == noErr {
+            activeIDs.append(id)
+        }
+        return status
+    }
+
+    func unregisterHotKey(id: UInt32) {
+        activeIDs.removeAll { $0 == id }
+    }
+
+    func removeEventHandler() {
+        activeIDs.removeAll()
+    }
+}
+
+@MainActor
+final class TestLoginItemService: LoginItemServicing {
+    var status: LoginItemController.Status
+    var registerError: Error?
+    var unregisterError: Error?
+    private(set) var registerCount = 0
+    private(set) var unregisterCount = 0
+    private(set) var openSettingsCount = 0
+
+    init(status: LoginItemController.Status = .disabled) {
+        self.status = status
+    }
+
+    func register() throws {
+        registerCount += 1
+        if let registerError {
+            throw registerError
+        }
+        status = .enabled
+    }
+
+    func unregister() throws {
+        unregisterCount += 1
+        if let unregisterError {
+            throw unregisterError
+        }
+        status = .disabled
+    }
+
+    func openSystemSettings() {
+        openSettingsCount += 1
+    }
+}
+
+@MainActor
+final class TestUpdateChecker: UpdateChecking {
+    var canCheckForUpdates = true
+    private(set) var checkCount = 0
+
+    func checkForUpdates() {
+        checkCount += 1
+    }
+}
+
+@MainActor
+func makeKeyEvent(
+    keyCode: UInt16,
+    modifiers: NSEvent.ModifierFlags,
+    isARepeat: Bool = false
+) throws -> NSEvent {
+    try XCTUnwrap(
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: isARepeat,
+            keyCode: keyCode
+        )
+    )
+}
+
+@MainActor
+func requestKeyStatusForAnotherWindow() -> NSWindow {
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
+        styleMask: [.titled],
+        backing: .buffered,
+        defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.makeKeyAndOrderFront(nil)
+    return window
+}
+
+@MainActor
+func waitForDeferredResignKeyDismissal() async throws {
+    await Task.yield()
+    try await Task.sleep(for: .milliseconds(25))
+}
+
+final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    @discardableResult
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }
 

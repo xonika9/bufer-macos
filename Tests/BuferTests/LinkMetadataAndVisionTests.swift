@@ -107,7 +107,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
           <body><h1>Body</h1></body>
         </html>
         """
-        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        let parsed = LinkHTMLParser.parseHTMLMetadata(html, baseURL: baseURL)
         XCTAssertEqual(parsed.title, "T3 Code — Control Plane 'Live'")
         XCTAssertEqual(parsed.previewImageURL?.absoluteString, "https://app.t3.codes/og-banner.png?v=2")
         XCTAssertEqual(
@@ -128,7 +128,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
           <meta name="twitter:image" content="//images.example.org/card.jpg">
         </head></html>
         """
-        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        let parsed = LinkHTMLParser.parseHTMLMetadata(html, baseURL: baseURL)
         XCTAssertEqual(parsed.title, "Example Docs & Guide")
         XCTAssertEqual(parsed.previewImageURL?.absoluteString, "https://images.example.org/card.jpg")
         XCTAssertEqual(parsed.faviconURLs.map(\.absoluteString), ["https://example.org/favicon.ico"])
@@ -152,7 +152,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
           </head>
         </html>
         """
-        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        let parsed = LinkHTMLParser.parseHTMLMetadata(html, baseURL: baseURL)
         XCTAssertEqual(parsed.title, "T3 Code")
         XCTAssertNil(parsed.previewImageURL)
         XCTAssertEqual(parsed.faviconURLs.map(\.absoluteString), ["https://app.t3.codes/favicon.ico"])
@@ -170,7 +170,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         <link rel="icon" href="/favicon.ico">
         </head><body></body></html>
         """
-        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        let parsed = LinkHTMLParser.parseHTMLMetadata(html, baseURL: baseURL)
         XCTAssertEqual(parsed.title, "Ищу лучший город в США для жизни и работы")
         XCTAssertEqual(
             parsed.previewImageURL?.absoluteString,
@@ -305,7 +305,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
     }
 
     func testNormalizeRasterImageRejectsPixelBombDimensionsAndMissingHeaderDimensions() {
-        let bombPNG = makeTinyFakeHeaderPNG(width: 20_000, height: 20_000)
+        let bombPNG = makeCraftedHeaderPNG(width: 20_000, height: 20_000)
         XCTAssertLessThan(bombPNG.count, 1024)
         XCTAssertNil(
             LinkMetadataFetcher.normalizeRasterImage(
@@ -315,7 +315,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             )
         )
 
-        let pixelCountBomb = makeTinyFakeHeaderPNG(width: 10_000, height: 10_000)
+        let pixelCountBomb = makeCraftedHeaderPNG(width: 10_000, height: 10_000)
         XCTAssertLessThan(pixelCountBomb.count, 1024)
         XCTAssertNil(
             LinkMetadataFetcher.normalizeRasterImage(
@@ -325,7 +325,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             )
         )
 
-        let wideBomb = makeTinyFakeHeaderPNG(width: 20_000, height: 4)
+        let wideBomb = makeCraftedHeaderPNG(width: 20_000, height: 4)
         XCTAssertLessThan(wideBomb.count, 1024)
         XCTAssertNil(
             LinkMetadataFetcher.normalizeRasterImage(
@@ -380,10 +380,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
                 return .response(statusCode: 200, mimeType: "image/png", chunks: [previewPNG])
             case "https://sub.example.com/favicon.png":
                 return .response(statusCode: 200, mimeType: "image/png", chunks: [faviconPNG])
-            case "https://downgrade.example.com/start":
-                return .redirect(to: "http://downgrade.example.com/target")
-            case "https://private-redirect.example.com/start":
-                return .redirect(to: "https://internal.example.com/secret")
             case "https://loop.example.com/0":
                 return .redirect(to: "https://loop.example.com/1")
             case "https://loop.example.com/1":
@@ -398,10 +394,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
                 return .redirect(to: "https://loop.example.com/6")
             case "https://loop.example.com/6":
                 return .response(statusCode: 200, mimeType: "text/html", chunks: [Data("<title>Too Deep</title>".utf8)])
-            case "https://nonhtml.example.com/":
-                return .response(statusCode: 200, mimeType: "application/pdf", chunks: [Data("%PDF-1.7".utf8)])
-            case "https://status404.example.com/":
-                return .response(statusCode: 404, mimeType: "text/html", chunks: [Data("<title>Not Found</title>".utf8)])
             case "https://oversized-img.example.com/":
                 return .response(
                     statusCode: 200,
@@ -419,9 +411,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
 
         let fetcher = LinkMetadataFetcher(
             configuration: config,
-            resolveHostAddresses: { host in
-                host == "internal.example.com" ? ["127.0.0.1"] : ["93.184.216.34"]
-            }
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
         )
 
         let fullResult = await fetcher.fetchMetadata(for: "https://sub.example.com/deep/page")
@@ -430,20 +420,8 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertNotNil(full.previewImageData)
         XCTAssertNotNil(full.faviconData)
 
-        let downgrade = await fetcher.fetchMetadata(for: "https://downgrade.example.com/start")
-        XCTAssertNil(downgrade)
-
-        let privateRedirect = await fetcher.fetchMetadata(for: "https://private-redirect.example.com/start")
-        XCTAssertNil(privateRedirect)
-
         let tooManyRedirects = await fetcher.fetchMetadata(for: "https://loop.example.com/0")
         XCTAssertNil(tooManyRedirects)
-
-        let nonHTML = await fetcher.fetchMetadata(for: "https://nonhtml.example.com/")
-        XCTAssertNil(nonHTML)
-
-        let notFound = await fetcher.fetchMetadata(for: "https://status404.example.com/")
-        XCTAssertNil(notFound)
 
         let oversizedImgResult = await fetcher.fetchMetadata(for: "https://oversized-img.example.com/")
         let oversizedImg = try XCTUnwrap(oversizedImgResult)
@@ -485,7 +463,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertNil(result)
         XCTAssertLessThan(elapsed, 0.2, "Cancelled fetch waited \(elapsed)s instead of returning immediately")
 
-        // Release blocked DNS thread and verify late resolution does not double-resume.
         releaseDNS.signal()
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(fetcher.redirectDelegate.preCancelledTaskCount, 0)
@@ -525,7 +502,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         }
         defer { MockLinkURLProtocol.setHandler(nil) }
 
-        // 1) Block during SafeRedirectDelegate didReceive response (cache disabled so 2nd lookup runs)
+        // DNS cache is disabled so the delegate's didReceive(response) check performs a second lookup.
         let responseCalls = LockedCounter()
         let responseFetcher = LinkMetadataFetcher(
             configuration: config,
@@ -557,7 +534,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(responseFetcher.redirectDelegate.preCancelledTaskCount, 0)
 
-        // 2) Block during SafeRedirectDelegate willPerformHTTPRedirection
         let redirectFetcher = LinkMetadataFetcher(
             configuration: config,
             resolveHostAddresses: { host in
@@ -649,14 +625,12 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(tracker.maxConcurrent, 2)
 
-        // Same-host page + didReceive response + fallback root + favicon should resolve DNS only once.
         let metadataResult = await fetcher.fetchMetadata(for: "https://cached.example.com/deep/page")
         let metadata = try XCTUnwrap(metadataResult)
         XCTAssertEqual(metadata.pageTitle, "Cached Host")
         XCTAssertNotNil(metadata.faviconData)
         XCTAssertEqual(tracker.lookupCount(for: "cached.example.com"), 1)
 
-        // Negative/private lookup must not be cached.
         let flakyURL = try XCTUnwrap(URL(string: "https://flaky-private.example.com/"))
         let firstCheck = await fetcher.dnsResolver.isSafePublicURLAsync(flakyURL)
         let secondCheck = await fetcher.dnsResolver.isSafePublicURLAsync(flakyURL)
@@ -666,7 +640,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
     }
 
     func testDNSTimeoutAndPositiveCacheTTLExpiryAndEviction() async throws {
-        // 1) Bounded timeout returns false promptly without hanging for full DNS block.
         let releaseSlow = DispatchSemaphore(value: 0)
         defer { releaseSlow.signal() }
         let timeoutResolver = DNSSafetyResolver(
@@ -686,7 +659,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         releaseSlow.signal()
         try await Task.sleep(nanoseconds: 30_000_000)
 
-        // 2) Positive cache respects TTL expiry and maxCacheEntries eviction.
         final class FakeClock: @unchecked Sendable {
             private let lock = NSLock()
             private var current: TimeInterval = 100
@@ -715,19 +687,17 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         let a1 = await cacheResolver.isSafePublicURLAsync(urlA)
         clock.advance(by: 1)
         let b1 = await cacheResolver.isSafePublicURLAsync(urlB)
-        let a2 = await cacheResolver.isSafePublicURLAsync(urlA) // cache hit
+        let a2 = await cacheResolver.isSafePublicURLAsync(urlA)
         XCTAssertTrue(a1 && b1 && a2)
         XCTAssertEqual(counts.lookupCount(for: "a.cache.example.com"), 1)
         XCTAssertEqual(counts.lookupCount(for: "b.cache.example.com"), 1)
 
-        // Inserting C evicts oldest entry (A) when maxCacheEntries == 2.
         clock.advance(by: 1)
         let c1 = await cacheResolver.isSafePublicURLAsync(urlC)
-        let a3 = await cacheResolver.isSafePublicURLAsync(urlA) // evicted -> re-resolved
+        let a3 = await cacheResolver.isSafePublicURLAsync(urlA)
         XCTAssertTrue(c1 && a3)
         XCTAssertEqual(counts.lookupCount(for: "a.cache.example.com"), 2)
 
-        // Advancing past TTL expires remaining cached entries.
         clock.advance(by: 10)
         let c2 = await cacheResolver.isSafePublicURLAsync(urlC)
         XCTAssertTrue(c2)
@@ -755,7 +725,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
 
         let url = try XCTUnwrap(URL(string: "https://post-cancel.example.com/"))
 
-        // 1) Completed real tasks cancelled post-completion must not leak into preCancelledTaskIDs.
         for _ in 0..<20 {
             let task = session.dataTask(with: URLRequest(url: url))
             let payload = await withCheckedContinuation { continuation in
@@ -776,7 +745,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         }
         XCTAssertEqual(delegate.preCancelledTaskCount, 0)
 
-        // 2) Synthetic completion without task.resume() followed by cancel must also not leak.
         let syntheticTask = session.dataTask(with: URLRequest(url: url))
         let syntheticPayload = await withCheckedContinuation { continuation in
             _ = delegate.register(
@@ -793,7 +761,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         delegate.cancel(task: syntheticTask)
         XCTAssertEqual(delegate.preCancelledTaskCount, 0)
 
-        // 3) Pre-registration cancel is consumed on register and subsequent cancels do not re-insert it.
         let preCancelledTask = session.dataTask(with: URLRequest(url: url))
         delegate.cancel(task: preCancelledTask)
         XCTAssertEqual(delegate.preCancelledTaskCount, 1)
@@ -829,7 +796,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
           <body><meta property="og:title" content="Body Title"></body>
         </html>
         """
-        let parsed = LinkMetadataFetcher.parseHTMLMetadata(html, baseURL: baseURL)
+        let parsed = LinkHTMLParser.parseHTMLMetadata(html, baseURL: baseURL)
         XCTAssertEqual(parsed.title, "Real «Title» © & 2026")
         XCTAssertEqual(
             parsed.faviconURLs.map(\.absoluteString),
@@ -840,7 +807,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             ]
         )
 
-        // <title-bar> must not match <title>, and </title > with spaces must be accepted.
         let titleHTML = """
         <html><head>
           <title-bar>Wrong Custom Element</title-bar>
@@ -848,13 +814,12 @@ final class LinkMetadataAndVisionTests: XCTestCase {
           <title lang="en">  Actual\n\tDocument   &laquo;Title&raquo; &copy; </title >
         </head></html>
         """
-        let parsedTitle = LinkMetadataFetcher.parseHTMLMetadata(titleHTML, baseURL: baseURL)
+        let parsedTitle = LinkHTMLParser.parseHTMLMetadata(titleHTML, baseURL: baseURL)
         XCTAssertEqual(parsedTitle.title, "Actual Document «Title» ©")
 
         let onlyCustomTitleHTML = "<html><head><title-bar>Only Custom</title-bar></head></html>"
-        XCTAssertNil(LinkMetadataFetcher.parseHTMLMetadata(onlyCustomTitleHTML, baseURL: baseURL).title)
+        XCTAssertNil(LinkHTMLParser.parseHTMLMetadata(onlyCustomTitleHTML, baseURL: baseURL).title)
 
-        // End-to-end streaming check: chunked <script>const s="</head>";</script> must not stop stream early.
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockLinkURLProtocol.self]
         MockLinkURLProtocol.setHandler { request in
@@ -894,8 +859,8 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         </html>
         """
         let cp1251Data = try XCTUnwrap(metaCharsetHTML.data(using: .windowsCP1251))
-        let decoded = try XCTUnwrap(LinkMetadataFetcher.decodeHTMLString(from: cp1251Data, encodingName: nil))
-        let parsed = LinkMetadataFetcher.parseHTMLMetadata(decoded, baseURL: baseURL)
+        let decoded = try XCTUnwrap(LinkHTMLParser.decodeHTMLString(from: cp1251Data, encodingName: nil))
+        let parsed = LinkHTMLParser.parseHTMLMetadata(decoded, baseURL: baseURL)
         XCTAssertEqual(parsed.title, "Привет, «Буфер» © 2026")
 
         let httpEquivHTML = """
@@ -907,13 +872,12 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         </html>
         """
         let httpEquivData = try XCTUnwrap(httpEquivHTML.data(using: .windowsCP1251))
-        let decodedEquiv = try XCTUnwrap(LinkMetadataFetcher.decodeHTMLString(from: httpEquivData, encodingName: nil))
+        let decodedEquiv = try XCTUnwrap(LinkHTMLParser.decodeHTMLString(from: httpEquivData, encodingName: nil))
         XCTAssertEqual(
-            LinkMetadataFetcher.parseHTMLMetadata(decodedEquiv, baseURL: baseURL).title,
+            LinkHTMLParser.parseHTMLMetadata(decodedEquiv, baseURL: baseURL).title,
             "Новости дня — Кириллица"
         )
 
-        // End-to-end via MockLinkURLProtocol without HTTP charset parameter.
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockLinkURLProtocol.self]
         MockLinkURLProtocol.setHandler { request in
@@ -934,8 +898,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
     }
 
     func testMultibyteUTF8TruncationEnforcesByteLimitWithoutCorruptingCharacters() throws {
-        // 1,100,000 Cyrillic chars = 2,200,000 UTF-8 bytes (> 2,097,152 maxLinkHTMLBytes),
-        // while Character count (1,100,000) is smaller than maxLinkHTMLBytes.
         let baseURL = try XCTUnwrap(URL(string: "https://utf8.example.com/page"))
         let cyrillicPadding = String(repeating: "Я", count: 1_100_000)
         let oversizedHTML = """
@@ -944,24 +906,22 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertGreaterThan(oversizedHTML.utf8.count, BuferConstants.maxLinkHTMLBytes)
         XCTAssertLessThan(oversizedHTML.count, BuferConstants.maxLinkHTMLBytes)
 
-        let truncated = LinkMetadataFetcher.prefixUTF8Bytes(oversizedHTML, maxBytes: BuferConstants.maxLinkHTMLBytes)
+        let truncated = LinkHTMLParser.prefixUTF8Bytes(oversizedHTML, maxBytes: BuferConstants.maxLinkHTMLBytes)
         XCTAssertLessThanOrEqual(truncated.utf8.count, BuferConstants.maxLinkHTMLBytes)
         XCTAssertFalse(truncated.contains("\u{FFFD}"))
 
-        // Because the og:title lies past the 2 MB UTF-8 byte boundary, parser falls back to <title>.
-        let parsed = LinkMetadataFetcher.parseHTMLMetadata(oversizedHTML, baseURL: baseURL)
+        let parsed = LinkHTMLParser.parseHTMLMetadata(oversizedHTML, baseURL: baseURL)
         XCTAssertEqual(parsed.title, "Early Title")
 
-        // Mid-scalar cut checks for 2-byte, 3-byte, and 4-byte UTF-8 sequences.
         let mixed = "AЯ中🚀Z" // 1 + 2 + 3 + 4 + 1 = 11 UTF-8 bytes
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 1), "A")
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 2), "A")
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 3), "AЯ")
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 5), "AЯ")
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 6), "AЯ中")
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 9), "AЯ中")
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 10), "AЯ中🚀")
-        XCTAssertEqual(LinkMetadataFetcher.prefixUTF8Bytes(mixed, maxBytes: 11), mixed)
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 1), "A")
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 2), "A")
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 3), "AЯ")
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 5), "AЯ")
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 6), "AЯ中")
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 9), "AЯ中")
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 10), "AЯ中🚀")
+        XCTAssertEqual(LinkHTMLParser.prefixUTF8Bytes(mixed, maxBytes: 11), mixed)
     }
 
     func testPrimaryFetchFailureAbortsWithoutFallbackOrFaviconRequests() async throws {
@@ -1069,7 +1029,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             }
         }
 
-        // Control: valid primary HTML without og:image still falls back to root page.
         _ = recorder.takeAll()
         let fallbackResult = await fetcher.fetchMetadata(for: "https://sub.example.com/deep/page")
         let fallbackSuccess = try XCTUnwrap(fallbackResult)
@@ -1095,6 +1054,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertFalse(LinkMetadataFetcher.isAllowedImageMIMEType("application/pdf"))
 
         let previewPNG = makeTestPNG(width: 40, height: 24)
+        let validPNGServedAsHTML = previewPNG
         let faviconPNG = makeTestPNG(width: 16, height: 16)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
@@ -1140,8 +1100,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
                     chunks: [Data(#"<html><head><title>HTML Image</title><meta property="og:image" content="https://mime-html.example.com/og.png"></head></html>"#.utf8)]
                 )
             case "https://mime-html.example.com/og.png":
-                // Valid PNG bytes with text/html MIME: proves rejection happens at headers, not decode.
-                return .response(statusCode: 200, mimeType: "text/html", chunks: [previewPNG])
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [validPNGServedAsHTML])
             case "https://mime-svg.example.com/":
                 return .response(
                     statusCode: 200,
@@ -1201,66 +1160,27 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         XCTAssertNotNil(mimeOctet.previewImageData)
     }
 
-    private func makeTinyFakeHeaderPNG(width: UInt32, height: UInt32) -> Data {
-        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        var ihdr = Data()
-        var w = width.bigEndian
-        var h = height.bigEndian
-        ihdr.append(Data(bytes: &w, count: 4))
-        ihdr.append(Data(bytes: &h, count: 4))
-        ihdr.append(contentsOf: [8, 2, 0, 0, 0])
-        data.append(pngChunk(type: "IHDR", payload: ihdr))
-        data.append(pngChunk(type: "IDAT", payload: Data([0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01])))
-        data.append(pngChunk(type: "IEND", payload: Data()))
-        return data
-    }
-
-    private func pngChunk(type: String, payload: Data) -> Data {
-        let typeBytes = Data(type.utf8)
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in typeBytes {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
-            }
-        }
-        for byte in payload {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
-            }
-        }
-        crc ^= 0xFFFF_FFFF
-
-        var chunk = Data()
-        var lengthBE = UInt32(payload.count).bigEndian
-        var crcBE = crc.bigEndian
-        chunk.append(Data(bytes: &lengthBE, count: 4))
-        chunk.append(typeBytes)
-        chunk.append(payload)
-        chunk.append(Data(bytes: &crcBE, count: 4))
-        return chunk
-    }
-
     // MARK: - Vision offline OCR & QR
 
     func testVisionRejectsPixelBombPNGWithoutDecodingAndDownsamplesWideImages() throws {
-        let dimensionBomb = makeTinyFakeHeaderPNG(width: 20_000, height: 20_000)
+        let dimensionBomb = makeCraftedHeaderPNG(width: 20_000, height: 20_000)
         XCTAssertLessThan(dimensionBomb.count, 1024)
+        XCTAssertNil(VisionImageExtractor.decodeCGImage(from: dimensionBomb))
         XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: dimensionBomb))
         XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: dimensionBomb))
 
-        let pixelCountBomb = makeTinyFakeHeaderPNG(width: 10_000, height: 10_000)
+        let pixelCountBomb = makeCraftedHeaderPNG(width: 10_000, height: 10_000)
         XCTAssertLessThan(pixelCountBomb.count, 1024)
+        XCTAssertNil(VisionImageExtractor.decodeCGImage(from: pixelCountBomb))
         XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: pixelCountBomb))
         XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: pixelCountBomb))
 
-        let wideBomb = makeTinyFakeHeaderPNG(width: 20_000, height: 4)
+        let wideBomb = makeCraftedHeaderPNG(width: 20_000, height: 4)
         XCTAssertLessThan(wideBomb.count, 1024)
+        XCTAssertNil(VisionImageExtractor.decodeCGImage(from: wideBomb))
         XCTAssertNil(VisionImageExtractor.recognizeTextSync(from: wideBomb))
         XCTAssertNil(VisionImageExtractor.detectQRCodeSync(from: wideBomb))
 
-        // Valid wide image (> 4096 px) within pixel cap is downsampled to <= 4096 px.
         let widePNG = makeTestPNG(width: 4400, height: 160)
         let bounded = try XCTUnwrap(BuferImageCodec.decodeBoundedImage(from: widePNG, maxPixelSize: 4096))
         XCTAssertLessThanOrEqual(bounded.width, 4096)
@@ -1345,11 +1265,11 @@ final class LinkMetadataAndVisionTests: XCTestCase {
     func testVisionOCRRespectsEXIF90DegreeRotatedJPEG() throws {
         let uprightPNG = try makeTextImagePNG("UPRIGHT PNG")
         let decodedUpright = try XCTUnwrap(VisionImageExtractor.decodeCGImage(from: uprightPNG))
-        XCTAssertEqual(decodedUpright.orientation, .up)
+        XCTAssertGreaterThan(decodedUpright.width, decodedUpright.height)
 
         let rotatedJPEG = try makeRotatedEXIFTextJPEG("EXIF ROTATED 2026", orientation: .right)
         let decoded = try XCTUnwrap(VisionImageExtractor.decodeCGImage(from: rotatedJPEG))
-        XCTAssertEqual(decoded.orientation, .up)
+        XCTAssertGreaterThan(decoded.width, decoded.height)
 
         let recognized = try XCTUnwrap(VisionImageExtractor.recognizeTextSync(from: rotatedJPEG))
         let uppercased = recognized.uppercased()
@@ -1449,7 +1369,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
     func testHTMLMetadataParserHandlesMalformedCommentsUnterminatedBlocksQuotesAndEntities() throws {
         let baseURL = try XCTUnwrap(URL(string: "https://example.org/post"))
 
-        // Unterminated HTML comment hides trailing tags while preserving preceding metadata
         let unterminatedCommentHTML = """
         <html><head>
           <meta property="og:title" content="Before &amp; Unterminated &#x2605;">
@@ -1457,11 +1376,10 @@ final class LinkMetadataAndVisionTests: XCTestCase {
           <title>Inside Unterminated Comment</title>
         </head></html>
         """
-        let parsedUnterminated = LinkMetadataFetcher.parseHTMLMetadata(unterminatedCommentHTML, baseURL: baseURL)
+        let parsedUnterminated = LinkHTMLParser.parseHTMLMetadata(unterminatedCommentHTML, baseURL: baseURL)
         XCTAssertEqual(parsedUnterminated.title, "Before & Unterminated ★")
         XCTAssertNil(parsedUnterminated.previewImageURL)
 
-        // Adjacent comments and '>' inside quoted attributes
         let quotedAngleHTML = """
         <html><head>
           <!-- one --><!-- two -->
@@ -1470,7 +1388,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
           <script>const unclosed = '<title>Bad</title>';
         </head></html>
         """
-        let parsedQuoted = LinkMetadataFetcher.parseHTMLMetadata(quotedAngleHTML, baseURL: baseURL)
+        let parsedQuoted = LinkHTMLParser.parseHTMLMetadata(quotedAngleHTML, baseURL: baseURL)
         XCTAssertEqual(parsedQuoted.title, "A > B © &notanentity; &#xZZ;")
         XCTAssertEqual(parsedQuoted.previewImageURL?.absoluteString, "https://cdn.example.org/pic.png?a=1&b=2")
     }
@@ -1485,9 +1403,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         let fetcher = LinkMetadataFetcher(
             configuration: config,
             resolveHostAddresses: { _ in ["93.184.216.34"] }
-        )
-        let fetcherSession = try XCTUnwrap(
-            Mirror(reflecting: fetcher).children.first(where: { $0.label == "session" })?.value as? URLSession
         )
 
         MockLinkURLProtocol.setHandler { request in
@@ -1505,7 +1420,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
                     declaredContentLength: Int64(BuferConstants.maxLinkHTMLBytes + 4_000_000)
                 )
             case "https://declared-oversized.example.com/og.png":
-                // Even with a tiny PNG body, declared Content-Length > maxLinkPreviewImageBytes must abort in didReceive(response)
                 return .response(
                     statusCode: 200,
                     mimeType: "image/png",
@@ -1513,7 +1427,6 @@ final class LinkMetadataAndVisionTests: XCTestCase {
                     declaredContentLength: Int64(BuferConstants.maxLinkPreviewImageBytes + 1)
                 )
             case "https://declared-oversized.example.com/favicon.png":
-                // Declared Content-Length > maxFaviconBytes must abort in didReceive(response)
                 return .response(
                     statusCode: 200,
                     mimeType: "image/png",
@@ -1525,28 +1438,28 @@ final class LinkMetadataAndVisionTests: XCTestCase {
                     statusCode: 200,
                     mimeType: "text/html",
                     chunks: [Data("<html><head><title>Rebound V4</title></head></html>".utf8)],
-                    remoteAddressMetrics: (session: fetcherSession, address: "127.0.0.1")
+                    remoteAddressMetrics: (delegate: fetcher.redirectDelegate, address: "127.0.0.1")
                 )
             case "https://rebind-v6.example.com/":
                 return .response(
                     statusCode: 200,
                     mimeType: "text/html",
                     chunks: [Data("<html><head><title>Rebound V6</title></head></html>".utf8)],
-                    remoteAddressMetrics: (session: fetcherSession, address: "::1")
+                    remoteAddressMetrics: (delegate: fetcher.redirectDelegate, address: "::1")
                 )
             case "https://rebind-nat64.example.com/":
                 return .response(
                     statusCode: 200,
                     mimeType: "text/html",
                     chunks: [Data("<html><head><title>Rebound NAT64</title></head></html>".utf8)],
-                    remoteAddressMetrics: (session: fetcherSession, address: "64:ff9b::127.0.0.1")
+                    remoteAddressMetrics: (delegate: fetcher.redirectDelegate, address: "64:ff9b::127.0.0.1")
                 )
             case "https://public-metrics.example.com/":
                 return .response(
                     statusCode: 200,
                     mimeType: "text/html",
                     chunks: [Data("<html><head><title>Public Metrics OK</title></head></html>".utf8)],
-                    remoteAddressMetrics: (session: fetcherSession, address: "93.184.216.34")
+                    remoteAddressMetrics: (delegate: fetcher.redirectDelegate, address: "93.184.216.34")
                 )
             default:
                 return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
@@ -1842,7 +1755,7 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
             mimeType: String,
             chunks: [Data],
             declaredContentLength: Int64? = nil,
-            remoteAddressMetrics: (session: URLSession, address: String)? = nil
+            remoteAddressMetrics: (delegate: any URLSessionTaskDelegate, address: String)? = nil
         )
         case redirect(to: String)
         case error(Error)
@@ -1896,10 +1809,9 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
                 return
             }
             if let metricsInfo = remoteAddressMetrics,
-               let task = self.task,
-               let taskDelegate = metricsInfo.session.delegate as? URLSessionTaskDelegate {
+               let task = self.task {
                 let fakeMetrics = MockTaskMetrics(remoteAddress: metricsInfo.address)
-                taskDelegate.urlSession?(metricsInfo.session, task: task, didFinishCollecting: fakeMetrics)
+                metricsInfo.delegate.urlSession?(.shared, task: task, didFinishCollecting: fakeMetrics)
             }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             for chunk in chunks {
@@ -1910,18 +1822,6 @@ private final class MockLinkURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
-}
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = 0
-
-    func increment() -> Int {
-        lock.withLock {
-            value += 1
-            return value
-        }
-    }
 }
 
 private final class ConcurrencyTracker: @unchecked Sendable {

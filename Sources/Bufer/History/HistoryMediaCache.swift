@@ -5,6 +5,51 @@ import Foundation
 import ImageIO
 
 @MainActor
+private final class TrackedImageCache {
+    private let cache = NSCache<NSUUID, NSImage>()
+    private var trackedIDs: Set<UUID> = []
+
+    init(countLimit: Int, totalCostLimit: Int) {
+        cache.countLimit = countLimit
+        cache.totalCostLimit = totalCostLimit
+    }
+
+    var totalCostLimit: Int {
+        cache.totalCostLimit
+    }
+
+    var liveCount: Int {
+        trackedIDs.count(where: { image(for: $0) != nil })
+    }
+
+    func image(for id: UUID) -> NSImage? {
+        cache.object(forKey: id as NSUUID)
+    }
+
+    func insert(_ image: NSImage, for id: UUID, cost: Int) {
+        cache.setObject(image, forKey: id as NSUUID, cost: cost)
+        trackedIDs.insert(id)
+    }
+
+    func remove(_ id: UUID) {
+        cache.removeObject(forKey: id as NSUUID)
+        trackedIDs.remove(id)
+    }
+
+    func prune(keeping validIDs: Set<UUID>) {
+        for id in trackedIDs where !validIDs.contains(id) {
+            cache.removeObject(forKey: id as NSUUID)
+        }
+        trackedIDs.formIntersection(validIDs)
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+        trackedIDs.removeAll()
+    }
+}
+
+@MainActor
 final class HistoryMediaCache {
     private static let maxFilePreviewDimension = 1600
 
@@ -22,40 +67,14 @@ final class HistoryMediaCache {
     static let defaultLinkFaviconTotalCostLimit = 2 * 1024 * 1024
     static let fallbackThumbnailMaxPixelSize = 64
 
-    private static let maxSourceImageDimension = 16_384
-    private static let maxSourceImagePixels = 64_000_000
-
     private let store: HistoryStore
 
-    private let thumbnailCache = NSCache<NSUUID, NSImage>()
-    private var thumbnailCacheKeys: Set<UUID> = []
-    private let fullImageCache: NSCache<NSUUID, NSImage> = {
-        let cache = NSCache<NSUUID, NSImage>()
-        cache.countLimit = 8
-        cache.totalCostLimit = 64 * 1024 * 1024
-        return cache
-    }()
-    private var fullImageCacheKeys: Set<UUID> = []
-
-    private let linkPreviewImageCache: NSCache<NSUUID, NSImage> = {
-        let cache = NSCache<NSUUID, NSImage>()
-        cache.countLimit = 12
-        cache.totalCostLimit = 32 * 1024 * 1024
-        return cache
-    }()
-    private var linkPreviewImageCacheKeys: Set<UUID> = []
-
-    private let fileImagePreviewCache: NSCache<NSUUID, NSImage> = {
-        let cache = NSCache<NSUUID, NSImage>()
-        cache.countLimit = 4
-        cache.totalCostLimit = 32 * 1024 * 1024
-        return cache
-    }()
-    private var fileImagePreviewCacheKeys: Set<UUID> = []
+    private let thumbnailCache: TrackedImageCache
+    private let fullImageCache = TrackedImageCache(countLimit: 8, totalCostLimit: 64 * 1024 * 1024)
+    private let linkPreviewImageCache = TrackedImageCache(countLimit: 12, totalCostLimit: 32 * 1024 * 1024)
+    private let fileImagePreviewCache = TrackedImageCache(countLimit: 4, totalCostLimit: 32 * 1024 * 1024)
     private var missingFileImagePreviewIDs: Set<UUID> = []
-
-    private let linkFaviconCache = NSCache<NSUUID, NSImage>()
-    private var linkFaviconCacheKeys: Set<UUID> = []
+    private let linkFaviconCache: TrackedImageCache
     private var appIconCache: [String: NSImage?] = [:]
     private var fileIconCache: [String: NSImage?] = [:]
     private var fileTextPreviewCache: [UUID: String?] = [:]
@@ -69,22 +88,26 @@ final class HistoryMediaCache {
         linkFaviconTotalCostLimit: Int = defaultLinkFaviconTotalCostLimit
     ) {
         self.store = store
-        thumbnailCache.countLimit = thumbnailCountLimit
-        thumbnailCache.totalCostLimit = thumbnailTotalCostLimit
-        linkFaviconCache.countLimit = linkFaviconCountLimit
-        linkFaviconCache.totalCostLimit = linkFaviconTotalCostLimit
+        thumbnailCache = TrackedImageCache(
+            countLimit: thumbnailCountLimit,
+            totalCostLimit: thumbnailTotalCostLimit
+        )
+        linkFaviconCache = TrackedImageCache(
+            countLimit: linkFaviconCountLimit,
+            totalCostLimit: linkFaviconTotalCostLimit
+        )
     }
 
     var cachedThumbnailCount: Int {
-        thumbnailCacheKeys.count(where: { thumbnailCache.object(forKey: $0 as NSUUID) != nil })
+        thumbnailCache.liveCount
     }
 
     var cachedFaviconCount: Int {
-        linkFaviconCacheKeys.count(where: { linkFaviconCache.object(forKey: $0 as NSUUID) != nil })
+        linkFaviconCache.liveCount
     }
 
     var cachedImageCount: Int {
-        fullImageCacheKeys.count(where: { fullImageCache.object(forKey: $0 as NSUUID) != nil })
+        fullImageCache.liveCount
     }
 
     func prune(
@@ -112,55 +135,29 @@ final class HistoryMediaCache {
         appIconCache = appIconCache.filter { validBundleIDs.contains($0.key) }
         fileIconCache = fileIconCache.filter { validFilePaths.contains($0.key) }
 
-        for id in thumbnailCacheKeys where !validIDs.contains(id) {
-            thumbnailCache.removeObject(forKey: id as NSUUID)
-        }
-        thumbnailCacheKeys.formIntersection(validIDs)
-
-        for id in linkFaviconCacheKeys where !validIDs.contains(id) {
-            linkFaviconCache.removeObject(forKey: id as NSUUID)
-        }
-        linkFaviconCacheKeys.formIntersection(validIDs)
-
-        for id in fullImageCacheKeys where !validIDs.contains(id) {
-            fullImageCache.removeObject(forKey: id as NSUUID)
-        }
-        fullImageCacheKeys.formIntersection(validIDs)
-
-        for id in linkPreviewImageCacheKeys where !validIDs.contains(id) {
-            linkPreviewImageCache.removeObject(forKey: id as NSUUID)
-        }
-        linkPreviewImageCacheKeys.formIntersection(validIDs)
-
-        for id in fileImagePreviewCacheKeys where !validIDs.contains(id) {
-            fileImagePreviewCache.removeObject(forKey: id as NSUUID)
-        }
-        fileImagePreviewCacheKeys.formIntersection(validIDs)
+        thumbnailCache.prune(keeping: validIDs)
+        linkFaviconCache.prune(keeping: validIDs)
+        fullImageCache.prune(keeping: validIDs)
+        linkPreviewImageCache.prune(keeping: validIDs)
+        fileImagePreviewCache.prune(keeping: validIDs)
         missingFileImagePreviewIDs.formIntersection(validIDs)
     }
 
     func invalidateLinkMetadata(for id: UUID) {
-        linkPreviewImageCache.removeObject(forKey: id as NSUUID)
-        linkPreviewImageCacheKeys.remove(id)
-        linkFaviconCache.removeObject(forKey: id as NSUUID)
-        linkFaviconCacheKeys.remove(id)
+        linkPreviewImageCache.remove(id)
+        linkFaviconCache.remove(id)
     }
 
     func releaseLargeImages() {
-        fullImageCache.removeAllObjects()
-        fullImageCacheKeys.removeAll()
-        linkPreviewImageCache.removeAllObjects()
-        linkPreviewImageCacheKeys.removeAll()
-        fileImagePreviewCache.removeAllObjects()
-        fileImagePreviewCacheKeys.removeAll()
+        fullImageCache.removeAll()
+        linkPreviewImageCache.removeAll()
+        fileImagePreviewCache.removeAll()
         missingFileImagePreviewIDs.removeAll()
     }
 
     func clearAll() {
-        thumbnailCache.removeAllObjects()
-        thumbnailCacheKeys.removeAll()
-        linkFaviconCache.removeAllObjects()
-        linkFaviconCacheKeys.removeAll()
+        thumbnailCache.removeAll()
+        linkFaviconCache.removeAll()
         fileTextPreviewCache.removeAll()
         releaseLargeImages()
         appIconCache.removeAll()
@@ -171,8 +168,7 @@ final class HistoryMediaCache {
         guard item.linkMetadata?.previewImageFilename != nil else {
             return nil
         }
-        let key = item.id as NSUUID
-        if let cached = linkPreviewImageCache.object(forKey: key) {
+        if let cached = linkPreviewImageCache.image(for: item.id) {
             return cached
         }
         guard let data = store.readLinkPreviewImageData(for: item),
@@ -180,8 +176,7 @@ final class HistoryMediaCache {
             return nil
         }
         let cost = Self.decodedByteCost(from: data, fallbackImage: image)
-        linkPreviewImageCache.setObject(image, forKey: key, cost: cost)
-        linkPreviewImageCacheKeys.insert(item.id)
+        linkPreviewImageCache.insert(image, for: item.id, cost: cost)
         return image
     }
 
@@ -189,8 +184,7 @@ final class HistoryMediaCache {
         guard item.linkMetadata?.faviconFilename != nil else {
             return nil
         }
-        let key = item.id as NSUUID
-        if let cached = linkFaviconCache.object(forKey: key) {
+        if let cached = linkFaviconCache.image(for: item.id) {
             return cached
         }
         guard let data = store.readLinkFaviconData(for: item),
@@ -198,21 +192,18 @@ final class HistoryMediaCache {
             return nil
         }
         let cost = Self.decodedByteCost(from: data, fallbackImage: image)
-        linkFaviconCache.setObject(image, forKey: key, cost: cost)
-        linkFaviconCacheKeys.insert(item.id)
+        linkFaviconCache.insert(image, for: item.id, cost: cost)
         return image
     }
 
     func thumbnailImage(for item: ClipboardItem) -> NSImage? {
-        let key = item.id as NSUUID
-        if let cached = thumbnailCache.object(forKey: key) {
+        if let cached = thumbnailCache.image(for: item.id) {
             return cached
         }
         if let thumbnailData = store.readThumbnailData(for: item),
            let image = NSImage(data: thumbnailData) {
             let cost = Self.decodedByteCost(from: thumbnailData, fallbackImage: image)
-            thumbnailCache.setObject(image, forKey: key, cost: cost)
-            thumbnailCacheKeys.insert(item.id)
+            thumbnailCache.insert(image, for: item.id, cost: cost)
             return image
         }
         guard let imageData = store.readImageData(for: item),
@@ -222,22 +213,20 @@ final class HistoryMediaCache {
               ) else {
             return nil
         }
-        thumbnailCache.setObject(fallback.image, forKey: key, cost: fallback.cost)
-        thumbnailCacheKeys.insert(item.id)
+        thumbnailCache.insert(fallback.image, for: item.id, cost: fallback.cost)
         return fallback.image
     }
 
     func fullImage(for item: ClipboardItem) -> NSImage? {
-        let key = item.id as NSUUID
-        if let cached = fullImageCache.object(forKey: key) {
+        if let cached = fullImageCache.image(for: item.id) {
             return cached
         }
         guard let data = store.readImageData(for: item), let image = NSImage(data: data) else {
             return nil
         }
         let cost = Self.decodedByteCost(from: data, fallbackImage: image)
-        fullImageCache.setObject(image, forKey: key, cost: cost)
-        fullImageCacheKeys.insert(item.id)
+        // `NSCache` evicts an entry immediately when its cost alone exceeds the total limit.
+        fullImageCache.insert(image, for: item.id, cost: min(cost, fullImageCache.totalCostLimit))
         return image
     }
 
@@ -245,8 +234,7 @@ final class HistoryMediaCache {
         guard item.type == .file, let first = item.files.first else {
             return nil
         }
-        let key = item.id as NSUUID
-        if let cached = fileImagePreviewCache.object(forKey: key) {
+        if let cached = fileImagePreviewCache.image(for: item.id) {
             return cached
         }
         if missingFileImagePreviewIDs.contains(item.id) {
@@ -256,8 +244,7 @@ final class HistoryMediaCache {
             missingFileImagePreviewIDs.insert(item.id)
             return nil
         }
-        fileImagePreviewCache.setObject(image, forKey: key, cost: Self.decodedByteCost(of: image))
-        fileImagePreviewCacheKeys.insert(item.id)
+        fileImagePreviewCache.insert(image, for: item.id, cost: Self.decodedByteCost(of: image))
         return image
     }
 
@@ -363,14 +350,10 @@ final class HistoryMediaCache {
             kCGImageSourceShouldCache: false
         ]
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              width > 0,
-              height > 0 else {
+              let header = BuferImageCodec.validateHeader(of: source, maxDimension: .max, maxPixels: .max) else {
             return nil
         }
-        return (width, height)
+        return (header.pixelWidth, header.pixelHeight)
     }
 
     private static func downsampledThumbnailImage(
@@ -384,14 +367,7 @@ final class HistoryMediaCache {
             kCGImageSourceShouldCache: false
         ]
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let rawWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let rawHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              rawWidth > 0,
-              rawHeight > 0,
-              rawWidth <= maxSourceImageDimension,
-              rawHeight <= maxSourceImageDimension,
-              Int64(rawWidth) * Int64(rawHeight) <= Int64(maxSourceImagePixels) else {
+              BuferImageCodec.validateHeader(of: source) != nil else {
             return nil
         }
 
@@ -523,7 +499,6 @@ final class HistoryMediaCache {
         return trimmed.isEmpty ? nil : decoded
     }
 
-    /// Trims an incomplete trailing multibyte UTF-8 sequence created by a fixed byte cutoff.
     private static func utf8SafePrefixLength(in bytes: [UInt8], count: Int) -> Int {
         guard count > 0 else { return 0 }
         var index = count - 1

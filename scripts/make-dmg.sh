@@ -11,23 +11,24 @@ require_matching_host_version
 require_packaged_app_version "$app_path"
 BUFER_SMOKE_STATIC_ONLY=1 "$release_repo_root/scripts/smoke-test-app.sh" "$app_path"
 
-release_dir_check=$release_dir
-while [[ "$release_dir_check" == */ && "$release_dir_check" != "/" ]]; do
-  release_dir_check=${release_dir_check%/}
-done
-[[ -n "$release_dir_check" ]] || release_dir_check=/
+require_writable_dmg_path() {
+  if [[ -L "$dmg_path" ]]; then
+    fail "Refusing to overwrite symlinked disk image path: $dmg_path"
+  fi
+  if [[ -e "$dmg_path" && ! -f "$dmg_path" ]]; then
+    fail "Refusing to overwrite non-file disk image path: $dmg_path"
+  fi
+}
+
+strip_trailing_slashes "$release_dir"
+release_dir_check=$REPLY
 if [[ -L "$release_dir_check" ]]; then
   fail "Refusing to write disk image into symlinked release directory: $release_dir"
 fi
 if [[ -e "$release_dir_check" && ! -d "$release_dir_check" ]]; then
   fail "Refusing to write disk image into non-directory release path: $release_dir"
 fi
-if [[ -L "$dmg_path" ]]; then
-  fail "Refusing to overwrite symlinked disk image path: $dmg_path"
-fi
-if [[ -e "$dmg_path" && ! -f "$dmg_path" ]]; then
-  fail "Refusing to overwrite non-file disk image path: $dmg_path"
-fi
+require_writable_dmg_path
 
 staging_root=$(mktemp -d "${TMPDIR:-/tmp}/bufer-dmg.XXXXXX")
 cleanup() {
@@ -45,9 +46,6 @@ install -d "$content_dir"
 ditto "$app_path" "$content_dir/Bufer.app"
 ln -s /Applications "$content_dir/Applications"
 
-# ULMO is the LZMA-compressed UDIF format: the image stays a plain mountable
-# volume, but compresses noticeably better than UDZO's zlib. LZMA images mount
-# on macOS 10.15 and newer; the application itself already requires macOS 26.
 hdiutil_max_attempts=3
 hdiutil_attempt=1
 while true; do
@@ -76,12 +74,7 @@ done
 hdiutil verify -quiet "$staged_dmg"
 
 install -d "$release_dir"
-if [[ -L "$dmg_path" ]]; then
-  fail "Refusing to overwrite symlinked disk image path: $dmg_path"
-fi
-if [[ -e "$dmg_path" && ! -f "$dmg_path" ]]; then
-  fail "Refusing to overwrite non-file disk image path: $dmg_path"
-fi
+require_writable_dmg_path
 mv -f "$staged_dmg" "$dmg_path"
 
 print "Built $dmg_path"

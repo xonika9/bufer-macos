@@ -157,7 +157,7 @@ struct ClipboardHistoryView: View {
                 SingleLineSearchField(
                     text: Binding(
                         get: { model.searchQuery },
-                        set: { model.searchQuery = HistoryViewModel.sanitizeSingleLineQuery($0) }
+                        set: { model.searchQuery = $0 }
                     ),
                     placeholder: appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…"),
                     fontSize: 17,
@@ -353,14 +353,12 @@ struct ClipboardHistoryView: View {
     }
 
     private func sectionView(_ section: HistorySection) -> some View {
-        let offset = model.sectionStartOffset(for: section.id)
-        return Section {
-            ForEach(Array(section.items.enumerated()), id: \.element.id) { localIndex, item in
-                let index = offset + localIndex
+        Section {
+            ForEach(section.items) { item in
                 EntryRowView(
                     item: item,
                     isSelected: model.selectedItemID == item.id,
-                    index: index,
+                    index: model.flatItemIndexByID[item.id] ?? 0,
                     thumbnail: item.type == .image ? model.thumbnailImage(for: item) : nil,
                     favicon: item.type == .link ? model.linkFavicon(for: item) : nil,
                     fileIcon: item.type == .file ? model.fileIcon(for: item) : nil,

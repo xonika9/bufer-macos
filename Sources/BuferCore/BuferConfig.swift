@@ -92,17 +92,7 @@ public struct BuferConfig: Codable, Sendable, Equatable {
     public var panelOrigin: PanelOrigin?
     public var fetchLinkPreviews: Bool
 
-    public static let `default` = BuferConfig(
-        schemaVersion: currentSchemaVersion,
-        isTrackingPaused: false,
-        hotkey: .default,
-        historyLimit: .defaultValue,
-        retentionPeriod: .defaultValue,
-        excludedApps: defaultExcludedApps,
-        appearanceMode: .system,
-        panelOrigin: nil,
-        fetchLinkPreviews: true
-    )
+    public static let `default` = BuferConfig()
 
     public init(
         schemaVersion: Int = BuferConfig.currentSchemaVersion,
@@ -206,6 +196,10 @@ public final class BuferConfigStore: @unchecked Sendable {
         case missing
         case corruptPreserved
         case unreadable
+
+        public var isDegraded: Bool {
+            self == .corruptPreserved || self == .unreadable
+        }
     }
 
     public struct LoadResult: Equatable, Sendable {
@@ -213,7 +207,7 @@ public final class BuferConfigStore: @unchecked Sendable {
         public let status: LoadStatus
 
         public var isDegraded: Bool {
-            status == .corruptPreserved || status == .unreadable
+            status.isDegraded
         }
 
         public init(config: BuferConfig, status: LoadStatus) {

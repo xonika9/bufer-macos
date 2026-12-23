@@ -149,20 +149,6 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(manager.state, .registered(.default))
     }
 
-    func testWakeFailureClearsActiveRegistration() throws {
-        let spy = HotkeyRegistrarSpy()
-        let manager = makeManager(registrar: spy)
-        manager.register(.default)
-        let oldID = try XCTUnwrap(spy.registerRequests.first?.id)
-
-        spy.registerStatuses = [OSStatus(-9878)]
-        manager.handleWake()
-        XCTAssertEqual(manager.state, .conflict(.default))
-        XCTAssertNil(manager.activeDescriptor)
-        XCTAssertTrue(spy.activeIDs.isEmpty)
-        XCTAssertEqual(spy.unregisterRequests, [oldID])
-    }
-
     func testWakePreservesPendingConflictForOtherDescriptor() throws {
         let spy = HotkeyRegistrarSpy()
         let manager = makeManager(registrar: spy)
@@ -305,15 +291,18 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(spy.activeIDs.count, 1)
     }
 
-    func testWakeConflictDoesNotAutoRetryAndRecoversOnNextWake() async throws {
+    func testWakeConflictClearsRegistrationWithoutAutoRetryAndRecoversOnNextWake() async throws {
         let spy = HotkeyRegistrarSpy()
         let manager = makeManager(registrar: spy, wakeRetryDelay: .milliseconds(10))
         manager.register(.default)
+        let oldID = try XCTUnwrap(spy.registerRequests.first?.id)
 
         spy.registerStatuses = [OSStatus(-9878), noErr]
         manager.handleWake()
         XCTAssertEqual(manager.state, .conflict(.default))
         XCTAssertNil(manager.activeDescriptor)
+        XCTAssertTrue(spy.activeIDs.isEmpty)
+        XCTAssertEqual(spy.unregisterRequests, [oldID])
 
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(spy.registerRequests.count, 2)
@@ -329,23 +318,19 @@ final class HotkeyManagerTests: XCTestCase {
 
     func testHotkeyDescriptorDisplayNamesIncludeFunctionNavigationAndKeypadKeys() throws {
         let expectedKeys: [(UInt32, String)] = [
-            // Function keys F1-F20
             (0x7A, "F1"), (0x78, "F2"), (0x63, "F3"), (0x76, "F4"),
             (0x60, "F5"), (0x61, "F6"), (0x62, "F7"), (0x64, "F8"),
             (0x65, "F9"), (0x6D, "F10"), (0x67, "F11"), (0x6F, "F12"),
             (0x69, "F13"), (0x6B, "F14"), (0x71, "F15"), (0x6A, "F16"),
             (0x40, "F17"), (0x4F, "F18"), (0x50, "F19"), (0x5A, "F20"),
-            // Navigation & editing
             (0x73, "Home"), (0x77, "End"), (0x74, "Page Up"),
             (0x79, "Page Down"), (0x75, "⌦"), (0x72, "Help"),
-            // Keypad
             (0x52, "Keypad 0"), (0x53, "Keypad 1"), (0x54, "Keypad 2"),
             (0x55, "Keypad 3"), (0x56, "Keypad 4"), (0x57, "Keypad 5"),
             (0x58, "Keypad 6"), (0x59, "Keypad 7"), (0x5B, "Keypad 8"),
             (0x5C, "Keypad 9"), (0x41, "Keypad ."), (0x43, "Keypad *"),
             (0x45, "Keypad +"), (0x47, "Keypad Clear"), (0x4B, "Keypad /"),
             (0x4C, "Keypad Enter"), (0x4E, "Keypad -"), (0x51, "Keypad ="),
-            // Existing names preserved
             (0x31, "Space"), (0x39, "Caps Lock")
         ]
 
@@ -359,28 +344,6 @@ final class HotkeyManagerTests: XCTestCase {
     }
 
     func testShortcutRecorderResultRulesForQuitRepeatsAndEscape() throws {
-        func makeKeyEvent(
-            keyCode: UInt16,
-            modifiers: NSEvent.ModifierFlags,
-            isARepeat: Bool = false
-        ) throws -> NSEvent {
-            try XCTUnwrap(
-                NSEvent.keyEvent(
-                    with: .keyDown,
-                    location: .zero,
-                    modifierFlags: modifiers,
-                    timestamp: 0,
-                    windowNumber: 0,
-                    context: nil,
-                    characters: "",
-                    charactersIgnoringModifiers: "",
-                    isARepeat: isARepeat,
-                    keyCode: keyCode
-                )
-            )
-        }
-
-        // ⌘Q is rejected (with or without Caps Lock), while extra modifiers are allowed.
         XCTAssertEqual(
             ShortcutRecorderView.recordingResult(for: try makeKeyEvent(keyCode: 0x0C, modifiers: [.command])),
             .rejectReserved
@@ -400,7 +363,6 @@ final class HotkeyManagerTests: XCTestCase {
             .record(optionCommandQ)
         )
 
-        // Key repeats are ignored.
         XCTAssertEqual(
             ShortcutRecorderView.recordingResult(for: try makeKeyEvent(keyCode: 0x09, modifiers: [.option], isARepeat: true)),
             .ignore
@@ -412,7 +374,6 @@ final class HotkeyManagerTests: XCTestCase {
             .ignore
         )
 
-        // Bare Esc cancels (including when Caps Lock is active), ⌥⎋ records, ⇧⎋ rejects.
         XCTAssertEqual(
             ShortcutRecorderView.recordingResult(
                 for: try makeKeyEvent(keyCode: ShortcutRecorderView.escapeKeyCode, modifiers: [])
@@ -445,6 +406,36 @@ final class HotkeyManagerTests: XCTestCase {
         )
     }
 
+    func testModifierOnlyKeyIsIgnored() throws {
+        let event = try makeKeyEvent(keyCode: 0x3A, modifiers: [.option])
+        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: event), .ignore)
+    }
+
+    func testBareAndShiftOnlyKeysAreRejected() throws {
+        let unmodified = try makeKeyEvent(keyCode: 0x09, modifiers: [])
+        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: unmodified), .reject)
+
+        let shiftOnly = try makeKeyEvent(keyCode: 0x09, modifiers: [.shift])
+        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: shiftOnly), .reject)
+    }
+
+    func testRequiredModifierCombinationIsAccepted() throws {
+        let optionV = try makeKeyEvent(keyCode: 0x09, modifiers: [.option])
+        XCTAssertEqual(ShortcutRecorderView.recordingResult(for: optionV), .record(.default))
+
+        let commandShiftA = try makeKeyEvent(keyCode: 0x00, modifiers: [.command, .shift])
+        let expected = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x00,
+                carbonModifiers: HotkeyDescriptor.commandKey | HotkeyDescriptor.shiftKey
+            )
+        )
+        XCTAssertEqual(
+            ShortcutRecorderView.recordingResult(for: commandShiftA),
+            .record(expected)
+        )
+    }
+
     func testShortcutRecordingSessionRemovesMonitorsOnDeinitAndCancelsOnCloseOrClick() throws {
         let center = NotificationCenter()
         var installedHandlers: [String: (NSEvent) -> NSEvent?] = [:]
@@ -464,7 +455,6 @@ final class HotkeyManagerTests: XCTestCase {
             }
         }
 
-        // 1. Deinit removes active monitors and notifies recording stopped.
         var recordingChanges: [Bool] = []
         do {
             let session = ShortcutRecordingSession(
@@ -484,7 +474,6 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(removedTokens.count, 2)
         XCTAssertEqual(recordingChanges, [true, false])
 
-        // 2. Popover close, window resign-key, and outside click each cancel recording.
         let session = ShortcutRecordingSession(
             notificationCenter: center,
             addLocalMonitor: addMonitor,
@@ -527,9 +516,6 @@ final class HotkeyManagerTests: XCTestCase {
 
 @MainActor
 final class CarbonHotkeyLiveSmokeTests: XCTestCase {
-    /// Registers and immediately unregisters the default Option + V shortcut
-    /// through the real Carbon registrar. If another process holds the key,
-    /// Carbon reports a clean conflict/disallowed status instead of crashing.
     func testLiveRegistrationOfOptionVReturnsValidCarbonStatus() {
         let registrar = CarbonHotkeyRegistrar()
         let installStatus = registrar.installEventHandler { _ in }
@@ -547,17 +533,26 @@ final class CarbonHotkeyLiveSmokeTests: XCTestCase {
         registrar.removeEventHandler()
     }
 
-    func testRegistrarDeinitCleansUpWithoutExplicitRemoveEventHandler() {
+    func testRegistrarDeinitUnregistersHotkeyWithoutExplicitRemoveEventHandler() throws {
+        let rareHotkey = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: UInt32(kVK_F19),
+                carbonModifiers: HotkeyDescriptor.controlKey
+                    | HotkeyDescriptor.optionKey
+                    | HotkeyDescriptor.shiftKey
+                    | HotkeyDescriptor.commandKey
+            )
+        )
         do {
             let registrar = CarbonHotkeyRegistrar()
             XCTAssertEqual(registrar.installEventHandler { _ in }, noErr)
-            let status = registrar.registerHotKey(descriptor: .default, id: 4_242_425)
-            XCTAssertTrue([noErr, OSStatus(-9878), OSStatus(-9868)].contains(status))
+            XCTAssertEqual(registrar.registerHotKey(descriptor: rareHotkey, id: 4_242_425), noErr)
         }
 
         let secondRegistrar = CarbonHotkeyRegistrar()
+        defer { secondRegistrar.removeEventHandler() }
         XCTAssertEqual(secondRegistrar.installEventHandler { _ in }, noErr)
-        secondRegistrar.removeEventHandler()
+        XCTAssertEqual(secondRegistrar.registerHotKey(descriptor: rareHotkey, id: 4_242_426), noErr)
     }
 }
 

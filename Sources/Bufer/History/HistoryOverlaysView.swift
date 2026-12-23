@@ -29,6 +29,31 @@ private struct OverlayCancelButton: View {
     }
 }
 
+private struct OverlayConfirmButton: View {
+    let title: String
+    let foreground: Color
+    let fill: Color
+    let accessibilityIdentifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 16)
+                .frame(height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(fill)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityIdentifier)
+        .accessibilityLabel(Text(title))
+    }
+}
+
 private extension View {
     func historyOverlayCard(width: CGFloat, height: CGFloat? = nil, shadowOpacity: Double = 0.25) -> some View {
         frame(width: width, height: height)
@@ -60,7 +85,7 @@ struct RenameEntryOverlayView: View {
             SingleLineSearchField(
                 text: Binding(
                     get: { model.renameDraft },
-                    set: { model.renameDraft = HistoryViewModel.sanitizeSingleLineQuery($0) }
+                    set: { model.renameDraft = $0 }
                 ),
                 placeholder: appLocalized("rename.placeholder", fallback: "Custom title (leave empty to reset)"),
                 fontSize: 13,
@@ -87,22 +112,14 @@ struct RenameEntryOverlayView: View {
                     model.cancelRename()
                 }
 
-                Button {
+                OverlayConfirmButton(
+                    title: appLocalized("action.save", fallback: "Save"),
+                    foreground: AppTheme.accentButtonInk,
+                    fill: AppTheme.accentButtonFill,
+                    accessibilityIdentifier: "history.renameSaveButton"
+                ) {
                     _ = model.confirmRename()
-                } label: {
-                    Text(appLocalized("action.save", fallback: "Save"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppTheme.accentButtonInk)
-                        .padding(.horizontal, 16)
-                        .frame(height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(AppTheme.accentButtonFill)
-                        )
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("history.renameSaveButton")
-                .accessibilityLabel(Text(appLocalized("action.save", fallback: "Save")))
             }
         }
         .padding(16)
@@ -119,7 +136,9 @@ struct EditContentOverlayView: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let canSave = !model.editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSave = model.editDraft.unicodeScalars.contains {
+            !CharacterSet.whitespacesAndNewlines.contains($0)
+        }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "pencil")
@@ -155,7 +174,7 @@ struct EditContentOverlayView: View {
             .accessibilityIdentifier("history.editContentEditor")
             .accessibilityLabel(Text(appLocalized("editContent.title", fallback: "Edit Content")))
 
-            if model.editingItem?.richText != nil {
+            if model.editingItemIsFormattedText {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 11))
@@ -178,23 +197,15 @@ struct EditContentOverlayView: View {
                     model.cancelEditContent()
                 }
 
-                Button {
+                OverlayConfirmButton(
+                    title: appLocalized("action.save", fallback: "Save"),
+                    foreground: canSave ? AppTheme.accentButtonInk : AppTheme.disabledButtonInk,
+                    fill: canSave ? AppTheme.accentButtonFill : AppTheme.disabledButtonFill,
+                    accessibilityIdentifier: "history.editSaveButton"
+                ) {
                     _ = model.confirmEditContent()
-                } label: {
-                    Text(appLocalized("action.save", fallback: "Save"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(canSave ? AppTheme.accentButtonInk : AppTheme.disabledButtonInk)
-                        .padding(.horizontal, 16)
-                        .frame(height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(canSave ? AppTheme.accentButtonFill : AppTheme.disabledButtonFill)
-                        )
                 }
-                .buttonStyle(.plain)
                 .disabled(!canSave)
-                .accessibilityIdentifier("history.editSaveButton")
-                .accessibilityLabel(Text(appLocalized("action.save", fallback: "Save")))
             }
         }
         .padding(16)
@@ -341,27 +352,15 @@ struct QuickLookOverlayView: View {
             }
         case .color:
             let payload = item.color
-            let alpha = payload?.alpha ?? 1
             VStack(spacing: 14) {
-                ZStack {
-                    if alpha < 0.999 {
-                        AlphaCheckerboardView(tileSize: 10)
-                    }
-                    Color(
-                        .sRGB,
-                        red: payload?.red ?? 0.5,
-                        green: payload?.green ?? 0.5,
-                        blue: payload?.blue ?? 0.5,
-                        opacity: alpha
+                ColorSwatchFill(payload: payload, tileSize: 10)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .frame(height: 180)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(AppTheme.lineStrong, lineWidth: 1)
                     )
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .frame(height: 180)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(AppTheme.lineStrong, lineWidth: 1)
-                )
-                .accessibilityHidden(true)
+                    .accessibilityHidden(true)
                 VStack(spacing: 6) {
                     if let payload {
                         ForEach(ColorFormat.allCases, id: \.self) { format in
@@ -378,7 +377,7 @@ struct QuickLookOverlayView: View {
             .padding(20)
         case .text, .email:
             let displayText = EntryPreviewView.displayText(for: item)
-            let isCode = item.type == .text && EntryPreviewView.looksLikeCode(displayText)
+            let isCode = item.type == .text && CodeDetector.looksLikeCode(displayText)
             ScrollView {
                 Text(displayText)
                     .font(isCode ? .system(size: 13, design: .monospaced) : .system(size: 14))
@@ -423,22 +422,14 @@ struct ClearHistoryConfirmationView: View {
                     model.cancelClearHistory()
                 }
 
-                Button {
+                OverlayConfirmButton(
+                    title: appLocalized("confirm.clearHistory.confirm", fallback: "Clear"),
+                    foreground: AppTheme.dangerButtonInk,
+                    fill: AppTheme.dangerButtonFill,
+                    accessibilityIdentifier: "history.clearConfirmButton"
+                ) {
                     _ = model.confirmClearHistory()
-                } label: {
-                    Text(appLocalized("confirm.clearHistory.confirm", fallback: "Clear"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppTheme.dangerButtonInk)
-                        .padding(.horizontal, 16)
-                        .frame(height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(AppTheme.dangerButtonFill)
-                        )
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("history.clearConfirmButton")
-                .accessibilityLabel(Text(appLocalized("confirm.clearHistory.confirm", fallback: "Clear")))
             }
         }
         .padding(16)

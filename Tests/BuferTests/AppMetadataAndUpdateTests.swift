@@ -35,53 +35,6 @@ final class AppMetadataTests: XCTestCase {
         XCTAssertEqual(AppMetadata.canonicalVersion(info: [:]), "—")
         XCTAssertEqual(AppMetadata.menuHeader(info: [:]), "Bufer —")
     }
-
-    @MainActor
-    func testUpdaterFeedURLRejectsCredentialsLocalhostAndSingleLabelHosts() {
-        let validKey = Data(repeating: 0x11, count: 32).base64EncodedString()
-
-        let validFeeds = [
-            "https://github.com/xonika9/bufer-macos/releases/latest/download/appcast.xml",
-            "https://updates.example.com./appcast.xml"
-        ]
-        for feed in validFeeds {
-            XCTAssertEqual(
-                AppDelegate.updaterConfigurationStatus(info: [
-                    "SUFeedURL": feed,
-                    "SUPublicEDKey": validKey
-                ]),
-                .valid,
-                "Expected valid feed URL: \(feed)"
-            )
-        }
-
-        let rejectedFeeds = [
-            "https://user:pass@github.com/appcast.xml",
-            "https://user@github.com/appcast.xml",
-            "https://:pass@github.com/appcast.xml",
-            "https://@github.com/appcast.xml",
-            "https://localhost/appcast.xml",
-            "https://LOCALHOST/appcast.xml",
-            "https://localhost:8443/appcast.xml",
-            "https://localhost./appcast.xml",
-            "https://updates.localhost/appcast.xml",
-            "https://intranet/appcast.xml",
-            "https://intranet:8443/appcast.xml",
-            "https://intranet./appcast.xml",
-            "https://.github.com/appcast.xml",
-            "https://github..com/appcast.xml"
-        ]
-        for feed in rejectedFeeds {
-            XCTAssertEqual(
-                AppDelegate.updaterConfigurationStatus(info: [
-                    "SUFeedURL": feed,
-                    "SUPublicEDKey": validKey
-                ]),
-                .invalid,
-                "Expected invalid feed URL: \(feed)"
-            )
-        }
-    }
 }
 
 final class UpdateErrorMappingTests: XCTestCase {
@@ -294,7 +247,6 @@ final class UpdateErrorMappingTests: XCTestCase {
             }
         }
 
-        // Multi-level nesting: TLS failure wins even when wrapped behind an intermediate connectivity error.
         let deepTLS = NSError(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted)
         let intermediateConnectivity = NSError(
             domain: NSURLErrorDomain,
@@ -308,7 +260,6 @@ final class UpdateErrorMappingTests: XCTestCase {
         )
         XCTAssertEqual(UpdateErrorMapping.report(forError: deepWrapped), authenticityFailure)
 
-        // Multiple underlying errors list also surfaces TLS failure as authenticity error.
         let multipleWrapped = NSError(
             domain: SUSparkleErrorDomain,
             code: Int(SUError.appcastError.rawValue),
@@ -321,7 +272,6 @@ final class UpdateErrorMappingTests: XCTestCase {
         )
         XCTAssertEqual(UpdateErrorMapping.report(forError: multipleWrapped), authenticityFailure)
 
-        // Unrelated domain sharing the numeric code must stay generic.
         let wrongDomain = NSError(
             domain: "NSPOSIXErrorDomain",
             code: NSURLErrorServerCertificateUntrusted
@@ -369,7 +319,7 @@ final class UpdateErrorMappingTests: XCTestCase {
 @MainActor
 final class UpdateViewModelTests: XCTestCase {
     func testCheckMovesToCheckingAndAsksMechanismOnce() {
-        let checker = UpdateCheckerSpy()
+        let checker = TestUpdateChecker()
         let model = makeModel(checker: checker)
 
         model.checkForUpdates()
@@ -382,7 +332,7 @@ final class UpdateViewModelTests: XCTestCase {
     }
 
     func testFoundVersionIsShownAndAnotherCheckBecomesPossible() {
-        let checker = UpdateCheckerSpy()
+        let checker = TestUpdateChecker()
         let model = makeModel(checker: checker)
         model.checkForUpdates()
         model.handle(.foundUpdate(version: "26.12.18.1"))
@@ -391,7 +341,7 @@ final class UpdateViewModelTests: XCTestCase {
     }
 
     func testAbsenceOfUpdateCancellationAndFailureStates() {
-        let checker = UpdateCheckerSpy()
+        let checker = TestUpdateChecker()
         let model = makeModel(checker: checker)
         model.checkForUpdates()
         model.handle(.noUpdateFound)
@@ -411,7 +361,7 @@ final class UpdateViewModelTests: XCTestCase {
     }
 
     func testCheckRefusedWhileMechanismIsBusy() {
-        let checker = UpdateCheckerSpy()
+        let checker = TestUpdateChecker()
         checker.canCheckForUpdates = false
         let model = makeModel(checker: checker)
         model.checkForUpdates()
@@ -428,7 +378,7 @@ final class UpdateViewModelTests: XCTestCase {
     }
 
     func testPreparingAndStartupFailure() {
-        let checker = UpdateCheckerSpy()
+        let checker = TestUpdateChecker()
         let model = makeModel(checker: checker)
         model.beginPreparing()
         XCTAssertEqual(model.state, .preparing)
@@ -441,7 +391,7 @@ final class UpdateViewModelTests: XCTestCase {
     }
 
     func testCycleEndPreservesResultsAndHonorsAvailabilityChanges() {
-        let checker = UpdateCheckerSpy()
+        let checker = TestUpdateChecker()
         let model = makeModel(checker: checker)
         model.checkForUpdates()
         model.handle(.updateCycleFinished)
@@ -454,7 +404,7 @@ final class UpdateViewModelTests: XCTestCase {
             (.failed(message: "Failure"), .failed("Failure"))
         ]
         for (report, expected) in results {
-            let freshChecker = UpdateCheckerSpy()
+            let freshChecker = TestUpdateChecker()
             let freshModel = makeModel(checker: freshChecker)
             freshModel.checkForUpdates()
             freshModel.handle(report)
@@ -487,19 +437,9 @@ final class UpdateViewModelTests: XCTestCase {
         XCTAssertEqual(same.installedVersionDescription, "Version 26.12.19.1 is installed")
     }
 
-    private func makeModel(checker: UpdateCheckerSpy) -> UpdateViewModel {
+    private func makeModel(checker: TestUpdateChecker) -> UpdateViewModel {
         let model = UpdateViewModel(installedVersion: "1.0", canonicalVersion: "1.0.0")
         model.attach(checker)
         return model
-    }
-}
-
-@MainActor
-private final class UpdateCheckerSpy: UpdateChecking {
-    var canCheckForUpdates = true
-    private(set) var checkCount = 0
-
-    func checkForUpdates() {
-        checkCount += 1
     }
 }

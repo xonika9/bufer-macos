@@ -20,11 +20,6 @@ struct VisionImageExtractor: ImageTextExtracting {
         let nextWordRange: Range<String.Index>
     }
 
-    struct DecodedImage {
-        let image: CGImage
-        let orientation: CGImagePropertyOrientation
-    }
-
     private final class CancellableRequestBox: @unchecked Sendable {
         private let lock = NSLock()
         private var request: VNRequest?
@@ -113,7 +108,7 @@ struct VisionImageExtractor: ImageTextExtracting {
         cancellationBox: CancellableRequestBox?
     ) -> String? {
         guard cancellationBox?.cancelled != true,
-              let decoded = decodeCGImage(from: imageData) else {
+              let cgImage = decodeCGImage(from: imageData) else {
             return nil
         }
         let request = VNRecognizeTextRequest()
@@ -133,8 +128,8 @@ struct VisionImageExtractor: ImageTextExtracting {
         defer { cancellationBox?.clear() }
 
         let handler = VNImageRequestHandler(
-            cgImage: decoded.image,
-            orientation: decoded.orientation,
+            cgImage: cgImage,
+            orientation: .up,
             options: [:]
         )
         do {
@@ -288,7 +283,7 @@ struct VisionImageExtractor: ImageTextExtracting {
         cancellationBox: CancellableRequestBox?
     ) -> String? {
         guard cancellationBox?.cancelled != true,
-              let decoded = decodeCGImage(from: imageData) else {
+              let cgImage = decodeCGImage(from: imageData) else {
             return nil
         }
         let request = VNDetectBarcodesRequest()
@@ -300,8 +295,8 @@ struct VisionImageExtractor: ImageTextExtracting {
         defer { cancellationBox?.clear() }
 
         let handler = VNImageRequestHandler(
-            cgImage: decoded.image,
-            orientation: decoded.orientation,
+            cgImage: cgImage,
+            orientation: .up,
             options: [:]
         )
         do {
@@ -330,8 +325,6 @@ struct VisionImageExtractor: ImageTextExtracting {
         return payloads.joined(separator: "\n")
     }
 
-    /// Sorts QR observations top-to-bottom (descending normalized Y in Vision coordinates)
-    /// and left-to-right (ascending X) within visual rows, then deduplicates payloads.
     static func orderedQRPayloads(from entries: [(payload: String, boundingBox: CGRect)]) -> [String] {
         guard !entries.isEmpty else {
             return []
@@ -378,19 +371,12 @@ struct VisionImageExtractor: ImageTextExtracting {
         return payloads
     }
 
-    static func decodeCGImage(from data: Data) -> DecodedImage? {
+    /// `BuferImageCodec.decodeBoundedImage` already applies EXIF orientation, so Vision
+    /// must receive `.up` for the returned bitmap to avoid rotating it twice.
+    static func decodeCGImage(from data: Data) -> CGImage? {
         guard !data.isEmpty, data.count <= BuferConstants.maxImagePayloadBytes else {
             return nil
         }
-        // `BuferImageCodec.decodeBoundedImage` applies EXIF orientation via
-        // `kCGImageSourceCreateThumbnailWithTransform`, so the returned bitmap is
-        // already upright and Vision must receive `.up` to avoid double-rotation.
-        guard let cgImage = BuferImageCodec.decodeBoundedImage(
-            from: data,
-            maxPixelSize: Self.maxVisionDimension
-        ) else {
-            return nil
-        }
-        return DecodedImage(image: cgImage, orientation: .up)
+        return BuferImageCodec.decodeBoundedImage(from: data, maxPixelSize: maxVisionDimension)
     }
 }

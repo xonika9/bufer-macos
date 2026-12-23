@@ -29,6 +29,22 @@ struct PasteboardPayload: Sendable, Equatable {
         self.fileURLs = fileURLs
     }
 
+    init(
+        item: ClipboardItem,
+        rtfData: Data? = nil,
+        htmlData: Data? = nil,
+        imagePNGData: Data? = nil
+    ) {
+        self.init(
+            plainText: item.plainText ?? item.color?.rawValue,
+            rtfData: rtfData,
+            htmlData: htmlData,
+            urlString: item.urlString,
+            imagePNGData: imagePNGData,
+            fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
+        )
+    }
+
     func plainTextOnlyVariant() -> PasteboardPayload {
         let text: String?
         if let plainText, !plainText.isEmpty {
@@ -69,14 +85,7 @@ extension PastePayloadLoading {
 @MainActor
 final class ItemPastePayloadLoader: PastePayloadLoading {
     func loadPayload(for item: ClipboardItem) -> PasteboardPayload {
-        PasteboardPayload(
-            plainText: item.plainText ?? item.color?.rawValue,
-            rtfData: nil,
-            htmlData: nil,
-            urlString: item.urlString,
-            imagePNGData: nil,
-            fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
-        )
+        PasteboardPayload(item: item)
     }
 }
 
@@ -97,11 +106,7 @@ final class HistoryStorePastePayloadLoader: PastePayloadLoading {
             || item.richText?.htmlBlobFilename != nil
             || item.image?.blobFilename != nil
         guard hasBlobPayload else {
-            return PasteboardPayload(
-                plainText: item.plainText ?? item.color?.rawValue,
-                urlString: item.urlString,
-                fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
-            )
+            return PasteboardPayload(item: item)
         }
         let store = self.store
         return await Task.detached(priority: .userInitiated) {
@@ -110,11 +115,7 @@ final class HistoryStorePastePayloadLoader: PastePayloadLoading {
     }
 
     func loadPlainTextPayload(for item: ClipboardItem) -> PasteboardPayload {
-        PasteboardPayload(
-            plainText: item.plainText ?? item.color?.rawValue,
-            urlString: item.urlString,
-            fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
-        ).plainTextOnlyVariant()
+        PasteboardPayload(item: item).plainTextOnlyVariant()
     }
 
     func loadImagePNGDataAsync(for item: ClipboardItem) async -> Data? {
@@ -132,12 +133,10 @@ final class HistoryStorePastePayloadLoader: PastePayloadLoading {
         from store: HistoryStore
     ) -> PasteboardPayload {
         PasteboardPayload(
-            plainText: item.plainText ?? item.color?.rawValue,
+            item: item,
             rtfData: store.readRTFData(for: item),
             htmlData: store.readHTMLData(for: item),
-            urlString: item.urlString,
-            imagePNGData: store.readImageData(for: item),
-            fileURLs: item.files.map { URL(fileURLWithPath: $0.path) }
+            imagePNGData: store.readImageData(for: item)
         )
     }
 }
@@ -216,6 +215,13 @@ protocol AccessibilityTrustChecking: AnyObject {
 
 extension AccessibilityTrustChecking {
     func requestTrustPrompt() {}
+
+    func openSettings(using urlOpener: any URLOpening) {
+        if !isTrusted {
+            requestTrustPrompt()
+        }
+        _ = urlOpener.open(AccessibilitySettingsLink.url)
+    }
 }
 
 @MainActor
@@ -397,10 +403,6 @@ final class PasteKeyCodeResolver {
         return resolved
     }
 
-    func invalidateCache() {
-        cache.invalidate()
-    }
-
     static func resolveCurrentPasteKeyCode() -> CGKeyCode {
         resolveVirtualKeyCode(
             for: targetScalar,
@@ -440,7 +442,6 @@ final class PasteKeyCodeResolver {
                   layoutPtr.pointee.keyboardTypeCount > 0 else {
                 return fallback
             }
-            // Probe fallback first so QWERTY layouts resolve on the first call.
             let fallbackUInt16 = UInt16(fallback)
             if fallbackUInt16 < 128,
                matchesKeyCode(
@@ -639,7 +640,7 @@ final class PasteDispatcher {
             payload = await payloadLoader.loadPayloadAsync(for: item)
         }
 
-        guard dispatchGeneration == generation, !Task.isCancelled else {
+        guard isCurrent(generation) else {
             return .cancelled
         }
 
@@ -712,7 +713,7 @@ final class PasteDispatcher {
         let generation = dispatchGeneration
 
         let pngData = await payloadLoader.loadImagePNGDataAsync(for: item)
-        guard dispatchGeneration == generation, !Task.isCancelled else {
+        guard isCurrent(generation) else {
             return .cancelled
         }
         guard let pngData, !pngData.isEmpty else {
@@ -769,6 +770,16 @@ final class PasteDispatcher {
 
     private var dispatchGeneration: UInt64 = 0
 
+    private func isCurrent(_ generation: UInt64) -> Bool {
+        dispatchGeneration == generation && !Task.isCancelled
+    }
+
+    private func reopenIfCurrent(_ generation: UInt64) {
+        if isCurrent(generation) {
+            reopenPanel()
+        }
+    }
+
     private func dispatchPayload(
         _ payload: PasteboardPayload,
         generation: UInt64,
@@ -777,7 +788,7 @@ final class PasteDispatcher {
         keepPanelOpen: Bool,
         onDidWriteToPasteboard: (@MainActor () -> Void)?
     ) async -> PasteOutcome {
-        guard dispatchGeneration == generation, !Task.isCancelled else {
+        guard isCurrent(generation) else {
             return .cancelled
         }
 
@@ -798,7 +809,7 @@ final class PasteDispatcher {
         closePanel()
 
         guard !activator.isTargetTerminated(target) else {
-            if keepPanelOpen && dispatchGeneration == generation && !Task.isCancelled { reopenPanel() }
+            if keepPanelOpen { reopenIfCurrent(generation) }
             return .cancelled
         }
 
@@ -807,23 +818,21 @@ final class PasteDispatcher {
 
         let activationResult = await waitForTargetFrontmost(target, generation: generation)
         guard activationResult != .cancelled,
-              dispatchGeneration == generation,
-              !Task.isCancelled else {
-            if keepPanelOpen && dispatchGeneration == generation && !Task.isCancelled { reopenPanel() }
+              isCurrent(generation) else {
+            if keepPanelOpen { reopenIfCurrent(generation) }
             return .cancelled
         }
 
         if activationResult == .becameFrontmost, postActivationSettleDelay > .zero {
             await sleep(postActivationSettleDelay)
-            guard dispatchGeneration == generation, !Task.isCancelled else {
+            guard isCurrent(generation) else {
                 return .cancelled
             }
         }
 
         guard await waitForModifiersToRelease(target: target, generation: generation),
-              dispatchGeneration == generation,
-              !Task.isCancelled else {
-            if keepPanelOpen && dispatchGeneration == generation && !Task.isCancelled { reopenPanel() }
+              isCurrent(generation) else {
+            if keepPanelOpen { reopenIfCurrent(generation) }
             return .cancelled
         }
 
@@ -831,16 +840,14 @@ final class PasteDispatcher {
               activator.isTargetFrontmost(target),
               trustChecker.isTrusted,
               pasteboard.changeCount == writtenChangeCount else {
-            if keepPanelOpen && dispatchGeneration == generation && !Task.isCancelled { reopenPanel() }
+            if keepPanelOpen { reopenIfCurrent(generation) }
             return .cancelled
         }
 
         eventPoster.postCommandV()
         if keepPanelOpen {
             await sleep(.milliseconds(120))
-            if dispatchGeneration == generation && !Task.isCancelled {
-                reopenPanel()
-            }
+            reopenIfCurrent(generation)
         }
         return .pasted
     }
@@ -859,7 +866,7 @@ final class PasteDispatcher {
     ) async -> ActivationWaitResult {
         let attempts = max(1, activationPollAttempts)
         for attempt in 0..<attempts {
-            guard dispatchGeneration == generation, !Task.isCancelled else {
+            guard isCurrent(generation) else {
                 return .cancelled
             }
             if activator.isTargetTerminated(target) {
@@ -870,7 +877,7 @@ final class PasteDispatcher {
             }
             if attempt + 1 < attempts {
                 await sleep(activationPollInterval)
-                guard dispatchGeneration == generation, !Task.isCancelled else {
+                guard isCurrent(generation) else {
                     return .cancelled
                 }
             }
@@ -884,7 +891,7 @@ final class PasteDispatcher {
     ) async -> Bool {
         let attempts = max(1, modifierWaitAttempts)
         for attempt in 0..<attempts {
-            guard dispatchGeneration == generation, !Task.isCancelled else {
+            guard isCurrent(generation) else {
                 return false
             }
             if activator.isTargetTerminated(target) {
@@ -895,7 +902,7 @@ final class PasteDispatcher {
             }
             if attempt + 1 < attempts {
                 await sleep(modifierPollInterval)
-                guard dispatchGeneration == generation, !Task.isCancelled else {
+                guard isCurrent(generation) else {
                     return false
                 }
             }

@@ -43,7 +43,6 @@ struct SettingsView: View {
     @State private var hoveredSection: Section?
     @State private var isBackHovering = false
     @State private var isConfirmingClearHistory = false
-    @State private var scrollTargetSection: Section?
     @State private var scrollTargetRequestID = 0
     @State private var programmaticScrollTask: Task<Void, Never>?
 
@@ -151,7 +150,6 @@ struct SettingsView: View {
 
         return Button {
             selectedSection = section
-            scrollTargetSection = section
             scrollTargetRequestID += 1
             programmaticScrollTask?.cancel()
             programmaticScrollTask = Task { @MainActor in
@@ -272,18 +270,16 @@ struct SettingsView: View {
                         }
 
                         ForEach(Section.allCases) { section in
-                            VStack(alignment: .leading, spacing: 14) {
-                                sectionContent(for: section)
-                            }
-                            .id(section)
-                            .background(
-                                GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: SettingsSectionOffsetKey.self,
-                                        value: [section: geo.frame(in: .named("settingsScroll")).minY]
-                                    )
-                                }
-                            )
+                            sectionContent(for: section)
+                                .id(section)
+                                .background(
+                                    GeometryReader { geo in
+                                        Color.clear.preference(
+                                            key: SettingsSectionOffsetKey.self,
+                                            value: [section: geo.frame(in: .named("settingsScroll")).minY]
+                                        )
+                                    }
+                                )
                         }
                     }
                     .padding(.horizontal, 18)
@@ -306,9 +302,8 @@ struct SettingsView: View {
                     }
                 }
                 .onChange(of: scrollTargetRequestID) { _, _ in
-                    guard let target = scrollTargetSection else { return }
                     withAnimation(.easeInOut(duration: 0.22)) {
-                        proxy.scrollTo(target, anchor: .top)
+                        proxy.scrollTo(selectedSection, anchor: .top)
                     }
                 }
             }
@@ -505,20 +500,14 @@ struct SettingsView: View {
 
             Spacer(minLength: 6)
 
-            Toggle(
+            settingsToggle(
+                label: text("settings.tracking.saveHistory", "Save Clipboard History"),
+                identifier: "settings.pauseTracking",
                 isOn: Binding(
                     get: { !model.isTrackingPaused },
                     set: { model.setTrackingPaused(!$0) }
                 )
-            ) {
-                EmptyView()
-            }
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(AppTheme.accent)
-            .accessibilityIdentifier("settings.pauseTracking")
-            .accessibilityLabel(Text(text("settings.tracking.saveHistory", "Save Clipboard History")))
+            )
             .accessibilityValue(Text(model.isTrackingPaused
                 ? text("settings.tracking.paused", "Tracking is paused")
                 : text("settings.tracking.active", "Tracking is active")))
@@ -531,7 +520,7 @@ struct SettingsView: View {
 
     private var shortcutSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            sectionHeader(text("settings.shortcut.section", "Global Shortcut"))
+            sectionHeader(sectionTitle(for: .shortcut))
 
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -631,7 +620,7 @@ struct SettingsView: View {
 
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            sectionHeader(text("settings.storage.section", "Storage"))
+            sectionHeader(sectionTitle(for: .storage))
 
             VStack(spacing: 0) {
                 labeledPicker(
@@ -790,7 +779,7 @@ struct SettingsView: View {
 
     private var excludedSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            sectionHeader(text("settings.excluded.section", "Excluded Applications"))
+            sectionHeader(sectionTitle(for: .excluded))
 
             VStack(spacing: 0) {
                 if model.excludedApps.isEmpty {
@@ -922,7 +911,7 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            sectionHeader(text("settings.general.section", "System"))
+            sectionHeader(sectionTitle(for: .general))
 
             VStack(spacing: 0) {
                 trackingRow
@@ -1025,20 +1014,14 @@ struct SettingsView: View {
 
             Spacer(minLength: 6)
 
-            Toggle(
+            settingsToggle(
+                label: text("settings.general.linkPreviews", "Fetch Link Previews"),
+                identifier: "settings.fetchLinkPreviews",
                 isOn: Binding(
                     get: { model.fetchLinkPreviews },
                     set: { model.setFetchLinkPreviews($0) }
                 )
-            ) {
-                EmptyView()
-            }
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(AppTheme.accent)
-            .accessibilityIdentifier("settings.fetchLinkPreviews")
-            .accessibilityLabel(Text(text("settings.general.linkPreviews", "Fetch Link Previews")))
+            )
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
@@ -1060,21 +1043,15 @@ struct SettingsView: View {
 
                 Spacer(minLength: 6)
 
-                Toggle(
+                settingsToggle(
+                    label: text("settings.general.launchAtLogin", "Launch at Login"),
+                    identifier: "settings.launchAtLogin",
                     isOn: Binding(
                         get: { model.launchAtLogin },
                         set: { model.setLaunchAtLogin($0) }
                     )
-                ) {
-                    EmptyView()
-                }
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(AppTheme.accent)
+                )
                 .disabled(!model.canLaunchAtLogin)
-                .accessibilityIdentifier("settings.launchAtLogin")
-                .accessibilityLabel(Text(text("settings.general.launchAtLogin", "Launch at Login")))
             }
 
             if model.loginItemRequiresApproval {
@@ -1126,7 +1103,7 @@ struct SettingsView: View {
 
     private var updatesSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            sectionHeader(text("settings.updates.section", "Updates"))
+            sectionHeader(sectionTitle(for: .updates))
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1234,6 +1211,18 @@ struct SettingsView: View {
         Text(title)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(AppTheme.textSoft)
+    }
+
+    private func settingsToggle(label: String, identifier: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            EmptyView()
+        }
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .tint(AppTheme.accent)
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(Text(label))
     }
 
     private var cardDivider: some View {
