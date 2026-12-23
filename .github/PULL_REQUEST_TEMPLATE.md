@@ -23,7 +23,7 @@
 
 ## Contracts
 
-- [ ] No telemetry and no network traffic besides optional Sparkle updates; link previews remain strictly local.
+- [ ] No telemetry and no network traffic besides optional Sparkle updates and website link previews.
 - [ ] Clipboard contents and file paths never reach logs, diagnostics, error text or the update channel.
 - [ ] Privacy markers and excluded applications are still checked before reading pasteboard payloads.
 - [ ] Local storage stays private (`0700` directory, atomic `0600` files) and pinned entries survive retention and history clearing.
@@ -31,4 +31,5 @@
 - [ ] Localization still uses an explicit `Bundle.main` and Russian/English keys stay in parity, with no `Bundle.module` (if UI strings changed).
 - [ ] Both version fields in `Bufer-Info.plist` carry the same calendar version (if metadata changed).
 - [ ] Packaging still signs inner-to-outer without `--deep` and ships no private tooling (if packaging or resources changed).
+- [ ] Visuals and wording follow `DESIGN.md`; shared family files stay identical across the sibling repositories (if the interface changed).
 - [ ] User-visible changes are recorded in the `Unreleased` section of `CHANGELOG.md`.

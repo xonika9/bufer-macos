@@ -11,7 +11,7 @@ Include:
 
 - the affected area — clipboard capture and privacy filtering, local storage
   and permissions, the paste dispatcher and synthetic paste, the Clipboard
-  History panel or Settings popover, the update channel, packaging and signing,
+  History panel or Settings, the update channel, packaging and signing,
   or the single-instance claim;
 - the application version (`CFBundleVersion`) and your macOS version;
 - the smallest reproducible example using synthetic data;

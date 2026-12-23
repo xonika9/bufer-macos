@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="assets/bufer-hero.jpg" alt="Bufer: the whole clipboard history at hand" width="100%">
+</p>
+
+<p align="center">
   Language: <a href="README.md">Русский</a> · <strong>English</strong>
 </p>
 
@@ -17,6 +21,8 @@ Clipboard history in the macOS menu bar: a native glass panel with instant searc
 - Clicking the menu-bar icon opens and closes the clipboard history panel; right-clicking opens a quick menu (pause tracking, settings, clear history, quit). Settings open inside the main window via the bottom-left `Bufer` pill or `⌘,`.
 - The interface follows the system Light or Dark appearance (or the one chosen in Settings), and strings are localized into Russian and English.
 - Updates arrive through [Sparkle](https://sparkle-project.org) over HTTPS with EdDSA signature verification.
+
+> I publish field notes on AI models and developer tooling in [Контролируемые галлюцинации](https://t.me/+DOZWlhI4r4EyYjgy), a Russian-language Telegram channel.
 
 ## Installation
 
@@ -42,7 +48,7 @@ Because the ad-hoc signature hash changes on every update, auto-paste may fall b
 
 ## Usage
 
-The Bufer icon appears in the menu bar. Left-clicking toggles the clipboard history panel; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Settings…" (`⌘,`), "Clear History…" and "Quit Bufer" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol.
+The Bufer icon appears in the menu bar. Left-clicking toggles the clipboard history panel; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Clear History…", "Settings…" (`⌘,`) and "Quit" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol.
 
 ### Clipboard History
 
@@ -110,7 +116,7 @@ Two habits worth knowing in advance:
 
 ## Updates
 
-The "Check for Updates" button lives in the Updates section of Settings; next to it you can see whether a check is running, the latest version is installed, a new version is available or the check failed. Just after launch, update preparation may appear briefly; checking is unavailable until it finishes. Once a day the application quietly checks the channel on its own and never interrupts your work; the update window only opens on an explicit click.
+The "Check for Updates" button lives in Settings, in the Updates section; next to it you can see whether a check is running, the latest version is installed, a new version is available or the check failed. Just after launch, update preparation may appear briefly; checking is unavailable until it finishes. Once a day the application quietly checks the channel on its own and never interrupts your work; the update window only opens on an explicit click.
 
 Updates run on [Sparkle](https://sparkle-project.org), the standard update mechanism for macOS applications distributed outside the App Store:
 
@@ -121,7 +127,7 @@ Updates run on [Sparkle](https://sparkle-project.org), the standard update mecha
 
 Updating is refused while the application runs from a mounted disk image or a quarantined copy: move it to Applications first. The application says so explicitly in that case.
 
-## Privacy and storage
+## Privacy
 
 - Everything stays local by default: there is no telemetry, analytics, account, advertising or cloud sync. OCR text and QR-code extraction from images run completely offline via Apple Vision.
 - The network is used only for optional Sparkle update checks over HTTPS and (when "Fetch Link Previews" is enabled) for loading the page title, `og:image` and site icon of public web links. Link preview requests use an ephemeral cookie-free session without credentials, skip `localhost`, private and non-public IPs (including after DNS resolution, on redirects and by actual remote connection address, allowing only global unicast IPv6 `2000::/3`), block HTTPS-to-HTTP downgrades, skip URLs carrying sensitive query parameters like tokens or keys, cap source image dimensions before decoding, and cache normalized thumbnails locally in `blobs/`. Turning the switch off in Settings stops all link preview requests.
@@ -144,26 +150,33 @@ The project has no Apple Developer ID certificate and no notarization. What foll
 | Architecture | Built for Apple Silicon and marked `arm64`; Intel Macs will not receive updates |
 | Signing key | Without Developer ID, `SUPublicEDKey` cannot be rotated through an update |
 
-Obtaining a certificate later breaks nothing for installed copies.
+Obtaining a certificate later breaks nothing for installed copies; what changes then is described in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Building from source
 
-The project deliberately stays a compact Swift Package with no Xcode project.
+The project deliberately stays a compact Swift Package.
 
 ```sh
 swift build
 swift test
 scripts/package-app.sh
-BUFER_SMOKE_STATIC_ONLY=1 scripts/smoke-test-app.sh dist/Bufer.app
+scripts/smoke-test-app.sh dist/Bufer.app
 ```
 
-The bundle lands in `dist/Bufer.app`. Environment details, checks and the rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md).
+The bundle lands in `dist/Bufer.app`. The full smoke test launches the packaged copy, so quit the installed Bufer first: only one instance may run in a user session. Environment details, working in Xcode and the rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md); the release process is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Contributing and security
 
 Bug reports, reproducible compatibility findings and focused improvements are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md). Never attach real clipboard contents, passwords, secrets or unredacted screenshots of clipboard history to public issues, pull requests or screenshots. Report vulnerabilities through [SECURITY.md](SECURITY.md) rather than a public issue. Conduct is covered by the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 Version history lives in [CHANGELOG.md](CHANGELOG.md).
+
+## Related apps
+
+This app has siblings with the same look and habits:
+
+- [Kontext](https://github.com/xonika9/kontext-macos): paths, VS Code and new files right in the Finder menu.
+- [Rusifikator](https://github.com/xonika9/rusifikator-macos): turns a voice transcript into clean Russian prose.
 
 ## License
 

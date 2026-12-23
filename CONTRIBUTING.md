@@ -57,7 +57,7 @@ session lock and that a second copy exits `0`, and refuses to run against an
 installed `/Applications/Bufer.app` copy.
 
 There is no automated UI test suite. Inspect affected Clipboard History panel
-and Settings popover flows visually when you change the interface, and exercise
+and Settings flows visually when you change the interface, and exercise
 capture, search, actions, paste/copy fallback and Settings against a packaged
 copy using synthetic clipboard entries only. Clean up temporary windows and
 synthetic data afterwards.
@@ -122,7 +122,8 @@ without a very good reason stated in the pull request.
   `.agents`, `.git`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`), Sparkle headers or
   modules, SwiftPM resource bundles or secret material.
 
-`AGENTS.md` holds the full set.
+`AGENTS.md` holds the full set; `DESIGN.md` owns the visual, interaction and
+wording constraints.
 
 ## Pull requests
 
@@ -136,6 +137,9 @@ without a very good reason stated in the pull request.
   claim that does not hold is not.
 - Attach no real clipboard contents, secrets, personal paths or unredacted
   clipboard screenshots.
+- Bufer, Kontext and Rusifikator share one design system. When you change a
+  shared file or the family section of `DESIGN.md`, say so, so the siblings can
+  follow.
 - User-visible changes belong in the `Unreleased` section of `CHANGELOG.md`.
 
 Releases are cut by the maintainer; see [docs/RELEASING.md](docs/RELEASING.md).

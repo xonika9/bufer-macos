@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: Application version
-      description: Right-click the Bufer icon in the menu bar; the version is at the top of the menu. It is also shown at the bottom of Settings.
+      description: Right-click the Bufer icon in the menu bar; the version is at the top of the menu.
       placeholder: "26.12.19.1"
     validations:
       required: true
@@ -40,7 +40,7 @@ body:
         - Preview or Information table
         - Actions menu (⌘K)
         - Pinning or Clear History
-        - Settings popover
+        - Settings
         - Menu-bar menu
         - Updates
         - Other
