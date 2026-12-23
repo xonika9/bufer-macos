@@ -3133,7 +3133,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeOversized)
         XCTAssertEqual(
             viewModel.statusBannerMessage,
-            appLocalized("status.edit.tooLarge", fallback: "Text is too large to save (2 MB max).")
+            appLocalized("status.edit.tooLarge", fallback: "Text is too large: 2 MB max")
         )
 
         let historyURL = BuferConstants.historyFileURL(in: directory)
@@ -3145,7 +3145,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.editDraft, "Edited draft awaiting disk")
         XCTAssertEqual(
             viewModel.statusBannerMessage,
-            appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+            appLocalized("status.storageError", fallback: "Couldn't update history on disk")
         )
 
         try FileManager.default.removeItem(at: historyURL)
@@ -3164,7 +3164,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeFailedRename)
         XCTAssertEqual(
             viewModel.statusBannerMessage,
-            appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+            appLocalized("status.storageError", fallback: "Couldn't update history on disk")
         )
 
         try FileManager.default.removeItem(at: historyURL)
@@ -3196,7 +3196,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeRenameEvict + 1)
         XCTAssertEqual(
             viewModel.statusBannerMessage,
-            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history.")
+            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history")
         )
 
         viewModel.clearStatusBanner()
@@ -3211,7 +3211,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeEditEvict + 1)
         XCTAssertEqual(
             viewModel.statusBannerMessage,
-            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history.")
+            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history")
         )
         XCTAssertEqual(viewModel.flatItems.map(\.id), [keeper.id])
     }

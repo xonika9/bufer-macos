@@ -154,7 +154,7 @@ final class SettingsViewModel {
         case .failed:
             return appLocalized(
                 "settings.shortcut.failed",
-                fallback: "Could not register the shortcut."
+                fallback: "Couldn't register the shortcut."
             )
         }
     }

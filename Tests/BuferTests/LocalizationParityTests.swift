@@ -73,6 +73,15 @@ final class LocalizationParityTests: XCTestCase {
         assertParity(fileName: "Localizable.strings")
     }
 
+    /// The family addresses the user informally; see «Тексты» in DESIGN.md.
+    func testRussianStringsAddressTheUserInformally() throws {
+        let formal = try Regex(#"(?i)\b(вы|вас|вам|вами|ваш[а-я]*|[а-яё]+(йте|ите|ьте)(сь)?)\b"#)
+        for url in [resources.appendingPathComponent("ru.lproj/Localizable.strings")] {
+            let contents = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertEqual(contents.matches(of: formal).map { String(contents[$0.range]) }, [], url.path)
+        }
+    }
+
     func testInfoPlistStringsHaveParity() {
         assertParity(fileName: "InfoPlist.strings")
 

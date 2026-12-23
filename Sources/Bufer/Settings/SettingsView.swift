@@ -212,12 +212,11 @@ struct SettingsView: View {
 
             Spacer(minLength: 4)
 
-            Button(text("settings.footer.quitShort", "Quit")) {
+            Button(text("menuBar.menu.quit", "Quit")) {
                 onQuit()
             }
             .buttonStyle(QuietQuitButtonStyle())
             .accessibilityIdentifier("settings.quit")
-            .accessibilityLabel(Text(text("settings.footer.quit", "Quit Bufer")))
         }
         .padding(.leading, 20)
         .padding(.trailing, 12)
@@ -414,7 +413,7 @@ struct SettingsView: View {
 
     private var historyStorageDegradedBanner: some View {
         historyStorageBanner(
-            title: text("settings.storage.degradedTitle", "History Storage Unavailable"),
+            title: text("settings.storage.degradedTitle", "History storage unavailable"),
             detail: text(
                 "settings.storage.degradedDetail",
                 "Couldn't read or write the history file. Existing data was preserved and new changes aren't being saved."
@@ -424,13 +423,13 @@ struct SettingsView: View {
     }
 
     private var historyWriteFailureBanner: some View {
-        historyStorageBanner(title: text("status.storageError", "Couldn't update history on disk."))
+        historyStorageBanner(title: text("status.storageError", "Couldn't update history on disk"))
             .accessibilityIdentifier("settings.historyWriteFailureBanner")
     }
 
     private var historyCorruptBackupBanner: some View {
         historyStorageBanner(
-            title: text("settings.storage.corruptBackupTitle", "Clipboard History Was Damaged"),
+            title: text("settings.storage.corruptBackupTitle", "Clipboard history was damaged"),
             detail: text(
                 "settings.storage.corruptBackupDetail",
                 "The damaged file was backed up beside history.json and a new history was started. This notice disappears once the backup is removed."
@@ -620,7 +619,7 @@ struct SettingsView: View {
                         .frame(width: 5, height: 5)
                     Text(model.isAccessibilityGranted
                         ? text("settings.accessibility.granted", "Granted")
-                        : text("settings.accessibility.denied", "Not Granted"))
+                        : text("settings.accessibility.denied", "Not granted"))
                         .font(AppFont.helperStrong)
                         .foregroundStyle(model.isAccessibilityGranted ? AppTheme.accent : AppTheme.danger)
                 }
@@ -1115,16 +1114,16 @@ struct SettingsView: View {
         case .disabled:
             return text("settings.general.loginItem.disabled", "Launch at login is off")
         case .enabled:
-            return text("settings.general.loginItem.enabled", "Icon appears in the menu bar")
+            return text("settings.general.loginItem.enabled", "Icon will appear in the menu bar")
         case .requiresApproval:
             return text(
                 "settings.general.loginItem.requiresApproval",
-                "Needs approval in System Settings"
+                "macOS is waiting for approval"
             )
         case .unavailable:
             return text(
                 "settings.general.loginItem.unavailable",
-                "Available after installing in Applications"
+                "Available after moving to Applications"
             )
         }
     }
@@ -1173,19 +1172,19 @@ struct SettingsView: View {
     private var updateTitle: String {
         switch model.updates.state {
         case .preparing:
-            return text("settings.updates.preparingTitle", "Preparing Updates…")
+            return text("settings.updates.preparingTitle", "Preparing updates…")
         case .idle:
             return model.updates.isAvailable
                 ? text("settings.updates.section", "Updates")
-                : text("settings.updates.unavailableTitle", "Updates Unavailable")
+                : text("settings.updates.unavailableTitle", "Updates unavailable")
         case .checking:
-            return text("settings.updates.checkingButton", "Checking…")
+            return text("settings.updates.checking", "Checking for updates…")
         case .upToDate:
-            return text("settings.updates.upToDateTitle", "You're Up to Date")
-        case .available:
-            return text("settings.updates.availableTitle", "Update Available")
+            return text("settings.updates.upToDate", "Latest version installed")
+        case let .available(version):
+            return String(format: text("settings.updates.available", "Version %@ is available"), version)
         case .failed:
-            return text("settings.updates.failedTitle", "Update Check Failed")
+            return text("settings.updates.failedTitle", "Couldn't check for updates")
         }
     }
 
@@ -1212,23 +1211,12 @@ struct SettingsView: View {
                 return text("update.error.unavailable", "Updates aren't available in this build.")
             }
             return model.updates.installedVersionDescription
-        case .checking:
+        case .checking, .upToDate:
             return model.updates.installedVersionDescription
-        case .upToDate:
-            return String(
-                format: text(
-                    "settings.updates.upToDateDetail",
-                    "Bufer %@ is the latest version."
-                ),
-                model.updates.installedVersion
-            )
-        case let .available(version):
-            return String(
-                format: text(
-                    "settings.updates.availableDetail",
-                    "Version %@ is ready to install."
-                ),
-                version
+        case .available:
+            return text(
+                "settings.updates.availableDetail",
+                "Confirm installation in the update window."
             )
         case let .failed(message):
             return message

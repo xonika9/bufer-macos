@@ -387,12 +387,12 @@ final class SingleInstanceGate {
             BuferLocalization.localized(
                 "launch.storageUnavailable.title",
                 bundle: bundle,
-                value: "Bufer can't access its data folder"
+                value: "Couldn't launch Bufer"
             ),
             BuferLocalization.localized(
                 "launch.storageUnavailable.message",
                 bundle: bundle,
-                value: "Check that your disk has free space and that your account can write to its Library folder, then open Bufer again."
+                value: "The data folder isn't accessible. Check its permissions and free disk space, then open Bufer again."
             )
         )
     }

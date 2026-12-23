@@ -1678,7 +1678,7 @@ final class HistoryViewModel {
         }
         guard draft.utf8.count <= BuferConstants.maxTextPayloadBytes else {
             showStatusBanner(
-                appLocalized("status.edit.tooLarge", fallback: "Text is too large to save (2 MB max).")
+                appLocalized("status.edit.tooLarge", fallback: "Text is too large: 2 MB max")
             )
             return false
         }
@@ -1938,13 +1938,13 @@ final class HistoryViewModel {
 
     private func showStorageErrorBanner() {
         showStatusBanner(
-            appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+            appLocalized("status.storageError", fallback: "Couldn't update history on disk")
         )
     }
 
     private func showEntryRemovedBanner() {
         showStatusBanner(
-            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history.")
+            appLocalized("status.entryRemoved", fallback: "Entry is no longer in history")
         )
     }
 

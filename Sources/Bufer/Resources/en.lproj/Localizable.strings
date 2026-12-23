@@ -25,16 +25,12 @@
 "history.action.copyDoneValue" = "Copied: %@";
 "history.action.noTarget" = "No active app to paste into";
 
-/* Entry types */
-
 "type.text" = "Text";
 "type.link" = "Link";
 "type.email" = "Email";
 "type.image" = "Image";
 "type.file" = "File";
 "type.color" = "Color";
-
-/* Entry previews and Information pane */
 
 "entry.information" = "Information";
 "entry.source" = "Source";
@@ -62,8 +58,6 @@
 "entry.preview.unavailable" = "Preview unavailable";
 "entry.link.url" = "URL";
 "entry.link.title" = "Title";
-
-/* Actions menu */
 
 "actions.menuTitle" = "Actions";
 "actions.searchPlaceholder" = "Search for actions…";
@@ -101,16 +95,12 @@
 "actions.deleteRecent" = "Delete Recent Entries…";
 "actions.clearHistory" = "Clear History";
 
-/* Delete recent entries */
-
 "deleteRecent.title" = "Delete Recent Entries";
 "deleteRecent.message" = "Choose a time range to remove unpinned entries. Pinned entries stay safe.";
 "deleteRecent.fiveMinutes" = "Last 5 minutes";
 "deleteRecent.fifteenMinutes" = "Last 15 minutes";
 "deleteRecent.oneHour" = "Last hour";
 "deleteRecent.twentyFourHours" = "Last 24 hours";
-
-/* Inline editors, Quick Look, and transient status */
 
 "rename.title" = "Rename Entry";
 "rename.placeholder" = "Custom title (leave empty to reset)";
@@ -125,8 +115,8 @@
 "status.qr.none" = "No QR code found in image";
 "status.image.unavailable" = "Image unavailable";
 "status.image.saved" = "Image saved";
-"status.edit.tooLarge" = "Text is too large to save (2 MB max).";
-"status.entryRemoved" = "Entry is no longer in history.";
+"status.edit.tooLarge" = "Text is too large: 2 MB max";
+"status.entryRemoved" = "Entry is no longer in history";
 "status.deleteRecent.removedOne" = "Removed 1 entry";
 "status.deleteRecent.removedCount" = "Removed %d entries";
 "status.image.saveFailed" = "Couldn't save image";
@@ -138,14 +128,10 @@
 "status.composeEmail.failed" = "Couldn't open mail app";
 "status.annotate.failed" = "Couldn't open image in Preview";
 
-/* Confirmations */
-
 "confirm.clearHistory.title" = "Clear history?";
 "confirm.clearHistory.message" = "All unpinned entries and their attachments will be removed. Pinned entries will stay.";
 "confirm.clearHistory.confirm" = "Clear";
 "confirm.cancel" = "Cancel";
-
-/* Settings */
 
 "settings.appName" = "Bufer";
 "settings.title" = "Settings";
@@ -168,7 +154,7 @@
 "settings.shortcut.resetHint" = "Restore ⌥V";
 "settings.shortcut.conflict" = "This shortcut is already taken by another app. Choose another.";
 "settings.shortcut.disallowed" = "macOS did not allow this shortcut. Choose another.";
-"settings.shortcut.failed" = "Could not register the shortcut.";
+"settings.shortcut.failed" = "Couldn't register the shortcut.";
 "settings.shortcut.requiresModifier" = "Use at least one of ⌘, ⌃, or ⌥.";
 "settings.shortcut.reserved" = "⌘Q is reserved for quitting apps. Choose another shortcut.";
 "settings.shortcut.registered" = "Active: %@";
@@ -190,7 +176,7 @@
 
 "settings.accessibility.title" = "Accessibility";
 "settings.accessibility.granted" = "Granted";
-"settings.accessibility.denied" = "Not Granted";
+"settings.accessibility.denied" = "Not granted";
 "settings.accessibility.grantedDetail" = "Bufer can paste the selected item into the active app.";
 "settings.accessibility.deniedDetail" = "Without access, Return copies the item and you paste it yourself.";
 "settings.accessibility.openSettings" = "Open System Settings";
@@ -210,9 +196,9 @@
 "settings.storage.retention.ninetyDays" = "90 days";
 "settings.storage.retention.forever" = "Forever";
 "settings.storage.footer" = "Pinned entries are never removed. Images are saved up to 25 MB.";
-"settings.storage.degradedTitle" = "History Storage Unavailable";
+"settings.storage.degradedTitle" = "History storage unavailable";
 "settings.storage.degradedDetail" = "Couldn't read or write the history file. Existing data was preserved and new changes aren't being saved.";
-"settings.storage.corruptBackupTitle" = "Clipboard History Was Damaged";
+"settings.storage.corruptBackupTitle" = "Clipboard history was damaged";
 "settings.storage.corruptBackupDetail" = "The damaged file was backed up beside history.json and a new history was started. This notice disappears once the backup is removed.";
 
 "settings.appearance.system" = "System";
@@ -230,27 +216,23 @@
 "settings.general.linkPreviewsDetail" = "Load page title, preview image, and icon for public web links.";
 "settings.general.launchAtLogin" = "Launch at Login";
 "settings.general.loginItem.disabled" = "Launch at login is off";
-"settings.general.loginItem.enabled" = "Icon appears in the menu bar";
-"settings.general.loginItem.requiresApproval" = "Needs approval in System Settings";
-"settings.general.loginItem.unavailable" = "Available after installing in Applications";
+"settings.general.loginItem.enabled" = "Icon will appear in the menu bar";
+"settings.general.loginItem.requiresApproval" = "macOS is waiting for approval";
+"settings.general.loginItem.unavailable" = "Available after moving to Applications";
 "settings.general.openLoginItems" = "Approve in System Settings";
 
 "settings.updates.section" = "Updates";
-"settings.updates.unavailableTitle" = "Updates Unavailable";
-"settings.updates.preparingTitle" = "Preparing Updates…";
+"settings.updates.unavailableTitle" = "Updates unavailable";
+"settings.updates.preparingTitle" = "Preparing updates…";
 "settings.updates.preparingDetail" = "Checking becomes available once setup finishes.";
 "settings.updates.checkingButton" = "Checking…";
 "settings.updates.checkNow" = "Check for Updates";
-"settings.updates.upToDateTitle" = "You're Up to Date";
-"settings.updates.upToDateDetail" = "Bufer %@ is the latest version.";
-"settings.updates.availableTitle" = "Update Available";
-"settings.updates.availableDetail" = "Version %@ is ready to install.";
-"settings.updates.failedTitle" = "Update Check Failed";
+"settings.updates.checking" = "Checking for updates…";
+"settings.updates.upToDate" = "Latest version installed";
+"settings.updates.available" = "Version %@ is available";
+"settings.updates.availableDetail" = "Confirm installation in the update window.";
+"settings.updates.failedTitle" = "Couldn't check for updates";
 
-"settings.footer.quit" = "Quit Bufer";
-"settings.footer.quitShort" = "Quit";
-
-/* Menu bar tooltip and right-click menu */
 
 "menuBar.tooltip" = "Bufer — clipboard history";
 "menuBar.tooltip.paused" = "Bufer — tracking paused";
@@ -260,13 +242,7 @@
 "menuBar.menu.resumeTracking" = "Resume Tracking";
 "menuBar.menu.settings" = "Settings…";
 "menuBar.menu.clearHistory" = "Clear History…";
-"menuBar.menu.quit" = "Quit Bufer";
-
-/* Clear History alert */
-"menuBar.clearHistory.title" = "Clear all unpinned entries?";
-"menuBar.clearHistory.message" = "Pinned entries stay safe.";
-"menuBar.clearHistory.confirm" = "Clear";
-"menuBar.clearHistory.cancel" = "Cancel";
+"menuBar.menu.quit" = "Quit";
 
 /* Main Edit menu */
 "menu.edit.title" = "Edit";
@@ -276,8 +252,6 @@
 "menu.edit.copy" = "Copy";
 "menu.edit.paste" = "Paste";
 "menu.edit.selectAll" = "Select All";
-
-/* Login item and update errors */
 
 "loginItem.error.applicationMustBeInstalled" = "Move Bufer to the Applications folder and open it from there.";
 "loginItem.error.foreignLaunchAgent" = "The login item file is already owned by another application.";
@@ -295,9 +269,9 @@
 "update.error.unavailable" = "Updates aren't available in this build.";
 "update.installed.version" = "Version %@ is installed";
 "update.installed.versionWithBuild" = "Version %@ (%@) is installed";
-"launch.storageUnavailable.title" = "Bufer can't access its data folder";
-"launch.storageUnavailable.message" = "Check that your disk has free space and that your account can write to its Library folder, then open Bufer again.";
-"status.storageError" = "Couldn't update history on disk.";
+"launch.storageUnavailable.title" = "Couldn't launch Bufer";
+"launch.storageUnavailable.message" = "The data folder isn't accessible. Check its permissions and free disk space, then open Bufer again.";
+"status.storageError" = "Couldn't update history on disk";
 "settings.config.corruptError" = "Settings file was corrupted and backed up. Tracking and link previews are paused until you restore defaults or save settings.";
 "settings.config.unreadableError" = "Settings folder or file couldn't be read. Tracking and link previews are paused until permissions are fixed.";
 "settings.config.restoreDefaults" = "Restore Defaults";

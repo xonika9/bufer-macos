@@ -552,7 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeQuitMenuItem() -> NSMenuItem {
         let item = NSMenuItem(
-            title: appLocalized("menuBar.menu.quit", fallback: "Quit Bufer"),
+            title: appLocalized("menuBar.menu.quit", fallback: "Quit"),
             action: #selector(quitFromMenu),
             keyEquivalent: "q"
         )
@@ -648,7 +648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard hasHistoryWriteFailure else {
             return description
         }
-        let failure = appLocalized("status.storageError", fallback: "Couldn't update history on disk.")
+        let failure = appLocalized("status.storageError", fallback: "Couldn't update history on disk")
         return "\(description)\n\(failure)"
     }
 
@@ -724,10 +724,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trackingItem.target = self
         menu.addItem(trackingItem)
 
-        menu.addItem(.separator())
-
-        menu.addItem(makeSettingsMenuItem())
-
         let clearHistoryItem = NSMenuItem(
             title: appLocalized("menuBar.menu.clearHistory", fallback: "Clear History…"),
             action: #selector(contextClearHistory),
@@ -735,6 +731,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         clearHistoryItem.target = self
         menu.addItem(clearHistoryItem)
+
+        menu.addItem(.separator())
+
+        menu.addItem(makeSettingsMenuItem())
 
         menu.addItem(.separator())
 
@@ -774,20 +774,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = appLocalized(
-            "menuBar.clearHistory.title",
-            fallback: "Clear all unpinned entries?"
+            "confirm.clearHistory.title",
+            fallback: "Clear history?"
         )
         alert.informativeText = appLocalized(
-            "menuBar.clearHistory.message",
-            fallback: "Pinned entries stay safe."
+            "confirm.clearHistory.message",
+            fallback: "All unpinned entries and their attachments will be removed. Pinned entries will stay."
         )
         let clearButton = alert.addButton(withTitle: appLocalized(
-            "menuBar.clearHistory.confirm",
+            "confirm.clearHistory.confirm",
             fallback: "Clear"
         ))
         clearButton.hasDestructiveAction = true
         alert.addButton(withTitle: appLocalized(
-            "menuBar.clearHistory.cancel",
+            "confirm.cancel",
             fallback: "Cancel"
         ))
         return alert

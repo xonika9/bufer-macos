@@ -82,15 +82,15 @@ final class AppDelegateTests: XCTestCase {
             [
                 "Open History",
                 "Pause Tracking",
-                "Settings…",
                 "Clear History…",
-                "Quit Bufer"
+                "Settings…",
+                "Quit"
             ]
         )
         XCTAssertTrue(activeItems.dropFirst().allSatisfy { $0.target === delegate })
         XCTAssertTrue(activeItems.dropFirst().allSatisfy { $0.action != nil })
 
-        let settingsItem = activeItems[3]
+        let settingsItem = activeItems[4]
         XCTAssertEqual(settingsItem.keyEquivalent, ",")
         XCTAssertEqual(settingsItem.keyEquivalentModifierMask, [.command])
         let quitItem = activeItems[5]
@@ -106,9 +106,9 @@ final class AppDelegateTests: XCTestCase {
             [
                 "Open History",
                 "Resume Tracking",
-                "Settings…",
                 "Clear History…",
-                "Quit Bufer"
+                "Settings…",
+                "Quit"
             ]
         )
 
@@ -125,8 +125,8 @@ final class AppDelegateTests: XCTestCase {
 
         let alert = delegate.makeClearHistoryAlert()
         XCTAssertEqual(alert.alertStyle, .warning)
-        XCTAssertEqual(alert.messageText, "Clear all unpinned entries?")
-        XCTAssertEqual(alert.informativeText, "Pinned entries stay safe.")
+        XCTAssertEqual(alert.messageText, "Clear history?")
+        XCTAssertEqual(alert.informativeText, "All unpinned entries and their attachments will be removed. Pinned entries will stay.")
         XCTAssertEqual(alert.buttons.map(\.title), ["Clear", "Cancel"])
         XCTAssertEqual(alert.buttons.first?.hasDestructiveAction, true)
 
@@ -1299,7 +1299,7 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertTrue(delegate.settings.hasHistoryWriteFailure)
         XCTAssertEqual(
             button.toolTip,
-            "Bufer — clipboard history\nCouldn't update history on disk."
+            "Bufer — clipboard history\nCouldn't update history on disk"
         )
 
         context.reader.changeCount = 2
