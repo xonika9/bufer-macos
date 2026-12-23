@@ -650,6 +650,7 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     /// Attaches fetched website metadata (title, preview image, favicon) to a `.link` entry.
+    /// A transient asset failure keeps previously cached assets and counts towards the bounded retries.
     @discardableResult
     public func updateLinkMetadata(
         id: UUID,
@@ -657,6 +658,7 @@ public final class HistoryStore: @unchecked Sendable {
         pageTitle: String?,
         previewImageData: Data?,
         faviconData: Data?,
+        hasTransientAssetFailure: Bool = false,
         fetchedAt: Date = Date()
     ) throws -> ClipboardItem? {
         let cleanedTitle: String? = {
@@ -747,12 +749,31 @@ public final class HistoryStore: @unchecked Sendable {
                 let previousItems = storedItems
                 let previousItem = existing
                 var updated = existing
+                var partialRetryCount: Int?
+                if hasTransientAssetFailure {
+                    let previous = existing.linkMetadata
+                    if previewFilename == nil,
+                       let filename = previous?.previewImageFilename,
+                       blobExistsAsRegularFile(named: filename, maxBytes: BuferConstants.maxLinkPreviewImageBytes) {
+                        previewFilename = filename
+                    }
+                    if faviconFilename == nil,
+                       let filename = previous?.faviconFilename,
+                       blobExistsAsRegularFile(named: filename, maxBytes: BuferConstants.maxFaviconBytes) {
+                        faviconFilename = filename
+                    }
+                    partialRetryCount = min(
+                        (previous?.partialRetryCount ?? 0) + 1,
+                        LinkPreviewMetadata.maxPartialRetries
+                    )
+                }
                 updated.linkMetadata = LinkPreviewMetadata(
                     pageTitle: cleanedTitle,
                     previewImageFilename: previewFilename,
                     faviconFilename: faviconFilename,
                     fetchedAt: fetchedAt,
-                    metadataVersion: LinkPreviewMetadata.currentVersion
+                    metadataVersion: LinkPreviewMetadata.currentVersion,
+                    partialRetryCount: partialRetryCount
                 )
                 storedItems[index] = updated
                 try persistOrRollbackLocked(previousItems: previousItems)

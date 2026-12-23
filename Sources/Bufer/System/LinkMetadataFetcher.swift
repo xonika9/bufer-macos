@@ -7,6 +7,8 @@ struct LinkMetadataResult: Sendable, Equatable {
     let pageTitle: String?
     let previewImageData: Data?
     let faviconData: Data?
+    /// The preview image, or every usable favicon candidate, failed in a way worth retrying later.
+    var hasTransientAssetFailure: Bool = false
 
     var isEmpty: Bool {
         pageTitle == nil && previewImageData == nil && faviconData == nil
@@ -148,58 +150,94 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         }
         let targetFaviconURLs = resolvedFaviconURLs
 
-        async let previewImageTask: Data? = {
-            guard !Task.isCancelled,
-                  let imageURL = targetPreviewImageURL,
-                  await self.dnsResolver.isSafePublicURLAsync(imageURL) else {
-                return nil
+        async let previewImageTask: AssetOutcome = {
+            guard let imageURL = targetPreviewImageURL else {
+                return .rejected
             }
-            guard let downloaded = await self.fetchBoundedData(
+            return await self.fetchImageAsset(
                 from: imageURL,
+                maxDimension: Self.maxPreviewDimension,
                 maxBytes: BuferConstants.maxLinkPreviewImageBytes,
                 accept: "image/*"
-            ) else {
-                return nil
-            }
-            return Self.normalizeRasterImage(
-                downloaded.data,
-                maxDimension: Self.maxPreviewDimension,
-                maxBytes: BuferConstants.maxLinkPreviewImageBytes
             )
         }()
 
-        async let faviconTask: Data? = {
+        async let faviconTask: AssetOutcome = {
+            var sawTransientFailure = false
             for candidate in targetFaviconURLs.prefix(5) {
                 guard !Task.isCancelled else { break }
-                guard await self.dnsResolver.isSafePublicURLAsync(candidate) else {
-                    continue
-                }
-                guard let downloaded = await self.fetchBoundedData(
+                let outcome = await self.fetchImageAsset(
                     from: candidate,
+                    maxDimension: Self.maxFaviconDimension,
                     maxBytes: BuferConstants.maxFaviconBytes,
                     accept: "image/png,image/x-icon,image/vnd.microsoft.icon,image/webp,image/*;q=0.8"
-                ) else {
-                    continue
-                }
-                if let normalized = Self.normalizeRasterImage(
-                    downloaded.data,
-                    maxDimension: Self.maxFaviconDimension,
-                    maxBytes: BuferConstants.maxFaviconBytes
-                ) {
-                    return normalized
+                )
+                switch outcome {
+                case .image:
+                    return outcome
+                case .transientFailure:
+                    sawTransientFailure = true
+                case .rejected:
+                    break
                 }
             }
-            return nil
+            return sawTransientFailure ? .transientFailure : .rejected
         }()
 
         let previewImage = await previewImageTask
         let favicon = await faviconTask
         let result = LinkMetadataResult(
             pageTitle: resolvedTitle,
-            previewImageData: previewImage,
-            faviconData: favicon
+            previewImageData: previewImage.data,
+            faviconData: favicon.data,
+            hasTransientAssetFailure: !Task.isCancelled
+                && (previewImage.isTransientFailure || favicon.isTransientFailure)
         )
         return result.isEmpty ? nil : result
+    }
+
+    private enum AssetOutcome: Sendable {
+        case image(Data)
+        case transientFailure
+        case rejected
+
+        var data: Data? {
+            if case let .image(data) = self { return data }
+            return nil
+        }
+
+        var isTransientFailure: Bool {
+            if case .transientFailure = self { return true }
+            return false
+        }
+    }
+
+    private func fetchImageAsset(
+        from url: URL,
+        maxDimension: Int,
+        maxBytes: Int,
+        accept: String
+    ) async -> AssetOutcome {
+        guard !Task.isCancelled else {
+            return .rejected
+        }
+        switch await dnsResolver.publicURLSafety(of: url) {
+        case .safe:
+            break
+        case .unresolved:
+            return .transientFailure
+        case .unsafe:
+            return .rejected
+        }
+        switch await fetchBoundedData(from: url, maxBytes: maxBytes, accept: accept) {
+        case let .success(payload):
+            return Self.normalizeRasterImage(payload.data, maxDimension: maxDimension, maxBytes: maxBytes)
+                .map(AssetOutcome.image) ?? .rejected
+        case .transientFailure:
+            return .transientFailure
+        case .rejected:
+            return .rejected
+        }
     }
 
     private func fetchParsedHTML(from url: URL) async -> (parsed: ParsedLinkHTML, finalURL: URL)? {
@@ -208,7 +246,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
             maxBytes: BuferConstants.maxLinkHTMLBytes,
             accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
             stopAtEndHead: true
-        ) else {
+        ).payload else {
             return nil
         }
         guard Self.isHTMLMIMEType(htmlPayload.mimeType),
@@ -624,12 +662,39 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         let textEncodingName: String?
     }
 
+    enum DownloadOutcome: Sendable {
+        case success(DownloadedPayload)
+        /// Transport error, timeout, HTTP 5xx, or an unresolved host: a later attempt may succeed.
+        case transientFailure
+        /// Policy rejection, HTTP 4xx, unusable content, or cancellation: never retried.
+        case rejected
+
+        var payload: DownloadedPayload? {
+            if case let .success(payload) = self { return payload }
+            return nil
+        }
+    }
+
+    /// Transport errors that retrying the same URL cannot fix.
+    fileprivate static func isTransientTransportError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else {
+            return true
+        }
+        switch urlError.code {
+        case .cancelled, .badURL, .unsupportedURL, .httpTooManyRedirects,
+             .appTransportSecurityRequiresSecureConnection, .dataLengthExceedsMaximum:
+            return false
+        default:
+            return true
+        }
+    }
+
     private func fetchBoundedData(
         from url: URL,
         maxBytes: Int,
         accept: String,
         stopAtEndHead: Bool = false
-    ) async -> DownloadedPayload? {
+    ) async -> DownloadOutcome {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -638,7 +703,7 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         request.setValue(accept, forHTTPHeaderField: "Accept")
 
         guard !Task.isCancelled else {
-            return nil
+            return .rejected
         }
 
         let task = session.dataTask(with: request)
@@ -785,38 +850,57 @@ final class DNSSafetyResolver: @unchecked Sendable {
         )
     }
 
+    enum URLSafety: Sendable, Equatable {
+        case safe
+        case unsafe
+        /// The lookup timed out or returned nothing. Never fetched, but may resolve later.
+        case unresolved
+
+        init(resolvedAddresses: [String]) {
+            if resolvedAddresses.isEmpty {
+                self = .unresolved
+            } else {
+                self = LinkMetadataFetcher.allPublic(resolvedAddresses) ? .safe : .unsafe
+            }
+        }
+    }
+
     func isSafePublicURLAsync(_ url: URL) async -> Bool {
+        await publicURLSafety(of: url) == .safe
+    }
+
+    func publicURLSafety(of url: URL) async -> URLSafety {
         guard !Task.isCancelled,
               LinkMetadataFetcher.isSyntacticallySafePublicURL(url),
               let host = LinkMetadataFetcher.normalizedHost(from: url) else {
-            return false
+            return .unsafe
         }
         if LinkMetadataFetcher.isIPAddressLiteral(host) {
-            return LinkMetadataFetcher.isPublicIPAddress(host)
+            return LinkMetadataFetcher.isPublicIPAddress(host) ? .safe : .unsafe
         }
-        return LinkMetadataFetcher.allPublic(await resolveHostAddressesBounded(host))
+        return URLSafety(resolvedAddresses: await resolveHostAddressesBounded(host))
     }
 
     @discardableResult
     func resolveSafePublicURLWithCallback(
         _ url: URL,
-        completion: @escaping @Sendable (Bool) -> Void
+        completion: @escaping @Sendable (URLSafety) -> Void
     ) -> DNSLookupHandle? {
         guard LinkMetadataFetcher.isSyntacticallySafePublicURL(url),
               let host = LinkMetadataFetcher.normalizedHost(from: url) else {
-            completion(false)
+            completion(.unsafe)
             return nil
         }
         if LinkMetadataFetcher.isIPAddressLiteral(host) {
-            completion(LinkMetadataFetcher.isPublicIPAddress(host))
+            completion(LinkMetadataFetcher.isPublicIPAddress(host) ? .safe : .unsafe)
             return nil
         }
         if let cached = cachedPublicAddresses(for: host) {
-            completion(LinkMetadataFetcher.allPublic(cached))
+            completion(URLSafety(resolvedAddresses: cached))
             return nil
         }
         return resolveHostAddressesWithTimeout(host) { resolved in
-            completion(LinkMetadataFetcher.allPublic(resolved))
+            completion(URLSafety(resolvedAddresses: resolved))
         }
     }
 
@@ -988,14 +1072,16 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         var data = Data()
         var finishedEarly = false
         var rejected = false
-        var continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?
+        /// Set together with `rejected` when the failure may resolve on a later attempt.
+        var failedTransiently = false
+        var continuation: CheckedContinuation<LinkMetadataFetcher.DownloadOutcome, Never>?
         var activeDNSHandle: DNSLookupHandle?
 
         init(
             originalURL: URL,
             maxBytes: Int,
             stopAtEndHead: Bool,
-            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>
+            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadOutcome, Never>
         ) {
             self.originalURL = originalURL
             self.maxBytes = maxBytes
@@ -1028,7 +1114,7 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         originalURL: URL,
         maxBytes: Int,
         stopAtEndHead: Bool,
-        continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>
+        continuation: CheckedContinuation<LinkMetadataFetcher.DownloadOutcome, Never>
     ) -> Bool {
         let taskID = task.taskIdentifier
         let alreadyCancelled: Bool = lock.withLock {
@@ -1045,7 +1131,7 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
             return false
         }
         if alreadyCancelled {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .rejected)
             return false
         }
         return true
@@ -1056,7 +1142,7 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         let taskState = task.state
         let action: (
             shouldCancelTask: Bool,
-            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?,
+            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadOutcome, Never>?,
             dnsHandle: DNSLookupHandle?
         ) = lock.withLock {
             if let transfer = transfers[taskID] {
@@ -1076,7 +1162,7 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         if action.shouldCancelTask {
             task.cancel()
         }
-        action.continuation?.resume(returning: nil)
+        action.continuation?.resume(returning: .rejected)
     }
 
     func urlSession(
@@ -1112,10 +1198,10 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
             return
         }
         let completionBox = UncheckedSendableBox(value: completionHandler)
-        let handle = dnsResolver.resolveSafePublicURLWithCallback(destination) { [weak self] isSafe in
+        let handle = dnsResolver.resolveSafePublicURLWithCallback(destination) { [weak self] safety in
             self?.clearCompletedDNSHandle(for: taskID)
-            guard let self, isSafe else {
-                self?.markRejected(taskIdentifier: taskID)
+            guard let self, safety == .safe else {
+                self?.markRejected(taskIdentifier: taskID, isTransient: safety == .unresolved)
                 completionBox.value(nil)
                 return
             }
@@ -1138,7 +1224,11 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
     ) {
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
-            markRejected(taskIdentifier: dataTask.taskIdentifier)
+            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            markRejected(
+                taskIdentifier: dataTask.taskIdentifier,
+                isTransient: (500...599).contains(statusCode)
+            )
             completionHandler(.cancel)
             return
         }
@@ -1156,10 +1246,10 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         let expectedContentLength = httpResponse.expectedContentLength
         let completionBox = UncheckedSendableBox(value: completionHandler)
 
-        let handle = dnsResolver.resolveSafePublicURLWithCallback(finalURL) { [weak self] isSafe in
+        let handle = dnsResolver.resolveSafePublicURLWithCallback(finalURL) { [weak self] safety in
             self?.clearCompletedDNSHandle(for: taskID)
-            guard let self, isSafe else {
-                self?.markRejected(taskIdentifier: taskID)
+            guard let self, safety == .safe else {
+                self?.markRejected(taskIdentifier: taskID, isTransient: safety == .unresolved)
                 completionBox.value(.cancel)
                 return
             }
@@ -1204,7 +1294,11 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
             if let remoteAddress = transaction.remoteAddress,
                !remoteAddress.isEmpty,
                !LinkMetadataFetcher.isPublicIPAddress(remoteAddress) {
-                markRejected(taskIdentifier: task.taskIdentifier)
+                // A blocked address outranks an earlier transient failure such as an HTTP 5xx.
+                lock.withLock {
+                    transfers[task.taskIdentifier]?.rejected = true
+                    transfers[task.taskIdentifier]?.failedTransiently = false
+                }
                 return
             }
         }
@@ -1254,14 +1348,14 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let taskID = task.taskIdentifier
         let finished: (
-            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadedPayload?, Never>?,
-            payload: LinkMetadataFetcher.DownloadedPayload?,
+            continuation: CheckedContinuation<LinkMetadataFetcher.DownloadOutcome, Never>?,
+            outcome: LinkMetadataFetcher.DownloadOutcome,
             dnsHandle: DNSLookupHandle?
         ) = lock.withLock {
             redirectCounts.removeValue(forKey: taskID)
             recordCompletedTaskIDLocked(taskID)
             guard let transfer = transfers.removeValue(forKey: taskID) else {
-                return (nil, nil, nil)
+                return (nil, .rejected, nil)
             }
             let continuation = transfer.continuation
             transfer.continuation = nil
@@ -1272,7 +1366,10 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
                 && !transfer.data.isEmpty
                 && (error == nil || transfer.finishedEarly)
             guard succeeded else {
-                return (continuation, nil, dnsHandle)
+                let isTransient = transfer.rejected
+                    ? transfer.failedTransiently
+                    : error.map(LinkMetadataFetcher.isTransientTransportError) ?? false
+                return (continuation, isTransient ? .transientFailure : .rejected, dnsHandle)
             }
             let payload = LinkMetadataFetcher.DownloadedPayload(
                 data: transfer.data,
@@ -1280,10 +1377,10 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
                 mimeType: transfer.mimeType,
                 textEncodingName: transfer.textEncodingName
             )
-            return (continuation, payload, dnsHandle)
+            return (continuation, .success(payload), dnsHandle)
         }
         finished.dnsHandle?.cancel()
-        finished.continuation?.resume(returning: finished.payload)
+        finished.continuation?.resume(returning: finished.outcome)
     }
 
     private func isTransferActive(_ taskID: Int) -> Bool {
@@ -1329,10 +1426,13 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         }
     }
 
-    private func markRejected(taskIdentifier: Int) {
+    /// The first rejection decides whether the failure is transient; cancelling the task
+    /// afterwards must not reclassify it.
+    private func markRejected(taskIdentifier: Int, isTransient: Bool = false) {
         lock.withLock {
-            if let transfer = transfers[taskIdentifier] {
+            if let transfer = transfers[taskIdentifier], !transfer.rejected {
                 transfer.rejected = true
+                transfer.failedTransiently = isTransient
             }
         }
     }

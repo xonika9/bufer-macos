@@ -659,7 +659,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - Clear history
 
     @MainActor
-    func testClearHistoryConfirmationPreservesPinnedEntriesAndBlobs() throws {
+    func testClearHistoryConfirmationPreservesPinnedEntriesAndBlobs() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -679,7 +679,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(pinnedBlob).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(unpinnedBlob).path))
         XCTAssertNotNil(viewModel.thumbnailImage(for: unpinnedImage))
-        XCTAssertNotNil(viewModel.fullImage(for: unpinnedImage))
+        try await loadImagePreview(for: unpinnedImage, in: viewModel)
         XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
         XCTAssertEqual(viewModel.cachedImageCount, 1)
 
@@ -896,7 +896,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - Caches and presentation
 
     @MainActor
-    func testThumbnailAndImageCachesLoadOnDemandAndClearOnDelete() throws {
+    func testThumbnailAndImageCachesLoadOnDemandAndClearOnDelete() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -911,8 +911,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(firstThumbnail === secondThumbnail)
         XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
 
-        let firstFull = try XCTUnwrap(viewModel.fullImage(for: item))
-        let secondFull = try XCTUnwrap(viewModel.fullImage(for: item))
+        let firstFull = try await loadImagePreview(for: item, in: viewModel)
+        let secondFull = try XCTUnwrap(viewModel.imagePreview(for: item)?.image)
         XCTAssertTrue(firstFull === secondFull)
         XCTAssertEqual(viewModel.cachedImageCount, 1)
 
@@ -1090,7 +1090,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testReloadPrunesStaleThumbnailAndFullImageCacheEntries() throws {
+    func testReloadPrunesStaleThumbnailAndFullImageCacheEntries() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -1100,8 +1100,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         XCTAssertNotNil(viewModel.thumbnailImage(for: first))
         XCTAssertNotNil(viewModel.thumbnailImage(for: second))
-        XCTAssertNotNil(viewModel.fullImage(for: first))
-        XCTAssertNotNil(viewModel.fullImage(for: second))
+        try await loadImagePreview(for: first, in: viewModel)
+        try await loadImagePreview(for: second, in: viewModel)
         XCTAssertEqual(viewModel.cachedThumbnailCount, 2)
         XCTAssertEqual(viewModel.cachedImageCount, 2)
 
@@ -1112,8 +1112,172 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         viewModel.releaseFullImageCache()
         XCTAssertEqual(viewModel.cachedImageCount, 0)
-        XCTAssertNotNil(viewModel.fullImage(for: first))
+        try await loadImagePreview(for: first, in: viewModel)
         XCTAssertEqual(viewModel.cachedImageCount, 1)
+    }
+
+    // MARK: - Background image previews
+
+    func testImagePreviewDecodeBoundsPixelsAndKeepsLogicalSize() throws {
+        let large = try XCTUnwrap(
+            HistoryMediaCache.decodeImagePreview(from: makeTestPNG(width: 3200, height: 800))
+        )
+        XCTAssertEqual(large.cgImage.width, 1600)
+        XCTAssertEqual(large.cgImage.height, 400)
+        XCTAssertEqual(large.logicalSize, CGSize(width: 3200, height: 800))
+
+        let small = try XCTUnwrap(
+            HistoryMediaCache.decodeImagePreview(from: makeTestPNG(width: 48, height: 20))
+        )
+        XCTAssertEqual(small.cgImage.width, 48)
+        XCTAssertEqual(small.cgImage.height, 20)
+        XCTAssertEqual(small.logicalSize, CGSize(width: 48, height: 20))
+
+        let retinaPNG = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(retinaPNG, "public.png" as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(
+            destination,
+            small.cgImage,
+            [kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144] as CFDictionary
+        )
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let retina = try XCTUnwrap(HistoryMediaCache.decodeImagePreview(from: retinaPNG as Data))
+        XCTAssertEqual(retina.cgImage.width, 48)
+        XCTAssertEqual(retina.logicalSize.width, 24, accuracy: 0.05)
+        XCTAssertEqual(retina.logicalSize.height, 10, accuracy: 0.05)
+
+        XCTAssertNil(HistoryMediaCache.decodeImagePreview(from: Data("not an image".utf8)))
+    }
+
+    @MainActor
+    func testImagePreviewMissReturnsThumbnailThenPublishesOffMainDecode() async throws {
+        let store = HistoryStore(directoryURL: try makeDirectory())
+        let item = try recordImage(width: 2000, height: 1000, source: nil, at: date(14, 0), in: store)
+        let decoder = GatedPreviewDecoder()
+        let cache = HistoryMediaCache(store: store, previewDecoder: decoder.decode)
+        var publishedCount = 0
+        cache.onImagePreviewLoaded = { publishedCount += 1 }
+
+        let fallback = try XCTUnwrap(cache.imagePreview(for: item))
+        XCTAssertTrue(fallback.isThumbnailFallback)
+        XCTAssertTrue(fallback.image === cache.thumbnailImage(for: item))
+        XCTAssertEqual(fallback.displaySize, CGSize(width: 2000, height: 1000))
+        XCTAssertEqual(cache.cachedImageCount, 0)
+        XCTAssertEqual(publishedCount, 0)
+
+        let task = try XCTUnwrap(cache.imagePreviewTask(for: item.id))
+        XCTAssertTrue(try XCTUnwrap(cache.imagePreview(for: item)).isThumbnailFallback)
+        decoder.open()
+        await task.value
+
+        XCTAssertEqual(decoder.ranOnMainThread, [false])
+        XCTAssertEqual(publishedCount, 1)
+        XCTAssertNil(cache.imagePreviewTask(for: item.id))
+        let loaded = try XCTUnwrap(cache.imagePreview(for: item))
+        XCTAssertFalse(loaded.isThumbnailFallback)
+        XCTAssertEqual(loaded.displaySize, CGSize(width: 2000, height: 1000))
+        XCTAssertEqual(loaded.image.representations.first?.pixelsWide, 1600)
+        XCTAssertTrue(cache.imagePreview(for: item)?.image === loaded.image)
+        XCTAssertEqual(decoder.ranOnMainThread.count, 1)
+    }
+
+    @MainActor
+    func testCancelledImagePreviewDecodesNeverReachCacheOrObservers() async throws {
+        let store = HistoryStore(directoryURL: try makeDirectory())
+        let item = try recordImage(width: 40, height: 30, source: nil, at: date(14, 0), in: store)
+
+        let interruptions: [(name: String, run: @MainActor (HistoryMediaCache) throws -> Void)] = [
+            ("selection moved", { $0.cancelImagePreviewLoads { _ in true } }),
+            ("panel hidden", { $0.releaseLargeImages() }),
+            ("history cleared", { $0.clearAll() }),
+            ("entry pruned", { $0.prune(keeping: []) }),
+            ("entry deleted from store", { _ in _ = try store.delete(id: item.id) })
+        ]
+        for interruption in interruptions {
+            let decoder = GatedPreviewDecoder()
+            let cache = HistoryMediaCache(store: store, previewDecoder: decoder.decode)
+            var publishedCount = 0
+            cache.onImagePreviewLoaded = { publishedCount += 1 }
+            XCTAssertNotNil(cache.imagePreview(for: item), interruption.name)
+            let task = try XCTUnwrap(cache.imagePreviewTask(for: item.id), interruption.name)
+            await decoder.waitUntilStarted()
+
+            try interruption.run(cache)
+            decoder.open()
+            await task.value
+
+            XCTAssertEqual(cache.cachedImageCount, 0, interruption.name)
+            XCTAssertEqual(publishedCount, 0, interruption.name)
+            XCTAssertNil(cache.imagePreviewTask(for: item.id), interruption.name)
+        }
+    }
+
+    @MainActor
+    func testFailedImagePreviewIsReportedOnceAndRetriedAfterRelease() async throws {
+        let directory = try makeDirectory()
+        let viewModel = try makeHarness(directory: directory).viewModel
+        let item = try recordImage(width: 40, height: 30, source: nil, at: date(14, 0), in: viewModel.store)
+        viewModel.reloadItems()
+        let blobURL = directory.appendingPathComponent("blobs", isDirectory: true)
+            .appendingPathComponent(try XCTUnwrap(item.image?.blobFilename))
+        let blob = try Data(contentsOf: blobURL)
+        try FileManager.default.removeItem(at: blobURL)
+
+        XCTAssertNotNil(viewModel.imagePreview(for: item))
+        await viewModel.imagePreviewTask(for: item.id)?.value
+        XCTAssertNil(viewModel.imagePreview(for: item))
+        XCTAssertNil(viewModel.imagePreviewTask(for: item.id))
+
+        try blob.write(to: blobURL)
+        viewModel.releaseFullImageCache()
+        try await loadImagePreview(for: item, in: viewModel)
+    }
+
+    @MainActor
+    func testImagePreviewFollowsSelectionAndResumesAfterPanelHide() async throws {
+        let viewModel = try makeHarness(directory: try makeDirectory()).viewModel
+        let first = try recordImage(width: 40, height: 30, source: nil, at: date(14, 0), in: viewModel.store)
+        let second = try recordImage(width: 44, height: 30, source: nil, at: date(13, 0), in: viewModel.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.selectedItemID, first.id)
+
+        // Selection moves away: the stale decode is dropped and views are told to ask again.
+        XCTAssertNotNil(viewModel.imagePreview(for: first))
+        let staleTask = try XCTUnwrap(viewModel.imagePreviewTask(for: first.id))
+        let revisionBeforeMove = viewModel.imagePreviewRevision
+        viewModel.selectItem(second.id)
+        XCTAssertNil(viewModel.imagePreviewTask(for: first.id))
+        XCTAssertGreaterThan(viewModel.imagePreviewRevision, revisionBeforeMove)
+        await staleTask.value
+        XCTAssertEqual(viewModel.cachedImageCount, 0)
+
+        // The finished decode invalidates a SwiftUI-style observer.
+        let changed = expectation(description: "preview observers are notified")
+        withObservationTracking {
+            _ = viewModel.imagePreview(for: second)
+        } onChange: {
+            changed.fulfill()
+        }
+        await viewModel.imagePreviewTask(for: second.id)?.value
+        await fulfillment(of: [changed], timeout: 2)
+        XCTAssertEqual(viewModel.imagePreview(for: second)?.isThumbnailFallback, false)
+
+        // Hiding stays silent; showing the panel again requests the interrupted preview once.
+        viewModel.releaseFullImageCache()
+        viewModel.resumeInterruptedImagePreview()
+        XCTAssertNotNil(viewModel.imagePreview(for: second))
+        let hiddenTask = try XCTUnwrap(viewModel.imagePreviewTask(for: second.id))
+        let revisionBeforeHide = viewModel.imagePreviewRevision
+        viewModel.releaseFullImageCache()
+        await hiddenTask.value
+        XCTAssertEqual(viewModel.cachedImageCount, 0)
+        XCTAssertEqual(viewModel.imagePreviewRevision, revisionBeforeHide)
+        viewModel.resumeInterruptedImagePreview()
+        viewModel.resumeInterruptedImagePreview()
+        XCTAssertEqual(viewModel.imagePreviewRevision, revisionBeforeHide + 1)
+        try await loadImagePreview(for: second, in: viewModel)
     }
 
     @MainActor
@@ -2548,6 +2712,52 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             harness.store.items.first(where: { $0.id == firstLink.id })?.linkMetadata?.pageTitle,
             "Online: https://example.com/offline-1"
         )
+    }
+
+    @MainActor
+    func testPartialLinkMetadataRetriesOnlyAfterCooldownAndStopsAtLimit() async throws {
+        let directory = try makeDirectory()
+        var currentNow = dayDate(day: 19, hour: 15, minute: 0)
+        let fetcher = FakeLinkMetadataFetcher(
+            result: LinkMetadataResult(
+                pageTitle: "Partial",
+                previewImageData: nil,
+                faviconData: nil,
+                hasTransientAssetFailure: true
+            )
+        )
+        let viewModel = try makeHarness(
+            directory: directory,
+            linkMetadataFetcher: fetcher,
+            nowProvider: { currentNow }
+        ).viewModel
+        _ = try recordLink("https://example.com/partial", source: nil, at: date(14, 0), in: viewModel.store)
+
+        viewModel.reloadItems()
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(viewModel.selectedItem?.linkMetadata?.partialRetryCount, 1)
+
+        currentNow = currentNow.addingTimeInterval(HistoryViewModel.linkMetadataRetryCooldown - 1)
+        viewModel.reloadItems()
+        await viewModel.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(fetcher.requestedURLs.count, 1)
+
+        // A relaunch forgets in-memory attempts but still honors the stored fetch date.
+        let relaunched = try makeHarness(
+            directory: directory,
+            linkMetadataFetcher: fetcher,
+            nowProvider: { currentNow }
+        ).viewModel
+        await relaunched.flushPendingLinkMetadataFetches()
+        XCTAssertEqual(fetcher.requestedURLs.count, 1)
+
+        for expectedCount in [2, 3, 3, 3] {
+            currentNow = currentNow.addingTimeInterval(HistoryViewModel.linkMetadataRetryCooldown)
+            viewModel.reloadItems()
+            await viewModel.flushPendingLinkMetadataFetches()
+            XCTAssertEqual(fetcher.requestedURLs.count, expectedCount)
+            XCTAssertEqual(viewModel.selectedItem?.linkMetadata?.partialRetryCount, expectedCount)
+        }
     }
 
     @MainActor
@@ -4683,6 +4893,20 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    @discardableResult
+    private func loadImagePreview(
+        for item: ClipboardItem,
+        in viewModel: HistoryViewModel
+    ) async throws -> NSImage {
+        let initial = try XCTUnwrap(viewModel.imagePreview(for: item))
+        XCTAssertTrue(initial.isThumbnailFallback)
+        await viewModel.imagePreviewTask(for: item.id)?.value
+        let loaded = try XCTUnwrap(viewModel.imagePreview(for: item))
+        XCTAssertFalse(loaded.isThumbnailFallback)
+        return loaded.image
+    }
+
+    @MainActor
     private func makeHarness(
         directory: URL,
         trustInitially: Bool = false,
@@ -5289,6 +5513,37 @@ private final class GatedImageTextExtractor: ImageTextExtracting, @unchecked Sen
             return current
         }
         cont?.resume(returning: text)
+    }
+}
+
+/// Holds every decode until `open()`, so tests can interrupt a load that is already running.
+private final class GatedPreviewDecoder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var mainThreadFlags: [Bool] = []
+
+    var ranOnMainThread: [Bool] {
+        lock.withLock { mainThreadFlags }
+    }
+
+    @Sendable
+    func decode(_ data: Data) -> DecodedImagePreview? {
+        lock.withLock { mainThreadFlags.append(Thread.isMainThread) }
+        guard gate.wait(timeout: .now() + 5) == .success else {
+            return nil
+        }
+        return HistoryMediaCache.decodeImagePreview(from: data)
+    }
+
+    func open() {
+        gate.signal()
+    }
+
+    func waitUntilStarted() async {
+        for _ in 0..<500 where ranOnMainThread.isEmpty {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(ranOnMainThread.isEmpty, "Decode did not start")
     }
 }
 

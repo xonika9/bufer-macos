@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import Bufer
 
-final class LinkMetadataAndVisionTests: XCTestCase {
+final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
     // MARK: - LinkMetadataFetcher SSRF & privacy guards
 
     func testLinkMetadataSafetyAcceptsPublicURLsAndRejectsPrivateAndSensitiveOnes() throws {
@@ -739,7 +739,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
                     task.resume()
                 }
             }
-            XCTAssertNotNil(payload)
+            XCTAssertNotNil(payload.payload)
             delegate.cancel(task: task)
             delegate.cancel(task: task)
         }
@@ -756,7 +756,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             )
             delegate.urlSession(session, task: syntheticTask, didCompleteWithError: URLError(.cancelled))
         }
-        XCTAssertNil(syntheticPayload)
+        XCTAssertNil(syntheticPayload.payload)
         delegate.cancel(task: syntheticTask)
         delegate.cancel(task: syntheticTask)
         XCTAssertEqual(delegate.preCancelledTaskCount, 0)
@@ -774,7 +774,7 @@ final class LinkMetadataAndVisionTests: XCTestCase {
             )
             XCTAssertFalse(shouldResume)
         }
-        XCTAssertNil(preCancelledPayload)
+        XCTAssertNil(preCancelledPayload.payload)
         XCTAssertEqual(delegate.preCancelledTaskCount, 0)
         delegate.cancel(task: preCancelledTask)
         XCTAssertEqual(delegate.preCancelledTaskCount, 0)
@@ -1158,6 +1158,210 @@ final class LinkMetadataAndVisionTests: XCTestCase {
         let mimeOctet = try XCTUnwrap(mimeOctetResult)
         XCTAssertEqual(mimeOctet.pageTitle, "Octet Image")
         XCTAssertNotNil(mimeOctet.previewImageData)
+    }
+
+    // MARK: - Transient and permanent asset failures
+
+    private static let assetPageURL = "https://assets.example.com/page"
+    private static let assetImageURL = "https://img.example.com/og.png"
+    private static let assetIconURL = "https://assets.example.com/icon.png"
+
+    /// Serves a page with one `og:image` and one declared icon. `/favicon.ico` answers 404.
+    private func fetchAssetPage(
+        imageURL: String = LinkMetadataAndVisionTests.assetImageURL,
+        image: MockLinkURLProtocol.Action,
+        icon: MockLinkURLProtocol.Action,
+        resolveHostAddresses: @escaping @Sendable (String) -> [String] = { _ in ["93.184.216.34"] },
+        dnsLookupTimeoutSeconds: TimeInterval = 5
+    ) async throws -> LinkMetadataResult {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        let html = #"<html><head><title>Assets</title><meta property="og:image" content="\#(imageURL)"><link rel="icon" href="/icon.png"></head></html>"#
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.absoluteString {
+            case Self.assetPageURL:
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [Data(html.utf8)])
+            case imageURL:
+                return image
+            case Self.assetIconURL:
+                return icon
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: resolveHostAddresses,
+            dnsLookupTimeoutSeconds: dnsLookupTimeoutSeconds
+        )
+        let result = await fetcher.fetchMetadata(for: Self.assetPageURL)
+        return try XCTUnwrap(result)
+    }
+
+    private func pngResponse(width: Int = 32, height: Int = 24) -> MockLinkURLProtocol.Action {
+        .response(statusCode: 200, mimeType: "image/png", chunks: [makeTestPNG(width: width, height: height)])
+    }
+
+    func testTransientAssetFailuresAreReportedForRetry() async throws {
+        let failures: [(String, MockLinkURLProtocol.Action)] = [
+            ("HTTP 503", .response(statusCode: 503, mimeType: "text/plain", chunks: [Data("busy".utf8)])),
+            ("timeout", .error(URLError(.timedOut))),
+            ("connection lost", .error(URLError(.networkConnectionLost)))
+        ]
+        for (name, failure) in failures {
+            let result = try await fetchAssetPage(image: failure, icon: pngResponse())
+            XCTAssertTrue(result.hasTransientAssetFailure, name)
+            XCTAssertNil(result.previewImageData, name)
+            XCTAssertNotNil(result.faviconData, name)
+
+            let iconResult = try await fetchAssetPage(image: pngResponse(), icon: failure)
+            XCTAssertTrue(iconResult.hasTransientAssetFailure, "favicon: \(name)")
+            XCTAssertNotNil(iconResult.previewImageData, name)
+        }
+
+        let unresolved = try await fetchAssetPage(
+            image: pngResponse(),
+            icon: pngResponse(),
+            resolveHostAddresses: { $0 == "img.example.com" ? [] : ["93.184.216.34"] }
+        )
+        XCTAssertTrue(unresolved.hasTransientAssetFailure)
+        XCTAssertNil(unresolved.previewImageData)
+
+        let slowDNS = try await fetchAssetPage(
+            image: pngResponse(),
+            icon: pngResponse(),
+            resolveHostAddresses: { host in
+                if host == "img.example.com" { Thread.sleep(forTimeInterval: 0.6) }
+                return ["93.184.216.34"]
+            },
+            dnsLookupTimeoutSeconds: 0.2
+        )
+        XCTAssertTrue(slowDNS.hasTransientAssetFailure)
+
+        let unresolvedRedirect = try await fetchAssetPage(
+            image: .redirect(to: "https://cdn.example.com/og.png"),
+            icon: pngResponse(),
+            resolveHostAddresses: { $0 == "cdn.example.com" ? [] : ["93.184.216.34"] }
+        )
+        XCTAssertTrue(unresolvedRedirect.hasTransientAssetFailure)
+    }
+
+    func testFaviconFallbackSuccessHidesTransientCandidateFailure() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        let icon = pngResponse(width: 16, height: 16)
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.path {
+            case "/page":
+                let html = #"<html><head><title>Icons</title><link rel="icon" href="/icon.png"></head></html>"#
+                return .response(statusCode: 200, mimeType: "text/html", chunks: [Data(html.utf8)])
+            case "/icon.png":
+                return .response(statusCode: 500, mimeType: "text/plain", chunks: [])
+            case "/favicon.ico":
+                return icon
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+        let fetched = await fetcher.fetchMetadata(for: Self.assetPageURL)
+        let result = try XCTUnwrap(fetched)
+        XCTAssertNotNil(result.faviconData)
+        XCTAssertFalse(result.hasTransientAssetFailure)
+    }
+
+    func testPermanentAssetRejectionsAreNotRetried() async throws {
+        let store = HistoryStore(directoryURL: try makeDirectory())
+        let link = try recordAssetLink(in: store)
+        let oversized = Data(repeating: 0xAA, count: BuferConstants.maxLinkPreviewImageBytes + 1)
+        let rejections: [(String, String, MockLinkURLProtocol.Action)] = [
+            ("HTTP 404", Self.assetImageURL, .response(statusCode: 404, mimeType: "text/plain", chunks: [])),
+            ("wrong MIME type", Self.assetImageURL, .response(statusCode: 200, mimeType: "text/html", chunks: [makeTestPNG()])),
+            ("undecodable", Self.assetImageURL, .response(statusCode: 200, mimeType: "image/png", chunks: [Data("junk".utf8)])),
+            ("oversized", Self.assetImageURL, .response(statusCode: 200, mimeType: "image/png", chunks: [oversized])),
+            ("private address", "https://127.0.0.1/og.png", pngResponse()),
+            ("private DNS answer", "https://private.example.com/og.png", pngResponse()),
+            ("private redirect", Self.assetImageURL, .redirect(to: "https://private.example.com/og.png"))
+        ]
+        for (name, imageURL, action) in rejections {
+            let result = try await fetchAssetPage(
+                imageURL: imageURL,
+                image: action,
+                icon: pngResponse(),
+                resolveHostAddresses: { $0 == "private.example.com" ? ["10.0.0.1"] : ["93.184.216.34"] }
+            )
+            XCTAssertFalse(result.hasTransientAssetFailure, name)
+            XCTAssertNil(result.previewImageData, name)
+            let metadata = try storeResult(result, for: link, in: store)
+            XCTAssertNil(metadata.partialRetryCount, name)
+            XCTAssertFalse(metadata.needsRefresh, name)
+        }
+    }
+
+    func testLaterSuccessfulFetchCompletesPartialLinkMetadata() async throws {
+        let store = HistoryStore(directoryURL: try makeDirectory())
+        let link = try recordAssetLink(in: store)
+        let failure = MockLinkURLProtocol.Action.response(statusCode: 502, mimeType: "text/plain", chunks: [])
+
+        let partial = try storeResult(
+            try await fetchAssetPage(image: failure, icon: pngResponse()),
+            for: link,
+            in: store
+        )
+        XCTAssertEqual(partial.partialRetryCount, 1)
+        XCTAssertTrue(partial.needsRefresh)
+        XCTAssertNil(partial.previewImageFilename)
+        let faviconName = try XCTUnwrap(partial.faviconFilename)
+
+        let stillPartial = try storeResult(
+            try await fetchAssetPage(image: failure, icon: failure),
+            for: link,
+            in: store
+        )
+        XCTAssertEqual(stillPartial.partialRetryCount, 2)
+        XCTAssertTrue(stillPartial.needsRefresh)
+        XCTAssertEqual(stillPartial.faviconFilename, faviconName)
+
+        let complete = try storeResult(
+            try await fetchAssetPage(image: pngResponse(), icon: pngResponse()),
+            for: link,
+            in: store
+        )
+        XCTAssertNil(complete.partialRetryCount)
+        XCTAssertFalse(complete.needsRefresh)
+        XCTAssertNotNil(complete.previewImageFilename)
+    }
+
+    private func recordAssetLink(in store: HistoryStore) throws -> ClipboardItem {
+        try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: Self.assetPageURL, urlString: Self.assetPageURL),
+                config: .default,
+                now: fixedDate()
+            )
+        )
+    }
+
+    private func storeResult(
+        _ result: LinkMetadataResult,
+        for link: ClipboardItem,
+        in store: HistoryStore
+    ) throws -> LinkPreviewMetadata {
+        let updated = try store.updateLinkMetadata(
+            id: link.id,
+            pageTitle: result.pageTitle,
+            previewImageData: result.previewImageData,
+            faviconData: result.faviconData,
+            hasTransientAssetFailure: result.hasTransientAssetFailure,
+            fetchedAt: fixedDate()
+        )
+        return try XCTUnwrap(updated?.linkMetadata)
     }
 
     // MARK: - Vision offline OCR & QR

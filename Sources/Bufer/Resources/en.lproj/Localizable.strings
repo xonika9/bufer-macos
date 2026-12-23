@@ -292,6 +292,8 @@
 "update.error.unavailable" = "Updates aren't available in this build.";
 "update.installed.version" = "Version %@ is installed";
 "update.installed.versionWithBuild" = "Version %@ (%@) is installed";
+"launch.storageUnavailable.title" = "Bufer can't access its data folder";
+"launch.storageUnavailable.message" = "Check that your disk has free space and that your account can write to its Library folder, then open Bufer again.";
 "status.storageError" = "Couldn't update history on disk.";
 "settings.config.corruptError" = "Settings file was corrupted and backed up. Tracking and link previews are paused until you restore defaults or save settings.";
 "settings.config.unreadableError" = "Settings folder or file couldn't be read. Tracking and link previews are paused until permissions are fixed.";

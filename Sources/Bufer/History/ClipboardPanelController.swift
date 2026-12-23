@@ -520,6 +520,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     private func presentPanel() {
         presentationGeneration &+= 1
+        viewModel.resumeInterruptedImagePreview()
         applyAppearance(appearanceMode)
         positionPanel()
         panel.invalidateShadow()

@@ -161,6 +161,9 @@ final class HistoryViewModel {
         didSet {
             if selectedItemID != oldValue {
                 invalidateCachedActions()
+                if mediaCache.cancelImagePreviewLoads(where: { $0 != selectedItemID }) {
+                    imagePreviewRevision &+= 1
+                }
             }
             if !suppressesSelectionLinkFetch, let item = selectedItem, item.type == .link {
                 ensureLinkMetadata(for: item)
@@ -320,6 +323,8 @@ final class HistoryViewModel {
     private(set) var searchFocusRequestID: Int = 0
     private(set) var deleteRecentCounts: [RecentDeleteWindow: Int] = [:]
     private var actionsCacheVersion: Int = 0
+    /// Read by `imagePreview(for:)`, so views refresh when a decode finishes or must be requested again.
+    private(set) var imagePreviewRevision: Int = 0
 
     @ObservationIgnored let store: HistoryStore
     @ObservationIgnored let calendar: Calendar
@@ -339,6 +344,7 @@ final class HistoryViewModel {
     @ObservationIgnored private let accessibilityAnnouncer: @MainActor (String) -> Void
 
     @ObservationIgnored private let mediaCache: HistoryMediaCache
+    @ObservationIgnored private var hasInterruptedImagePreview = false
     @ObservationIgnored private var allItemsSnapshot: [ClipboardItem] = []
     @ObservationIgnored private(set) var flatItemIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var searchIndex = HistorySearchIndex()
@@ -414,6 +420,9 @@ final class HistoryViewModel {
         self.accessibilityAnnouncer = accessibilityAnnouncer
         self.isAccessibilityGranted = accessibilityChecker.isTrusted
         self.targetApplication = nil
+        mediaCache.onImagePreviewLoaded = { [weak self] in
+            self?.imagePreviewRevision &+= 1
+        }
         reloadItems()
     }
 
@@ -743,6 +752,7 @@ final class HistoryViewModel {
 
     func cancelBackgroundWork() {
         cancelAllLinkMetadataTasks()
+        mediaCache.cancelImagePreviewLoads { _ in true }
         cancelPendingImageExtraction()
         clearStatusBanner()
     }
@@ -878,6 +888,13 @@ final class HistoryViewModel {
                 return false
             }
         }
+        // `attemptedLinkMetadataAt` does not survive a relaunch; the stored fetch date does.
+        if let metadata = item.linkMetadata, metadata.isAwaitingPartialRetry {
+            let elapsed = attemptDate.timeIntervalSince(metadata.fetchedAt)
+            if elapsed >= 0 && elapsed < Self.linkMetadataRetryCooldown {
+                return false
+            }
+        }
 
         attemptedLinkMetadataAt[item.id] = attemptDate
         let itemID = item.id
@@ -902,6 +919,7 @@ final class HistoryViewModel {
                     pageTitle: fetched.pageTitle,
                     previewImageData: fetched.previewImageData,
                     faviconData: fetched.faviconData,
+                    hasTransientAssetFailure: fetched.hasTransientAssetFailure,
                     fetchedAt: fetchedAt
                 )
             }
@@ -964,8 +982,23 @@ final class HistoryViewModel {
         mediaCache.thumbnailImage(for: item)
     }
 
-    func fullImage(for item: ClipboardItem) -> NSImage? {
-        mediaCache.fullImage(for: item)
+    func imagePreview(for item: ClipboardItem) -> EntryImagePreview? {
+        _ = imagePreviewRevision
+        return mediaCache.imagePreview(for: item)
+    }
+
+    func imagePreviewTask(for id: UUID) -> Task<Void, Never>? {
+        mediaCache.imagePreviewTask(for: id)
+    }
+
+    /// Hiding the panel cancels a running decode without refreshing the hidden view, so the view
+    /// has to ask for it again once the panel is back on screen.
+    func resumeInterruptedImagePreview() {
+        guard hasInterruptedImagePreview else {
+            return
+        }
+        hasInterruptedImagePreview = false
+        imagePreviewRevision &+= 1
     }
 
     func filePreviewImage(for item: ClipboardItem) -> NSImage? {
@@ -973,7 +1006,9 @@ final class HistoryViewModel {
     }
 
     func releaseFullImageCache() {
-        mediaCache.releaseLargeImages()
+        if mediaCache.releaseLargeImages() {
+            hasInterruptedImagePreview = true
+        }
         searchIndex.removeAll()
     }
 
@@ -990,7 +1025,9 @@ final class HistoryViewModel {
     }
 
     func clearCaches() {
-        mediaCache.clearAll()
+        if mediaCache.clearAll() {
+            imagePreviewRevision &+= 1
+        }
         searchIndex.removeAll()
         imageExtractionCache.removeAll()
         imageExtractionCacheOrder.removeAll()

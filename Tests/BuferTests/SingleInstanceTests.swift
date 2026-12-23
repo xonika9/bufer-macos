@@ -439,6 +439,50 @@ final class SingleInstanceGateTests: XCTestCase {
         XCTAssertEqual(channel.observerCount, 0)
     }
 
+    @MainActor
+    func testStorageAlertIsSkippedWhenDataDirectoryIsOverridden() {
+        for value in ["/tmp/bufer-smoke", "relative-and-invalid"] {
+            SingleInstanceGate.presentStorageUnavailableAlertIfInteractive(
+                environment: [BuferConstants.dataDirectoryEnvironmentKey: value],
+                presenter: { _, _ in XCTFail("Automated runs must not show a modal alert") }
+            )
+        }
+    }
+
+    @MainActor
+    func testStorageAlertIsLocalizedAndPathFreeForInteractiveLaunch() throws {
+        let resources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Bufer/Resources", isDirectory: true)
+        var titles: Set<String> = []
+        for language in ["ru", "en"] {
+            let bundle = try XCTUnwrap(
+                Bundle(url: resources.appendingPathComponent("\(language).lproj", isDirectory: true))
+            )
+            for environment in [[:], [BuferConstants.dataDirectoryEnvironmentKey: ""]] {
+                var presented: [(title: String, message: String)] = []
+                SingleInstanceGate.presentStorageUnavailableAlertIfInteractive(
+                    environment: environment,
+                    bundle: bundle,
+                    presenter: { presented.append(($0, $1)) }
+                )
+                XCTAssertEqual(presented.count, 1)
+                let alert = try XCTUnwrap(presented.first)
+                titles.insert(alert.title)
+                for text in [alert.title, alert.message] {
+                    XCTAssertFalse(text.isEmpty)
+                    XCTAssertFalse(text.hasPrefix("launch."), "Unresolved key: \(text)")
+                    XCTAssertFalse(text.contains("/"))
+                    XCTAssertFalse(text.contains("~"))
+                    XCTAssertFalse(text.contains(NSUserName()))
+                }
+            }
+        }
+        XCTAssertEqual(titles.count, 2, "Each language must supply its own title")
+    }
+
     func testSleepWithEINTRRetryResumesWithRemainingTime() {
         var recordedRequests: [(Int, Int)] = []
         let remainingPlan: [timespec] = [

@@ -236,9 +236,10 @@ struct EntryPreviewView: View {
         ZStack {
             WindowDragArea()
 
-            if let image = model.fullImage(for: item) {
+            if let preview = model.imagePreview(for: item) {
                 imageHero(
-                    image,
+                    preview.image,
+                    displaySize: preview.displaySize,
                     accessibilityLabel: appLocalized("entry.imagePreview", fallback: "Image preview")
                 )
             } else {
@@ -256,7 +257,7 @@ struct EntryPreviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func imageHero(_ image: NSImage, accessibilityLabel: String) -> some View {
+    private func imageHero(_ image: NSImage, displaySize: CGSize, accessibilityLabel: String) -> some View {
         Image(nsImage: image)
             .resizable()
             .interpolation(.high)
@@ -264,8 +265,8 @@ struct EntryPreviewView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
             .frame(
-                maxWidth: image.size.width > 0 ? image.size.width : .infinity,
-                maxHeight: image.size.height > 0 ? image.size.height : .infinity
+                maxWidth: displaySize.width > 0 ? displaySize.width : .infinity,
+                maxHeight: displaySize.height > 0 ? displaySize.height : .infinity
             )
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
@@ -297,7 +298,7 @@ struct EntryPreviewView: View {
             ZStack {
                 WindowDragArea()
 
-                imageHero(fileImage, accessibilityLabel: first.name)
+                imageHero(fileImage, displaySize: fileImage.size, accessibilityLabel: first.name)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {

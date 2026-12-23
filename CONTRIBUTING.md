@@ -80,8 +80,8 @@ without a very good reason stated in the pull request.
   Vision. Clipboard contents, URLs, extracted text, and file paths never reach
   logs, diagnostics, error text, or the update channel. `scripts/release-checks.sh`
   enforces static guards forbidding `LPMetadataProvider`/`AsyncImage`, any
-  `URLSession` outside `LinkMetadataFetcher.swift`, and logging calls in
-  clipboard-handling files.
+  `URLSession` outside `LinkMetadataFetcher.swift`, and logging calls anywhere
+  in `Sources/`.
 - **Sensitive pasteboard filtering.** Ignore concealed, transient,
   auto-generated and legacy password-manager pasteboard types, and copies from
   excluded applications, before reading payload data. Respect macOS clipboard

@@ -86,15 +86,26 @@ public struct RichTextPayloadReference: Codable, Sendable, Equatable, Hashable {
 
 public struct LinkPreviewMetadata: Codable, Sendable, Equatable, Hashable {
     public static let currentVersion = 2
+    public static let maxPartialRetries = 3
 
     public var pageTitle: String?
     public var previewImageFilename: String?
     public var faviconFilename: String?
     public var fetchedAt: Date
     public var metadataVersion: Int?
+    /// Consecutive fetches whose preview image or favicon failed transiently; `nil` once complete.
+    public var partialRetryCount: Int?
 
     public var needsRefresh: Bool {
-        (metadataVersion ?? 1) < Self.currentVersion
+        (metadataVersion ?? 1) < Self.currentVersion || isAwaitingPartialRetry
+    }
+
+    /// The page itself is up to date, but a transiently failed asset may still be retried.
+    public var isAwaitingPartialRetry: Bool {
+        guard (metadataVersion ?? 1) >= Self.currentVersion, let retries = partialRetryCount else {
+            return false
+        }
+        return retries > 0 && retries < Self.maxPartialRetries
     }
 
     public init(
@@ -102,13 +113,15 @@ public struct LinkPreviewMetadata: Codable, Sendable, Equatable, Hashable {
         previewImageFilename: String? = nil,
         faviconFilename: String? = nil,
         fetchedAt: Date = Date(),
-        metadataVersion: Int? = LinkPreviewMetadata.currentVersion
+        metadataVersion: Int? = LinkPreviewMetadata.currentVersion,
+        partialRetryCount: Int? = nil
     ) {
         self.pageTitle = pageTitle
         self.previewImageFilename = previewImageFilename
         self.faviconFilename = faviconFilename
         self.fetchedAt = fetchedAt
         self.metadataVersion = metadataVersion
+        self.partialRetryCount = partialRetryCount
     }
 }
 

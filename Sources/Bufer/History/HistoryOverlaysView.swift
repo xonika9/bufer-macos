@@ -269,8 +269,8 @@ struct QuickLookOverlayView: View {
     private var quickLookContent: some View {
         switch item.type {
         case .image:
-            if let image = model.fullImage(for: item) {
-                Image(nsImage: image)
+            if let preview = model.imagePreview(for: item) {
+                Image(nsImage: preview.image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)

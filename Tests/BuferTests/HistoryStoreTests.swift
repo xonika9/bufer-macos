@@ -1382,6 +1382,80 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         )
     }
 
+    func testTransientLinkAssetFailuresKeepCachedAssetsAndStopAfterBoundedRetries() throws {
+        let (store, directory) = try makeStore()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let link = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: "https://example.com/partial",
+                    urlString: "https://example.com/partial"
+                ),
+                config: .default,
+                now: fixedDate()
+            )
+        )
+        func update(preview: Data?, favicon: Data?, transient: Bool) throws -> LinkPreviewMetadata {
+            let item = try store.updateLinkMetadata(
+                id: link.id,
+                pageTitle: "Page",
+                previewImageData: preview,
+                faviconData: favicon,
+                hasTransientAssetFailure: transient,
+                fetchedAt: fixedDate()
+            )
+            return try XCTUnwrap(item?.linkMetadata)
+        }
+
+        let complete = try update(
+            preview: makeTestPNG(width: 40, height: 24),
+            favicon: makeTestPNG(width: 16, height: 16),
+            transient: false
+        )
+        XCTAssertNil(complete.partialRetryCount)
+        XCTAssertFalse(complete.needsRefresh)
+
+        for attempt in 1...LinkPreviewMetadata.maxPartialRetries + 1 {
+            let partial = try update(preview: nil, favicon: nil, transient: true)
+            XCTAssertEqual(partial.previewImageFilename, complete.previewImageFilename)
+            XCTAssertEqual(partial.faviconFilename, complete.faviconFilename)
+            XCTAssertEqual(partial.metadataVersion, LinkPreviewMetadata.currentVersion)
+            XCTAssertEqual(partial.partialRetryCount, min(attempt, LinkPreviewMetadata.maxPartialRetries))
+            XCTAssertEqual(partial.needsRefresh, attempt < LinkPreviewMetadata.maxPartialRetries)
+        }
+        XCTAssertEqual(store.cleanupOrphanBlobs(), 0)
+        let reloaded = try XCTUnwrap(HistoryStore(directoryURL: directory).items.first?.linkMetadata)
+        XCTAssertEqual(reloaded.partialRetryCount, LinkPreviewMetadata.maxPartialRetries)
+
+        // A new preview replaces the old blob while the failed favicon is still kept.
+        let mixed = try update(preview: makeTestPNG(width: 50, height: 24), favicon: nil, transient: true)
+        XCTAssertNotEqual(mixed.previewImageFilename, complete.previewImageFilename)
+        XCTAssertEqual(mixed.faviconFilename, complete.faviconFilename)
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: blobsDirectory)),
+            Set([mixed.previewImageFilename, mixed.faviconFilename].compactMap { $0 })
+        )
+
+        // A cached name whose blob is gone is not worth keeping.
+        let faviconName = try XCTUnwrap(mixed.faviconFilename)
+        try FileManager.default.removeItem(at: blobsDirectory.appendingPathComponent(faviconName))
+        XCTAssertNil(try update(preview: nil, favicon: nil, transient: true).faviconFilename)
+
+        // A complete answer without assets clears both the retry state and the stale assets.
+        let settled = try update(preview: nil, favicon: nil, transient: false)
+        XCTAssertNil(settled.partialRetryCount)
+        XCTAssertFalse(settled.needsRefresh)
+        XCTAssertNil(settled.previewImageFilename)
+        XCTAssertEqual(directoryEntryNames(at: blobsDirectory), [])
+    }
+
+    func testLinkPreviewMetadataDecodesWithoutPartialRetryCount() throws {
+        let json = Data(#"{"pageTitle":"Old","fetchedAt":0,"metadataVersion":2}"#.utf8)
+        let decoded = try JSONDecoder().decode(LinkPreviewMetadata.self, from: json)
+        XCTAssertNil(decoded.partialRetryCount)
+        XCTAssertFalse(decoded.needsRefresh)
+    }
+
     func testConcurrentRecordItemsOrphanCleanupAndClearUnpinnedLeaveZeroLeakedBlobs() throws {
         let (store, directory) = try makeStore()
         let base = fixedDate()

@@ -1,5 +1,6 @@
-import Darwin
+import AppKit
 import BuferCore
+import Darwin
 import Foundation
 
 /// Whole-file advisory lock used to claim the right to be the running copy of
@@ -370,6 +371,42 @@ final class SingleInstanceGate {
         }
         claim = .primary
         return .primary
+    }
+
+    /// Explains a fatal `.failed` claim before the process exits. An explicit data directory
+    /// means an automated run, where a modal alert would hang the process.
+    static func presentStorageUnavailableAlertIfInteractive(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundle: Bundle = .main,
+        presenter: @MainActor (_ title: String, _ message: String) -> Void = runStorageUnavailableAlert
+    ) {
+        guard (environment[BuferConstants.dataDirectoryEnvironmentKey] ?? "").isEmpty else {
+            return
+        }
+        presenter(
+            BuferLocalization.localized(
+                "launch.storageUnavailable.title",
+                bundle: bundle,
+                value: "Bufer can't access its data folder"
+            ),
+            BuferLocalization.localized(
+                "launch.storageUnavailable.message",
+                bundle: bundle,
+                value: "Check that your disk has free space and that your account can write to its Library folder, then open Bufer again."
+            )
+        )
+    }
+
+    private static func runStorageUnavailableAlert(title: String, message: String) {
+        let application = NSApplication.shared
+        _ = application.setActivationPolicy(.accessory)
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = title
+        alert.informativeText = message
+        application.activate(ignoringOtherApps: true)
+        alert.window.level = .modalPanel
+        alert.runModal()
     }
 
     private func handleActivationRequest() {

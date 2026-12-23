@@ -49,6 +49,20 @@ private final class TrackedImageCache {
     }
 }
 
+/// A bounded decode of an image entry. `logicalSize` is the point size of the original image,
+/// so a downscaled bitmap is still laid out like the original.
+struct DecodedImagePreview: Sendable {
+    let cgImage: CGImage
+    let logicalSize: CGSize
+}
+
+/// What an image entry shows right now: the decoded preview, or its thumbnail while decoding.
+struct EntryImagePreview {
+    let image: NSImage
+    let displaySize: CGSize
+    let isThumbnailFallback: Bool
+}
+
 @MainActor
 final class HistoryMediaCache {
     private struct FileTextPreview {
@@ -56,7 +70,7 @@ final class HistoryMediaCache {
         let text: String?
     }
 
-    private static let maxFilePreviewDimension = 1600
+    nonisolated static let maxFilePreviewDimension = 1600
 
     private static let previewableTextExtensions: Set<String> = [
         "txt", "md", "markdown", "json", "yaml", "yml", "toml", "xml", "html", "htm",
@@ -79,6 +93,11 @@ final class HistoryMediaCache {
     private let linkPreviewImageCache = TrackedImageCache(countLimit: 12, totalCostLimit: 32 * 1024 * 1024)
     private let fileImagePreviewCache = TrackedImageCache(countLimit: 4, totalCostLimit: 32 * 1024 * 1024)
     private var missingFileImagePreviewIDs: Set<UUID> = []
+    private let previewDecoder: @Sendable (Data) -> DecodedImagePreview?
+    private var imagePreviewLoads: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+    private var failedImagePreviewIDs: Set<UUID> = []
+    /// Called when a decode finishes, so observers can replace the thumbnail fallback.
+    var onImagePreviewLoaded: (() -> Void)?
     private let linkFaviconCache: TrackedImageCache
     private var appIconCache: [String: NSImage?] = [:]
     private var fileIconCache: [String: NSImage?] = [:]
@@ -90,9 +109,11 @@ final class HistoryMediaCache {
         thumbnailCountLimit: Int = defaultThumbnailCountLimit,
         thumbnailTotalCostLimit: Int = defaultThumbnailTotalCostLimit,
         linkFaviconCountLimit: Int = defaultLinkFaviconCountLimit,
-        linkFaviconTotalCostLimit: Int = defaultLinkFaviconTotalCostLimit
+        linkFaviconTotalCostLimit: Int = defaultLinkFaviconTotalCostLimit,
+        previewDecoder: @escaping @Sendable (Data) -> DecodedImagePreview? = HistoryMediaCache.decodeImagePreview
     ) {
         self.store = store
+        self.previewDecoder = previewDecoder
         thumbnailCache = TrackedImageCache(
             countLimit: thumbnailCountLimit,
             totalCostLimit: thumbnailTotalCostLimit
@@ -146,6 +167,8 @@ final class HistoryMediaCache {
         linkPreviewImageCache.prune(keeping: validIDs)
         fileImagePreviewCache.prune(keeping: validIDs)
         missingFileImagePreviewIDs.formIntersection(validIDs)
+        failedImagePreviewIDs.formIntersection(validIDs)
+        cancelImagePreviewLoads { !validIDs.contains($0) }
     }
 
     func invalidateLinkMetadata(for id: UUID) {
@@ -155,21 +178,28 @@ final class HistoryMediaCache {
 
     /// Drops large images and everything read from user files, so a file that was edited or
     /// restored while the panel was hidden is read again on the next presentation.
-    func releaseLargeImages() {
+    /// Returns whether a preview decode was interrupted and has to be requested again.
+    @discardableResult
+    func releaseLargeImages() -> Bool {
+        let interruptedLoad = cancelImagePreviewLoads { _ in true }
+        failedImagePreviewIDs.removeAll()
         fullImageCache.removeAll()
         linkPreviewImageCache.removeAll()
         fileImagePreviewCache.removeAll()
         missingFileImagePreviewIDs.removeAll()
         fileTextPreviewCache.removeAll()
         fileIconCache = fileIconCache.filter { $0.value != nil }
+        return interruptedLoad
     }
 
-    func clearAll() {
+    @discardableResult
+    func clearAll() -> Bool {
         thumbnailCache.removeAll()
         linkFaviconCache.removeAll()
-        releaseLargeImages()
+        let interruptedLoad = releaseLargeImages()
         appIconCache.removeAll()
         fileIconCache.removeAll()
+        return interruptedLoad
     }
 
     func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
@@ -225,17 +255,106 @@ final class HistoryMediaCache {
         return fallback.image
     }
 
-    func fullImage(for item: ClipboardItem) -> NSImage? {
+    /// Returns the decoded preview, or the thumbnail while a background decode is running.
+    /// `nil` means that the image cannot be shown.
+    func imagePreview(for item: ClipboardItem) -> EntryImagePreview? {
         if let cached = fullImageCache.image(for: item.id) {
-            return cached
+            return EntryImagePreview(image: cached, displaySize: cached.size, isThumbnailFallback: false)
         }
-        guard let data = store.readImageData(for: item), let image = NSImage(data: data) else {
+        guard let metadata = item.image, !failedImagePreviewIDs.contains(item.id) else {
             return nil
         }
-        let cost = Self.decodedByteCost(from: data, fallbackImage: image)
-        // `NSCache` evicts an entry immediately when its cost alone exceeds the total limit.
-        fullImageCache.insert(image, for: item.id, cost: min(cost, fullImageCache.totalCostLimit))
-        return image
+        startImagePreviewLoad(for: item)
+        return thumbnailImage(for: item).map {
+            EntryImagePreview(
+                image: $0,
+                displaySize: CGSize(width: metadata.width, height: metadata.height),
+                isThumbnailFallback: true
+            )
+        }
+    }
+
+    func imagePreviewTask(for id: UUID) -> Task<Void, Never>? {
+        imagePreviewLoads[id]?.task
+    }
+
+    @discardableResult
+    func cancelImagePreviewLoads(where shouldCancel: (UUID) -> Bool) -> Bool {
+        let cancelledIDs = imagePreviewLoads.keys.filter(shouldCancel)
+        for id in cancelledIDs {
+            imagePreviewLoads.removeValue(forKey: id)?.task.cancel()
+        }
+        return !cancelledIDs.isEmpty
+    }
+
+    private func startImagePreviewLoad(for item: ClipboardItem) {
+        guard imagePreviewLoads[item.id] == nil else {
+            return
+        }
+        let id = item.id
+        let token = UUID()
+        let store = self.store
+        let decoder = previewDecoder
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let data = store.readImageData(for: item)
+            guard !Task.isCancelled else { return }
+            let decoded = data.flatMap(decoder)
+            await self?.finishImagePreviewLoad(id: id, token: token, decoded: decoded)
+        }
+        imagePreviewLoads[id] = (token: token, task: task)
+    }
+
+    private func finishImagePreviewLoad(id: UUID, token: UUID, decoded: DecodedImagePreview?) {
+        // Cancelling a load drops its token, so a stale decode never gets past this guard.
+        guard imagePreviewLoads[id]?.token == token else {
+            return
+        }
+        imagePreviewLoads.removeValue(forKey: id)
+        guard store.items.contains(where: { $0.id == id }) else {
+            return
+        }
+        if let decoded {
+            let cost = Self.decodedByteCost(
+                pixelWidth: decoded.cgImage.width,
+                pixelHeight: decoded.cgImage.height
+            )
+            let rep = NSBitmapImageRep(cgImage: decoded.cgImage)
+            rep.size = decoded.logicalSize
+            let image = NSImage(size: decoded.logicalSize)
+            image.addRepresentation(rep)
+            // `NSCache` evicts an entry immediately when its cost alone exceeds the total limit.
+            fullImageCache.insert(image, for: id, cost: min(cost, fullImageCache.totalCostLimit))
+        } else {
+            failedImagePreviewIDs.insert(id)
+        }
+        onImagePreviewLoaded?()
+    }
+
+    nonisolated static func decodeImagePreview(from data: Data) -> DecodedImagePreview? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let header = BuferImageCodec.validateHeader(of: source),
+              let cgImage = BuferImageCodec.decodeBoundedImage(
+                  from: source,
+                  header: header,
+                  maxPixelSize: maxFilePreviewDimension
+              ) else {
+            return nil
+        }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        func pointsPerPixel(_ key: CFString) -> Double {
+            guard let dpi = (properties?[key] as? NSNumber)?.doubleValue, dpi.isFinite, dpi > 0 else {
+                return 1
+            }
+            return 72 / dpi
+        }
+        return DecodedImagePreview(
+            cgImage: cgImage,
+            logicalSize: CGSize(
+                width: Double(header.orientedWidth) * pointsPerPixel(kCGImagePropertyDPIWidth),
+                height: Double(header.orientedHeight) * pointsPerPixel(kCGImagePropertyDPIHeight)
+            )
+        )
     }
 
     func filePreviewImage(for item: ClipboardItem) -> NSImage? {
