@@ -99,7 +99,7 @@ Settings open directly inside the main window when you click the bottom-left `Bu
 - **Storage** — history limit (100, 200, 500 or 1000 entries; 500 by default), retention period (7, 30, 90 days or Forever; 30 days by default) and a "Clear History…" button with confirmation. Pinned entries are never removed by limits or clearing; images are saved up to 25 MB.
 - **Excluded Applications** — applications whose copies never enter history. Add an application from Applications, remove any entry or reset the list to the default set.
 - **Updates** — the "Check for Updates" button and the state of the check.
-- The section header includes a status refresh button; the bottom of the sidebar shows the version and "Quit Bufer".
+- The section header includes a status refresh button; the bottom of the sidebar shows the version and "Quit".
 
 If macOS restricts clipboard access and requires confirmation or denies reading, Settings display a warning banner with the current state and a button to open access settings. If `config.json` or history storage is degraded, Settings show a banner with a one-click "Restore Defaults" action.
 
