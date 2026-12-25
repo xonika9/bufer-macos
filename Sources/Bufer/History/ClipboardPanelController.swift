@@ -228,7 +228,7 @@ private final class PanelImageSaver: ImageSaving {
 
 @MainActor
 final class ClipboardPanelController: NSObject, NSWindowDelegate {
-    static let panelSize = NSSize(width: 760, height: 490)
+    static let panelSize = NSSize(width: 760, height: 474)
     static let cornerRadius: CGFloat = 22
 
     let viewModel: HistoryViewModel

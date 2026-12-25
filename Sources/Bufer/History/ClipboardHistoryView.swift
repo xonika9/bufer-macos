@@ -323,18 +323,20 @@ struct ClipboardHistoryView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.top, 10)
-                .padding(.bottom, 68)
             }
+            // Safe-area insets, unlike content padding, also bound `scrollTo`, so the
+            // keyboard selection stops above the floating pills. Nine rows fit between them.
+            .safeAreaPadding(.top, 10)
+            .safeAreaPadding(.bottom, 52)
             .scrollIndicators(.hidden)
             .mask(
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.035),
-                        .init(color: .black, location: 0.78),
-                        .init(color: .black.opacity(0.32), location: 0.88),
-                        .init(color: .black.opacity(0.06), location: 0.94),
+                        .init(color: .black, location: 0.024),
+                        .init(color: .black, location: 0.877),
+                        .init(color: .black.opacity(0.32), location: 0.91),
+                        .init(color: .black.opacity(0.06), location: 0.95),
                         .init(color: .clear, location: 0.985)
                     ],
                     startPoint: .top,

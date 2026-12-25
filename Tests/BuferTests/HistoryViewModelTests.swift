@@ -1625,6 +1625,66 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testKeyboardSelectionScrollsFullyClearOfFloatingPills() async throws {
+        let harness = try makeHarness(directory: makeDirectory())
+        let viewModel = harness.viewModel
+        for index in 0..<30 {
+            try recordText("Entry \(index)", source: textEditSource, at: date(14, index), in: harness.store)
+        }
+        viewModel.reloadItems()
+        viewModel.selectFirstItem()
+
+        let size = ClipboardPanelController.panelSize
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: ClipboardHistoryView(model: viewModel))
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        let list = try XCTUnwrap(scrollViews(in: hosting).first { $0.frame.width == 290 })
+        func settledOffset() async throws -> CGFloat {
+            var previous = CGFloat.nan
+            var stableSamples = 0
+            for _ in 0..<60 where stableSamples < 5 {
+                try await Task.sleep(for: .milliseconds(50))
+                hosting.layoutSubtreeIfNeeded()
+                let current = list.contentView.bounds.minY
+                stableSamples = current == previous ? stableSamples + 1 : 0
+                previous = current
+            }
+            return previous
+        }
+
+        _ = try await settledOffset()
+        viewModel.moveSelection(delta: 14)
+        let middleOffset = try await settledOffset()
+        viewModel.moveSelection(delta: 1)
+        let rowPitch = try await settledOffset() - middleOffset
+        viewModel.selectLastItem()
+        let lastOffset = try await settledOffset()
+
+        // Pills are 36 pt high and float 12 pt above the panel edge.
+        let pillsTop = list.frame.height - 48
+        let contentHeight = try XCTUnwrap(list.documentView).frame.height
+        let middleRowBottom = contentHeight - rowPitch * 15
+        XCTAssertEqual(rowPitch, 40, accuracy: 1)
+        XCTAssertGreaterThan(middleOffset, 0)
+        XCTAssertLessThanOrEqual(middleRowBottom - middleOffset, pillsTop)
+        XCTAssertLessThanOrEqual(contentHeight - lastOffset, pillsTop)
+
+        let visibleRowsHeight = list.frame.height - list.contentInsets.top - list.contentInsets.bottom
+        XCTAssertEqual(visibleRowsHeight, rowPitch * 9 - 2, accuracy: 1)
+    }
+
+    @MainActor
     func testPanelResolvedFrameRestoresClampsMultiDisplayAndFallsBackWhenDisconnected() {
         let size = ClipboardPanelController.panelSize
         let primary = NSRect(x: 0, y: 0, width: 1512, height: 944)
