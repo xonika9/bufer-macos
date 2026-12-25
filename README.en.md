@@ -59,7 +59,7 @@ Accessibility access survives updates. The exception is updating from version `2
 
 ## Usage
 
-The Bufer icon appears in the menu bar. Left-clicking toggles the clipboard history panel; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Clear History…", "Settings…" (`⌘,`) and "Quit" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol.
+The Bufer icon appears in the menu bar. Left-clicking toggles the clipboard history panel; right-clicking (or Control-clicking) opens a short context menu with the version, "Open History", "Pause Tracking" or "Resume Tracking", "Clear History…", "Settings…" (`⌘,`) and "Quit" (`⌘Q`). While tracking is paused, the icon dims and changes to a pause symbol. If macOS denies clipboard reads or asks for permission every time, the icon changes to a warning triangle and its tooltip tells you to allow access in System Settings.
 
 ### Clipboard History
 
