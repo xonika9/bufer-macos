@@ -1018,7 +1018,7 @@ class ReleaseScriptTests(unittest.TestCase):
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
         write_executable(
-            fake_bin / "date", '#!/bin/sh\n[ "$TZ" = Europe/Moscow ] && echo 26.12.19\n'
+            fake_bin / "date", '#!/bin/sh\n[ "$TZ" = UTC ] && echo 26.12.19\n'
         )
         env = env_with_path(fake_bin)
 

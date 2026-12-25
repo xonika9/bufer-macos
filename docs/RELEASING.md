@@ -8,7 +8,7 @@ went wrong, and what changes when a Developer ID appears.
 ## Version numbers
 
 Releases use calendar versions `YY.M.D.N`, for example `26.12.19.1`: the release
-date in `Europe/Moscow` without leading zeros in month and day, then the number
+date in UTC without leading zeros in month and day, then the number
 of the release that day, starting at 1. The number says nothing about
 compatibility; incompatible changes are described in the changelog.
 
