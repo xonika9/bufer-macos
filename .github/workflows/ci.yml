@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # GitHub's macos-15 runners do not ship the macOS 26 SDK required by
+  # Package.swift, so swift build and swift test run locally on macOS 26+
+  # rather than in CI.
+  verify:
+    timeout-minutes: 20
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Lint plist and localization strings
+        run: >-
+          plutil -lint
+          Sources/Bufer/Resources/Bufer-Info.plist
+          Sources/Bufer/Resources/en.lproj/Localizable.strings
+          Sources/Bufer/Resources/en.lproj/InfoPlist.strings
+          Sources/Bufer/Resources/ru.lproj/Localizable.strings
+          Sources/Bufer/Resources/ru.lproj/InfoPlist.strings
+      - name: Check version parity and changelog section
+        # Skip require_strictly_increasing_version here: pushes on a tagged release commit would fail.
+        run: zsh -c 'source scripts/release-metadata.sh; require_calendar_version; require_matching_host_version; extract_release_notes >/dev/null'
+      - name: Run static repository guards
+        run: scripts/release-checks.sh --guards-only
+      - name: Run release script tests
+        run: python3 scripts/test-release-scripts.py

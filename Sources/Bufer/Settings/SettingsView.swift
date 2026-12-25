@@ -511,7 +511,7 @@ struct SettingsView: View {
         case .requiresApproval:
             return text(
                 "settings.pasteboard.askDetail",
-                "macOS will ask for permission each time you copy."
+                "New copies are not saved while macOS is set to Ask. Choose Always Allow in System Settings."
             )
         case .allowed:
             return text("settings.pasteboard.allowedDetail", "Bufer can read new clipboard copies.")

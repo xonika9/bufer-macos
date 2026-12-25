@@ -1965,8 +1965,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
         viewModel.selectItem(mdFile.id)
 
-        XCTAssertEqual(viewModel.fileTextPreview(for: mdFile), "sample file contents")
+        let mdPreview = await loadFileTextPreview(for: mdFile, in: viewModel)
+        XCTAssertEqual(mdPreview, "sample file contents")
         XCTAssertNil(viewModel.fileTextPreview(for: binFile))
+        XCTAssertNil(viewModel.fileTextPreviewTask(for: binFile.id))
         XCTAssertTrue(viewModel.availableActions.contains(where: { $0.kind == .enableAutoPaste }))
 
         await viewModel.performAction(.enableAutoPaste)
@@ -2095,7 +2097,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testFilePreviewsHandleFIFOsAndMultibyteUTF8Over8KBWithoutBlocking() throws {
+    func testFilePreviewsHandleFIFOsAndMultibyteUTF8Over8KBWithoutBlocking() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -2126,17 +2128,23 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let makefileItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [makefileURL]), config: .default, now: date(10, 4)))
         let pngItem = try XCTUnwrap(try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [pngURL]), config: .default, now: date(10, 5)))
 
-        XCTAssertNil(viewModel.fileTextPreview(for: fifoTextItem))
-        XCTAssertNil(viewModel.filePreviewImage(for: fifoImgItem))
-        let preview = try XCTUnwrap(viewModel.fileTextPreview(for: cyrillicItem))
+        let fifoText = await loadFileTextPreview(for: fifoTextItem, in: viewModel)
+        XCTAssertNil(fifoText)
+        let fifoImage = await loadFilePreviewImage(for: fifoImgItem, in: viewModel)
+        XCTAssertNil(fifoImage)
+        let loadedCyrillic = await loadFileTextPreview(for: cyrillicItem, in: viewModel)
+        let preview = try XCTUnwrap(loadedCyrillic)
         XCTAssertTrue(preview.hasPrefix("AЖЖЖ"))
-        XCTAssertNil(viewModel.fileTextPreview(for: nulItem))
-        XCTAssertEqual(viewModel.fileTextPreview(for: makefileItem), "all:\n\techo hi\n")
-        XCTAssertNotNil(viewModel.filePreviewImage(for: pngItem))
+        let nulText = await loadFileTextPreview(for: nulItem, in: viewModel)
+        XCTAssertNil(nulText)
+        let makefileText = await loadFileTextPreview(for: makefileItem, in: viewModel)
+        XCTAssertEqual(makefileText, "all:\n\techo hi\n")
+        let pngPreview = await loadFilePreviewImage(for: pngItem, in: viewModel)
+        XCTAssertNotNil(pngPreview)
     }
 
     @MainActor
-    func testFilePreviewRejectsPixelBombAndDownscalesEXIFRotatedJPEG() throws {
+    func testFilePreviewRejectsPixelBombAndDownscalesEXIFRotatedJPEG() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -2148,7 +2156,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let bombItem = try XCTUnwrap(
             try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [bombURL]), config: .default, now: date(11, 0))
         )
-        XCTAssertNil(viewModel.filePreviewImage(for: bombItem))
+        let bombPreview = await loadFilePreviewImage(for: bombItem, in: viewModel)
+        XCTAssertNil(bombPreview)
 
         let rotatedURL = directory.appendingPathComponent("rotated-photo.jpg")
         let rotatedJPEG = makeEXIFRotatedSplitJPEG(rawWidth: 2400, rawHeight: 1200, orientation: 6, quality: 0.9)
@@ -2156,7 +2165,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let rotatedItem = try XCTUnwrap(
             try harness.store.record(snapshot: PasteboardSnapshot(fileURLs: [rotatedURL]), config: .default, now: date(11, 1))
         )
-        let preview = try XCTUnwrap(viewModel.filePreviewImage(for: rotatedItem))
+        let loadedRotated = await loadFilePreviewImage(for: rotatedItem, in: viewModel)
+        let preview = try XCTUnwrap(loadedRotated)
         let cgImage = try XCTUnwrap(preview.cgImage(forProposedRect: nil, context: nil, hints: nil))
         XCTAssertEqual(cgImage.width, 800)
         XCTAssertEqual(cgImage.height, 1600)
@@ -4794,13 +4804,14 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testFileTextPreviewRefreshesAfterRecopyAndAfterPanelHides() throws {
+    func testFileTextPreviewRefreshesAfterRecopyAndAfterPanelHides() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
         let fileURL = directory.appendingPathComponent("notes.md")
         let item = try recordFile(named: "notes.md", in: directory, at: date(14, 0), store: harness.store)
-        XCTAssertEqual(viewModel.fileTextPreview(for: item), "sample file contents")
+        let initialText = await loadFileTextPreview(for: item, in: viewModel)
+        XCTAssertEqual(initialText, "sample file contents")
 
         try Data("edited".utf8).write(to: fileURL)
         let recopied = try record(
@@ -4809,21 +4820,24 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             in: harness.store
         )
         XCTAssertEqual(recopied.id, item.id)
-        XCTAssertEqual(viewModel.fileTextPreview(for: recopied), "edited")
+        let editedText = await loadFileTextPreview(for: recopied, in: viewModel)
+        XCTAssertEqual(editedText, "edited")
 
         try FileManager.default.removeItem(at: fileURL)
         viewModel.releaseFullImageCache()
-        XCTAssertNil(viewModel.fileTextPreview(for: recopied))
+        let removedText = await loadFileTextPreview(for: recopied, in: viewModel)
+        XCTAssertNil(removedText)
         XCTAssertNil(viewModel.fileIcon(for: recopied))
 
         try Data("restored".utf8).write(to: fileURL)
         viewModel.releaseFullImageCache()
-        XCTAssertEqual(viewModel.fileTextPreview(for: recopied), "restored")
+        let restoredText = await loadFileTextPreview(for: recopied, in: viewModel)
+        XCTAssertEqual(restoredText, "restored")
         XCTAssertNotNil(viewModel.fileIcon(for: recopied))
     }
 
     @MainActor
-    func testFileTextPreviewSupportsKnownDotfilesOnly() throws {
+    func testFileTextPreviewSupportsKnownDotfilesOnly() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         for (name, expected) in [
@@ -4832,8 +4846,236 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             (".DS_Store", nil)
         ] {
             let item = try recordFile(named: name, in: directory, at: date(14, 0), store: harness.store)
-            XCTAssertEqual(harness.viewModel.fileTextPreview(for: item), expected, name)
+            let actual = await loadFileTextPreview(for: item, in: harness.viewModel)
+            XCTAssertEqual(actual, expected, name)
         }
+    }
+
+    @MainActor
+    func testFileImagePreviewLoadsOffMainActorCachesAndRejectsCancelledOrStaleLoads() async throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let imageURL = directory.appendingPathComponent("photo.png")
+        try makeTestPNG(width: 120, height: 80).write(to: imageURL)
+        let item = try record(
+            PasteboardSnapshot(fileURLs: [imageURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 0),
+            in: store
+        )
+
+        let loader = GatedFileImageLoader()
+        let cache = HistoryMediaCache(store: store, fileImageLoader: loader.load)
+        var publishedCount = 0
+        cache.onImagePreviewLoaded = { publishedCount += 1 }
+
+        XCTAssertNil(cache.filePreviewImage(for: item))
+        XCTAssertTrue(cache.isLoadingFileImagePreview(for: item.id))
+        let task = try XCTUnwrap(cache.fileImagePreviewTask(for: item.id))
+        XCTAssertNil(cache.filePreviewImage(for: item))
+        await loader.waitUntilStarted()
+        loader.open()
+        await task.value
+
+        XCTAssertEqual(loader.ranOnMainThread, [false])
+        XCTAssertEqual(publishedCount, 1)
+        XCTAssertFalse(cache.isLoadingFileImagePreview(for: item.id))
+        let loaded = try XCTUnwrap(cache.filePreviewImage(for: item))
+        XCTAssertEqual(Int(loaded.size.width), 120)
+        XCTAssertEqual(Int(loaded.size.height), 80)
+        XCTAssertTrue(cache.filePreviewImage(for: item) === loaded)
+        XCTAssertEqual(loader.ranOnMainThread.count, 1)
+
+        // Cancelled and stale loads never reach the cache or notify observers.
+        let interruptions: [(name: String, run: @MainActor (HistoryMediaCache) throws -> Void)] = [
+            ("selection moved", { $0.cancelImagePreviewLoads { _ in true } }),
+            ("panel hidden", { $0.releaseLargeImages() }),
+            ("history cleared", { $0.clearAll() }),
+            ("entry pruned", { $0.prune(keeping: []) }),
+            ("entry recopied", { _ in
+                _ = try store.record(
+                    snapshot: PasteboardSnapshot(fileURLs: [imageURL], pasteboardTypes: ["public.file-url"]),
+                    config: .default,
+                    now: self.date(14, 5)
+                )
+            }),
+            ("entry deleted from store", { _ in _ = try store.delete(id: item.id) })
+        ]
+        for interruption in interruptions {
+            let currentItem = try record(
+                PasteboardSnapshot(fileURLs: [imageURL], pasteboardTypes: ["public.file-url"]),
+                at: date(14, 0),
+                in: store
+            )
+            let gated = GatedFileImageLoader()
+            let freshCache = HistoryMediaCache(store: store, fileImageLoader: gated.load)
+            var count = 0
+            freshCache.onImagePreviewLoaded = { count += 1 }
+            XCTAssertNil(freshCache.filePreviewImage(for: currentItem), interruption.name)
+            let inFlight = try XCTUnwrap(freshCache.fileImagePreviewTask(for: currentItem.id), interruption.name)
+            await gated.waitUntilStarted()
+
+            try interruption.run(freshCache)
+            gated.open()
+            await inFlight.value
+
+            XCTAssertEqual(freshCache.cachedFileImageCount, 0, interruption.name)
+            XCTAssertEqual(count, 0, interruption.name)
+            XCTAssertNil(freshCache.fileImagePreviewTask(for: currentItem.id), interruption.name)
+        }
+
+        // Deallocating the cache cancels any in-flight file image load cleanly.
+        let deinitItem = try record(
+            PasteboardSnapshot(fileURLs: [imageURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 10),
+            in: store
+        )
+        let deinitLoader = GatedFileImageLoader()
+        var deinitTask: Task<Void, Never>?
+        do {
+            let ephemeralCache = HistoryMediaCache(store: store, fileImageLoader: deinitLoader.load)
+            XCTAssertNil(ephemeralCache.filePreviewImage(for: deinitItem))
+            deinitTask = try XCTUnwrap(ephemeralCache.fileImagePreviewTask(for: deinitItem.id))
+            await deinitLoader.waitUntilStarted()
+        }
+        XCTAssertTrue(try XCTUnwrap(deinitTask).isCancelled)
+        deinitLoader.open()
+        await deinitTask?.value
+    }
+
+    @MainActor
+    func testFileTextPreviewLoadsOffMainActorCachesSkipsNonTextAndRejectsStaleLoads() async throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let textURL = directory.appendingPathComponent("notes.md")
+        try Data("hello async".utf8).write(to: textURL)
+        let binURL = directory.appendingPathComponent("archive.bin")
+        try Data([0x00, 0x01, 0x02]).write(to: binURL)
+
+        let textItem = try record(
+            PasteboardSnapshot(fileURLs: [textURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 0),
+            in: store
+        )
+        let binItem = try record(
+            PasteboardSnapshot(fileURLs: [binURL], pasteboardTypes: ["public.file-url"]),
+            at: date(13, 59),
+            in: store
+        )
+
+        let loader = GatedFileTextLoader()
+        let cache = HistoryMediaCache(store: store, fileTextLoader: loader.load)
+        var publishedCount = 0
+        cache.onImagePreviewLoaded = { publishedCount += 1 }
+
+        // Non-previewable files never spawn a background task.
+        XCTAssertNil(cache.fileTextPreview(for: binItem))
+        XCTAssertNil(cache.fileTextPreviewTask(for: binItem.id))
+        XCTAssertTrue(loader.ranOnMainThread.isEmpty)
+
+        // Previewable text files load off MainActor, notify observers, and cache hits.
+        XCTAssertNil(cache.fileTextPreview(for: textItem))
+        XCTAssertTrue(cache.isLoadingFileTextPreview(for: textItem.id))
+        let task = try XCTUnwrap(cache.fileTextPreviewTask(for: textItem.id))
+        XCTAssertNil(cache.fileTextPreview(for: textItem))
+        await loader.waitUntilStarted()
+        loader.open()
+        await task.value
+
+        XCTAssertEqual(loader.ranOnMainThread, [false])
+        XCTAssertEqual(publishedCount, 1)
+        XCTAssertFalse(cache.isLoadingFileTextPreview(for: textItem.id))
+        XCTAssertEqual(cache.fileTextPreview(for: textItem), "hello async")
+        XCTAssertEqual(loader.ranOnMainThread.count, 1)
+
+        // Interruption before completion discards stale results.
+        let recopyLoader = GatedFileTextLoader()
+        let recopyCache = HistoryMediaCache(store: store, fileTextLoader: recopyLoader.load)
+        var recopyPublished = 0
+        recopyCache.onImagePreviewLoaded = { recopyPublished += 1 }
+        XCTAssertNil(recopyCache.fileTextPreview(for: textItem))
+        let staleTask = try XCTUnwrap(recopyCache.fileTextPreviewTask(for: textItem.id))
+        await recopyLoader.waitUntilStarted()
+
+        let recopied = try record(
+            PasteboardSnapshot(fileURLs: [textURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 5),
+            in: store
+        )
+        recopyLoader.open()
+        await staleTask.value
+        XCTAssertEqual(recopyPublished, 0)
+
+        // Requesting the recopied version starts a fresh load and publishes once.
+        let freshLoader = GatedFileTextLoader()
+        let freshCache = HistoryMediaCache(store: store, fileTextLoader: freshLoader.load)
+        var freshPublished = 0
+        freshCache.onImagePreviewLoaded = { freshPublished += 1 }
+        XCTAssertNil(freshCache.fileTextPreview(for: recopied))
+        let freshTask = try XCTUnwrap(freshCache.fileTextPreviewTask(for: recopied.id))
+        await freshLoader.waitUntilStarted()
+        freshCache.releaseLargeImages()
+        XCTAssertTrue(freshTask.isCancelled)
+        freshLoader.open()
+        await freshTask.value
+        XCTAssertEqual(freshPublished, 0)
+    }
+
+    @MainActor
+    func testFilePreviewObserversRefreshAndResumeAfterPanelHide() async throws {
+        let directory = try makeDirectory()
+        let viewModel = try makeHarness(directory: directory).viewModel
+        let firstURL = directory.appendingPathComponent("first.png")
+        let secondURL = directory.appendingPathComponent("second.md")
+        try makeTestPNG(width: 40, height: 30).write(to: firstURL)
+        try Data("markdown body".utf8).write(to: secondURL)
+
+        let first = try record(
+            PasteboardSnapshot(fileURLs: [firstURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 0),
+            in: viewModel.store
+        )
+        let second = try record(
+            PasteboardSnapshot(fileURLs: [secondURL], pasteboardTypes: ["public.file-url"]),
+            at: date(13, 0),
+            in: viewModel.store
+        )
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.selectedItemID, first.id)
+
+        // Selection moves away: stale file image load is cancelled and revision bumps.
+        XCTAssertNil(viewModel.filePreviewImage(for: first))
+        let staleTask = try XCTUnwrap(viewModel.fileImagePreviewTask(for: first.id))
+        let revisionBeforeMove = viewModel.imagePreviewRevision
+        viewModel.selectItem(second.id)
+        XCTAssertNil(viewModel.fileImagePreviewTask(for: first.id))
+        XCTAssertGreaterThan(viewModel.imagePreviewRevision, revisionBeforeMove)
+        await staleTask.value
+
+        // Finished file text load invalidates a SwiftUI-style observer.
+        let changed = expectation(description: "file preview observers are notified")
+        withObservationTracking {
+            _ = viewModel.fileTextPreview(for: second)
+        } onChange: {
+            changed.fulfill()
+        }
+        await viewModel.fileTextPreviewTask(for: second.id)?.value
+        await fulfillment(of: [changed], timeout: 2)
+        XCTAssertEqual(viewModel.fileTextPreview(for: second), "markdown body")
+
+        // Hiding while a file text load is in flight stays silent and resumes once on reopen.
+        viewModel.releaseFullImageCache()
+        viewModel.resumeInterruptedImagePreview()
+        XCTAssertNil(viewModel.fileTextPreview(for: second))
+        let hiddenTask = try XCTUnwrap(viewModel.fileTextPreviewTask(for: second.id))
+        let revisionBeforeHide = viewModel.imagePreviewRevision
+        viewModel.releaseFullImageCache()
+        await hiddenTask.value
+        XCTAssertEqual(viewModel.imagePreviewRevision, revisionBeforeHide)
+        viewModel.resumeInterruptedImagePreview()
+        viewModel.resumeInterruptedImagePreview()
+        XCTAssertEqual(viewModel.imagePreviewRevision, revisionBeforeHide + 1)
+        let resumedText = await loadFileTextPreview(for: second, in: viewModel)
+        XCTAssertEqual(resumedText, "markdown body")
     }
 
     @MainActor
@@ -5007,6 +5249,30 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let loaded = try XCTUnwrap(viewModel.imagePreview(for: item))
         XCTAssertFalse(loaded.isThumbnailFallback)
         return loaded.image
+    }
+
+    @MainActor
+    private func loadFilePreviewImage(
+        for item: ClipboardItem,
+        in viewModel: HistoryViewModel
+    ) async -> NSImage? {
+        if let cached = viewModel.filePreviewImage(for: item) {
+            return cached
+        }
+        await viewModel.fileImagePreviewTask(for: item.id)?.value
+        return viewModel.filePreviewImage(for: item)
+    }
+
+    @MainActor
+    private func loadFileTextPreview(
+        for item: ClipboardItem,
+        in viewModel: HistoryViewModel
+    ) async -> String? {
+        if let cached = viewModel.fileTextPreview(for: item) {
+            return cached
+        }
+        await viewModel.fileTextPreviewTask(for: item.id)?.value
+        return viewModel.fileTextPreview(for: item)
     }
 
     @MainActor
@@ -5647,6 +5913,66 @@ private final class GatedPreviewDecoder: @unchecked Sendable {
             try? await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertFalse(ranOnMainThread.isEmpty, "Decode did not start")
+    }
+}
+
+private final class GatedFileImageLoader: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var mainThreadFlags: [Bool] = []
+
+    var ranOnMainThread: [Bool] {
+        lock.withLock { mainThreadFlags }
+    }
+
+    @Sendable
+    func load(_ path: String) -> CGImage? {
+        lock.withLock { mainThreadFlags.append(Thread.isMainThread) }
+        guard gate.wait(timeout: .now() + 5) == .success else {
+            return nil
+        }
+        return HistoryMediaCache.readBoundedImageFile(atPath: path)
+    }
+
+    func open() {
+        gate.signal()
+    }
+
+    func waitUntilStarted() async {
+        for _ in 0..<500 where ranOnMainThread.isEmpty {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(ranOnMainThread.isEmpty, "File image load did not start")
+    }
+}
+
+private final class GatedFileTextLoader: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var mainThreadFlags: [Bool] = []
+
+    var ranOnMainThread: [Bool] {
+        lock.withLock { mainThreadFlags }
+    }
+
+    @Sendable
+    func load(_ path: String) -> String? {
+        lock.withLock { mainThreadFlags.append(Thread.isMainThread) }
+        guard gate.wait(timeout: .now() + 5) == .success else {
+            return nil
+        }
+        return HistoryMediaCache.readTextFilePreview(atPath: path)
+    }
+
+    func open() {
+        gate.signal()
+    }
+
+    func waitUntilStarted() async {
+        for _ in 0..<500 where ranOnMainThread.isEmpty {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(ranOnMainThread.isEmpty, "File text load did not start")
     }
 }
 

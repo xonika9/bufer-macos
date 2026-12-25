@@ -174,7 +174,7 @@ scripts/package-app.sh
 scripts/smoke-test-app.sh dist/Bufer.app
 ```
 
-The bundle lands in `dist/Bufer.app`. The full smoke test launches the packaged copy, so quit the installed Bufer first: only one instance may run in a user session. Environment details, working in Xcode and the rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md); the release process is in [docs/RELEASING.md](docs/RELEASING.md).
+The bundle lands in `dist/Bufer.app`. The full smoke test launches the packaged copy with an isolated temporary `BUFER_DATA_DIR` without disturbing an installed Bufer. Environment details, working in Xcode and the rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md); the release process is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Contributing and security
 

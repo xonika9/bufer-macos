@@ -68,9 +68,10 @@ Out of scope, though still worth telling us about:
 - Pasteboard reads respect macOS access behavior, skip privacy-marked pasteboard
   types and excluded applications before reading payload data, and Bufer's own
   pasteboard writes never re-enter history.
-- `Bufer` posts a synthetic `⌘V` only when Accessibility trust and post-event
-  access are granted; without permission the primary action is copy-only and no
-  startup permission prompt is shown.
+- `Bufer` posts a synthetic `⌘V` only when Accessibility trust is granted
+  (checked live via `AXIsProcessTrustedWithOptions` without gating on
+  `CGPreflightPostEventAccess()`); without permission the primary action is
+  copy-only and no startup permission prompt is shown.
 - Local history, configuration, blobs and the instance lock stay in a `0700`
   directory with atomic `0600` files, validated ownership and symlink checks,
   bounded payload sizes, and orphan blob removal.

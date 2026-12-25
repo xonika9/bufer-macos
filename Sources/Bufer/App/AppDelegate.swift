@@ -402,6 +402,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onHistoryWriteFailureChanged = { [weak self] _ in
             self?.updateStatusItemAppearance()
         }
+        settings.onPasteboardAccessStateChanged = { [weak self] _ in
+            self?.updateStatusItemAppearance()
+        }
         settings.onHistoryCleared = { [weak self] in
             guard let self else { return }
             _ = SystemImageAnnotator.purgeAllPreviews(in: self.previewDirectoryURL)
@@ -621,12 +624,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func updateStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
         let isPaused = settings.isTrackingPaused
+        let pasteboardAccessNeedsAttention = settings.pasteboardAccessNeedsAttention
         let description = Self.statusItemDescription(
             isPaused: isPaused,
-            hasHistoryWriteFailure: settings.hasHistoryWriteFailure
+            hasHistoryWriteFailure: settings.hasHistoryWriteFailure,
+            pasteboardAccessNeedsAttention: pasteboardAccessNeedsAttention
         )
         let image = NSImage(
-            systemSymbolName: Self.statusItemSymbolName(isPaused: isPaused),
+            systemSymbolName: Self.statusItemSymbolName(
+                isPaused: isPaused,
+                pasteboardAccessNeedsAttention: pasteboardAccessNeedsAttention
+            ),
             accessibilityDescription: description
         )
         image?.isTemplate = true
@@ -637,19 +645,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.alphaValue = isPaused ? 0.45 : 1
     }
 
-    static func statusItemSymbolName(isPaused: Bool) -> String {
-        isPaused ? "pause.circle" : "clipboard"
+    static func statusItemSymbolName(
+        isPaused: Bool,
+        pasteboardAccessNeedsAttention: Bool = false
+    ) -> String {
+        if isPaused {
+            return "pause.circle"
+        }
+        return pasteboardAccessNeedsAttention ? "exclamationmark.triangle" : "clipboard"
     }
 
-    static func statusItemDescription(isPaused: Bool, hasHistoryWriteFailure: Bool = false) -> String {
-        let description = isPaused
-            ? appLocalized("menuBar.tooltip.paused", fallback: "Bufer — tracking paused")
-            : appLocalized("menuBar.tooltip", fallback: "Bufer — clipboard history")
-        guard hasHistoryWriteFailure else {
-            return description
+    static func statusItemDescription(
+        isPaused: Bool,
+        hasHistoryWriteFailure: Bool = false,
+        pasteboardAccessNeedsAttention: Bool = false
+    ) -> String {
+        var lines = [
+            isPaused
+                ? appLocalized("menuBar.tooltip.paused", fallback: "Bufer — tracking paused")
+                : appLocalized("menuBar.tooltip", fallback: "Bufer — clipboard history")
+        ]
+        if pasteboardAccessNeedsAttention {
+            lines.append(
+                appLocalized(
+                    "menuBar.tooltip.pasteboardAccess",
+                    fallback: "Pasteboard access required — allow in System Settings"
+                )
+            )
         }
-        let failure = appLocalized("status.storageError", fallback: "Couldn't update history on disk")
-        return "\(description)\n\(failure)"
+        if hasHistoryWriteFailure {
+            lines.append(
+                appLocalized("status.storageError", fallback: "Couldn't update history on disk")
+            )
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func statusItemClickAction(for event: NSEvent?) -> StatusItemClickAction {

@@ -257,10 +257,13 @@ moved or overwritten; a mistake is corrected by the next version.
 
 Four points, none of which breaks installed copies:
 
-1. pass a "Developer ID Application" certificate via `BUFER_SIGN_IDENTITY`
-   (`scripts/package-app.sh` already applies `--options runtime` and
-   `--timestamp` to the helpers, framework and host app automatically for
-   non-ad-hoc identities while signing inner-to-outer without `--deep`);
+1. pass a "Developer ID Application" certificate (by common name or 40-character
+   SHA-1) via `BUFER_SIGN_IDENTITY` (`scripts/package-app.sh` detects Developer ID
+   identities directly or via `security find-identity -v -p codesigning` and
+   applies `--options runtime` and `--timestamp` to the helpers, framework and
+   host app automatically while signing inner-to-outer without `--deep`; ad-hoc
+   and self-signed identities keep `--timestamp=none`, with `--options runtime`
+   on Sparkle's helpers only);
 2. add notarization (`notarytool`) and `stapler` for the finished `.dmg` to the
    release process;
 3. replace the pinned `Bufer Release` requirement in

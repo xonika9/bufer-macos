@@ -72,7 +72,7 @@ final class HistoryMediaCache {
 
     nonisolated static let maxFilePreviewDimension = 1600
 
-    private static let previewableTextExtensions: Set<String> = [
+    private nonisolated static let previewableTextExtensions: Set<String> = [
         "txt", "md", "markdown", "json", "yaml", "yml", "toml", "xml", "html", "htm",
         "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "swift", "py", "rb",
         "go", "rs", "c", "h", "cpp", "hpp", "m", "mm", "java", "kt", "sh", "zsh",
@@ -92,11 +92,16 @@ final class HistoryMediaCache {
     private let fullImageCache = TrackedImageCache(countLimit: 8, totalCostLimit: 64 * 1024 * 1024)
     private let linkPreviewImageCache = TrackedImageCache(countLimit: 12, totalCostLimit: 32 * 1024 * 1024)
     private let fileImagePreviewCache = TrackedImageCache(countLimit: 4, totalCostLimit: 32 * 1024 * 1024)
+    private var fileImagePreviewTimestamps: [UUID: Date] = [:]
     private var missingFileImagePreviewIDs: Set<UUID> = []
     private let previewDecoder: @Sendable (Data) -> DecodedImagePreview?
+    private let fileImageLoader: @Sendable (String) -> CGImage?
+    private let fileTextLoader: @Sendable (String) -> String?
     private var imagePreviewLoads: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+    private var fileImagePreviewLoads: [UUID: (token: UUID, lastCopiedAt: Date, task: Task<Void, Never>)] = [:]
+    private var fileTextPreviewLoads: [UUID: (token: UUID, lastCopiedAt: Date, task: Task<Void, Never>)] = [:]
     private var failedImagePreviewIDs: Set<UUID> = []
-    /// Called when a decode finishes, so observers can replace the thumbnail fallback.
+    /// Called when a background preview load finishes, so observers can refresh.
     var onImagePreviewLoaded: (() -> Void)?
     private let linkFaviconCache: TrackedImageCache
     private var appIconCache: [String: NSImage?] = [:]
@@ -111,10 +116,14 @@ final class HistoryMediaCache {
         thumbnailTotalCostLimit: Int = defaultThumbnailTotalCostLimit,
         linkFaviconCountLimit: Int = defaultLinkFaviconCountLimit,
         linkFaviconTotalCostLimit: Int = defaultLinkFaviconTotalCostLimit,
-        previewDecoder: @escaping @Sendable (Data) -> DecodedImagePreview? = HistoryMediaCache.decodeImagePreview
+        previewDecoder: @escaping @Sendable (Data) -> DecodedImagePreview? = HistoryMediaCache.decodeImagePreview,
+        fileImageLoader: @escaping @Sendable (String) -> CGImage? = HistoryMediaCache.readBoundedImageFile,
+        fileTextLoader: @escaping @Sendable (String) -> String? = HistoryMediaCache.readTextFilePreview
     ) {
         self.store = store
         self.previewDecoder = previewDecoder
+        self.fileImageLoader = fileImageLoader
+        self.fileTextLoader = fileTextLoader
         thumbnailCache = TrackedImageCache(
             countLimit: thumbnailCountLimit,
             totalCostLimit: thumbnailTotalCostLimit
@@ -123,6 +132,10 @@ final class HistoryMediaCache {
             countLimit: linkFaviconCountLimit,
             totalCostLimit: linkFaviconTotalCostLimit
         )
+    }
+
+    isolated deinit {
+        cancelImagePreviewLoads { _ in true }
     }
 
     var cachedThumbnailCount: Int {
@@ -135,6 +148,10 @@ final class HistoryMediaCache {
 
     var cachedImageCount: Int {
         fullImageCache.liveCount
+    }
+
+    var cachedFileImageCount: Int {
+        fileImagePreviewCache.liveCount
     }
 
     func prune(
@@ -159,6 +176,7 @@ final class HistoryMediaCache {
         }
 
         fileTextPreviewCache = fileTextPreviewCache.filter { validIDs.contains($0.key) }
+        fileImagePreviewTimestamps = fileImagePreviewTimestamps.filter { validIDs.contains($0.key) }
         previewLogicalSizes = previewLogicalSizes.filter { validIDs.contains($0.key) }
         appIconCache = appIconCache.filter { validBundleIDs.contains($0.key) }
         fileIconCache = fileIconCache.filter { validFilePaths.contains($0.key) }
@@ -188,6 +206,7 @@ final class HistoryMediaCache {
         fullImageCache.removeAll()
         linkPreviewImageCache.removeAll()
         fileImagePreviewCache.removeAll()
+        fileImagePreviewTimestamps.removeAll()
         missingFileImagePreviewIDs.removeAll()
         fileTextPreviewCache.removeAll()
         fileIconCache = fileIconCache.filter { $0.value != nil }
@@ -293,13 +312,38 @@ final class HistoryMediaCache {
         imagePreviewLoads[id]?.task
     }
 
+    func isLoadingFileImagePreview(for id: UUID) -> Bool {
+        fileImagePreviewLoads[id] != nil
+    }
+
+    func fileImagePreviewTask(for id: UUID) -> Task<Void, Never>? {
+        fileImagePreviewLoads[id]?.task
+    }
+
+    func isLoadingFileTextPreview(for id: UUID) -> Bool {
+        fileTextPreviewLoads[id] != nil
+    }
+
+    func fileTextPreviewTask(for id: UUID) -> Task<Void, Never>? {
+        fileTextPreviewLoads[id]?.task
+    }
+
     @discardableResult
     func cancelImagePreviewLoads(where shouldCancel: (UUID) -> Bool) -> Bool {
-        let cancelledIDs = imagePreviewLoads.keys.filter(shouldCancel)
-        for id in cancelledIDs {
+        var didCancel = false
+        for id in imagePreviewLoads.keys.filter(shouldCancel) {
             imagePreviewLoads.removeValue(forKey: id)?.task.cancel()
+            didCancel = true
         }
-        return !cancelledIDs.isEmpty
+        for id in fileImagePreviewLoads.keys.filter(shouldCancel) {
+            fileImagePreviewLoads.removeValue(forKey: id)?.task.cancel()
+            didCancel = true
+        }
+        for id in fileTextPreviewLoads.keys.filter(shouldCancel) {
+            fileTextPreviewLoads.removeValue(forKey: id)?.task.cancel()
+            didCancel = true
+        }
+        return didCancel
     }
 
     private func startImagePreviewLoad(for item: ClipboardItem) {
@@ -373,22 +417,79 @@ final class HistoryMediaCache {
         )
     }
 
+    /// Returns the cached decoded image preview for a file item, or kicks off an off-main-actor
+    /// read/decode and returns `nil` until it completes.
     func filePreviewImage(for item: ClipboardItem) -> NSImage? {
         guard item.type == .file, let first = item.files.first else {
             return nil
         }
-        if let cached = fileImagePreviewCache.image(for: item.id) {
-            return cached
+        if fileImagePreviewTimestamps[item.id] == item.lastCopiedAt {
+            if let cached = fileImagePreviewCache.image(for: item.id) {
+                return cached
+            }
+            if missingFileImagePreviewIDs.contains(item.id) {
+                return nil
+            }
+        } else {
+            fileImagePreviewCache.remove(item.id)
+            missingFileImagePreviewIDs.remove(item.id)
+            fileImagePreviewTimestamps.removeValue(forKey: item.id)
         }
-        if missingFileImagePreviewIDs.contains(item.id) {
-            return nil
+        startFileImagePreviewLoad(for: item, path: first.path)
+        return nil
+    }
+
+    private func startFileImagePreviewLoad(for item: ClipboardItem, path: String) {
+        if let existing = fileImagePreviewLoads[item.id] {
+            if existing.lastCopiedAt == item.lastCopiedAt {
+                return
+            }
+            fileImagePreviewLoads.removeValue(forKey: item.id)?.task.cancel()
         }
-        guard let image = Self.readBoundedImageFile(atPath: first.path) else {
-            missingFileImagePreviewIDs.insert(item.id)
-            return nil
+        let id = item.id
+        let lastCopiedAt = item.lastCopiedAt
+        let token = UUID()
+        let loader = fileImageLoader
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let cgImage = loader(path)
+            guard !Task.isCancelled else { return }
+            await self?.finishFileImagePreviewLoad(
+                id: id,
+                token: token,
+                lastCopiedAt: lastCopiedAt,
+                cgImage: cgImage
+            )
         }
-        fileImagePreviewCache.insert(image, for: item.id, cost: Self.decodedByteCost(of: image))
-        return image
+        fileImagePreviewLoads[id] = (token: token, lastCopiedAt: lastCopiedAt, task: task)
+    }
+
+    private func finishFileImagePreviewLoad(
+        id: UUID,
+        token: UUID,
+        lastCopiedAt: Date,
+        cgImage: CGImage?
+    ) {
+        // Cancelling or replacing a load drops its token, so a stale decode never reaches the cache.
+        guard fileImagePreviewLoads[id]?.token == token else {
+            return
+        }
+        fileImagePreviewLoads.removeValue(forKey: id)
+        guard store.items.first(where: { $0.id == id })?.lastCopiedAt == lastCopiedAt else {
+            return
+        }
+        fileImagePreviewTimestamps[id] = lastCopiedAt
+        if let cgImage {
+            let size = NSSize(width: cgImage.width, height: cgImage.height)
+            let image = NSImage(cgImage: cgImage, size: size)
+            let cost = Self.decodedByteCost(pixelWidth: cgImage.width, pixelHeight: cgImage.height)
+            missingFileImagePreviewIDs.remove(id)
+            fileImagePreviewCache.insert(image, for: id, cost: min(cost, fileImagePreviewCache.totalCostLimit))
+        } else {
+            fileImagePreviewCache.remove(id)
+            missingFileImagePreviewIDs.insert(id)
+        }
+        onImagePreviewLoaded?()
     }
 
     func fileIcon(for item: ClipboardItem) -> NSImage? {
@@ -419,6 +520,8 @@ final class HistoryMediaCache {
         return icon
     }
 
+    /// Returns the cached text preview for a single previewable text file, or kicks off an
+    /// off-main-actor read and returns `nil` until it completes.
     func fileTextPreview(for item: ClipboardItem) -> String? {
         guard item.type == .file, item.files.count == 1, let file = item.files.first else {
             return nil
@@ -426,9 +529,54 @@ final class HistoryMediaCache {
         if let cached = fileTextPreviewCache[item.id], cached.lastCopiedAt == item.lastCopiedAt {
             return cached.text
         }
-        let text = Self.readTextFilePreview(atPath: file.path)
-        fileTextPreviewCache[item.id] = FileTextPreview(lastCopiedAt: item.lastCopiedAt, text: text)
-        return text
+        guard Self.isPreviewableTextFile(atPath: file.path) else {
+            return nil
+        }
+        startFileTextPreviewLoad(for: item, path: file.path)
+        return nil
+    }
+
+    private func startFileTextPreviewLoad(for item: ClipboardItem, path: String) {
+        if let existing = fileTextPreviewLoads[item.id] {
+            if existing.lastCopiedAt == item.lastCopiedAt {
+                return
+            }
+            fileTextPreviewLoads.removeValue(forKey: item.id)?.task.cancel()
+        }
+        let id = item.id
+        let lastCopiedAt = item.lastCopiedAt
+        let token = UUID()
+        let loader = fileTextLoader
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let text = loader(path)
+            guard !Task.isCancelled else { return }
+            await self?.finishFileTextPreviewLoad(
+                id: id,
+                token: token,
+                lastCopiedAt: lastCopiedAt,
+                text: text
+            )
+        }
+        fileTextPreviewLoads[id] = (token: token, lastCopiedAt: lastCopiedAt, task: task)
+    }
+
+    private func finishFileTextPreviewLoad(
+        id: UUID,
+        token: UUID,
+        lastCopiedAt: Date,
+        text: String?
+    ) {
+        // Cancelling or replacing a load drops its token, so a stale read never reaches the cache.
+        guard fileTextPreviewLoads[id]?.token == token else {
+            return
+        }
+        fileTextPreviewLoads.removeValue(forKey: id)
+        guard store.items.first(where: { $0.id == id })?.lastCopiedAt == lastCopiedAt else {
+            return
+        }
+        fileTextPreviewCache[id] = FileTextPreview(lastCopiedAt: lastCopiedAt, text: text)
+        onImagePreviewLoaded?()
     }
 
     private func cachedFileIcon(forPath path: String) -> NSImage? {
@@ -537,7 +685,7 @@ final class HistoryMediaCache {
         return (image, cost)
     }
 
-    private static func readBoundedImageFile(atPath path: String) -> NSImage? {
+    nonisolated static func readBoundedImageFile(atPath path: String) -> CGImage? {
         let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
             return nil
@@ -557,6 +705,9 @@ final class HistoryMediaCache {
         data.reserveCapacity(Int(info.st_size))
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
+            if Task.isCancelled {
+                return nil
+            }
             let bytesRead = Darwin.read(fd, &buffer, buffer.count)
             if bytesRead > 0 {
                 data.append(contentsOf: buffer[0..<bytesRead])
@@ -571,26 +722,29 @@ final class HistoryMediaCache {
                 return nil
             }
         }
-
-        guard let cgImage = BuferImageCodec.decodeBoundedImage(
-            from: data,
-            maxPixelSize: Self.maxFilePreviewDimension
-        ) else {
+        guard !Task.isCancelled else {
             return nil
         }
-        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+
+        return BuferImageCodec.decodeBoundedImage(
+            from: data,
+            maxPixelSize: Self.maxFilePreviewDimension
+        )
     }
 
-    private static func readTextFilePreview(atPath path: String) -> String? {
+    nonisolated static func isPreviewableTextFile(atPath path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
         let ext = url.pathExtension.lowercased()
         let baseName = url.lastPathComponent.lowercased()
         let isKnownDotfile = ext.isEmpty && baseName.hasPrefix(".")
             && previewableTextExtensions.contains(String(baseName.dropFirst()))
-        let isKnownTextName = isKnownDotfile || previewableTextExtensions.contains(ext)
+        return isKnownDotfile || previewableTextExtensions.contains(ext)
             || baseName == "readme" || baseName == "license" || baseName == "makefile"
             || baseName == "dockerfile"
-        guard isKnownTextName else {
+    }
+
+    nonisolated static func readTextFilePreview(atPath path: String) -> String? {
+        guard isPreviewableTextFile(atPath: path) else {
             return nil
         }
 
@@ -612,6 +766,9 @@ final class HistoryMediaCache {
         var buffer = [UInt8](repeating: 0, count: maxBytes)
         var totalRead = 0
         while totalRead < maxBytes {
+            if Task.isCancelled {
+                return nil
+            }
             let chunkRead = buffer.withUnsafeMutableBytes { rawBuffer in
                 guard let base = rawBuffer.baseAddress else { return -1 }
                 return Darwin.read(fd, base.advanced(by: totalRead), maxBytes - totalRead)
@@ -626,7 +783,7 @@ final class HistoryMediaCache {
                 return nil
             }
         }
-        guard totalRead > 0 else {
+        guard totalRead > 0, !Task.isCancelled else {
             return nil
         }
         var endIndex = totalRead
@@ -644,7 +801,7 @@ final class HistoryMediaCache {
         return trimmed.isEmpty ? nil : decoded
     }
 
-    private static func utf8SafePrefixLength(in bytes: [UInt8], count: Int) -> Int {
+    private nonisolated static func utf8SafePrefixLength(in bytes: [UInt8], count: Int) -> Int {
         guard count > 0 else { return 0 }
         var index = count - 1
         var continuationCount = 0

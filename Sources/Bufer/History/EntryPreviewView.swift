@@ -296,6 +296,7 @@ struct EntryPreviewView: View {
             }
         } else if item.files.count == 1,
                   let first = item.files.first,
+                  !model.isLoadingFileTextPreview(for: item),
                   let fileImage = model.filePreviewImage(for: item) {
             ZStack {
                 WindowDragArea()

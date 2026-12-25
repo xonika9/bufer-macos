@@ -225,8 +225,78 @@ for helper in "$sparkle_xpc_downloader" "$sparkle_xpc_installer" "$sparkle_updat
   [[ -d "$helper" ]] || fail "Sparkle helper is missing: $helper"
 done
 [[ -f "$sparkle_autoupdate" ]] || fail "Sparkle helper is missing: $sparkle_autoupdate"
+is_developer_id_identity() {
+  local identity=$1
+  if [[ "$identity" == "Developer ID Application:"* ]]; then
+    return 0
+  fi
+  if [[ ! "$identity" =~ '^[0-9A-Fa-f]{40}$' ]]; then
+    return 1
+  fi
+  command -v security >/dev/null 2>&1 || return 1
+  local timeout_seconds=${BUFER_KEYCHAIN_TIMEOUT_SECONDS:-20}
+  python3 - "$identity" "$timeout_seconds" <<'PY'
+import os
+import re
+import signal
+import subprocess
+import sys
+
+target_sha1 = sys.argv[1].upper()
+try:
+    timeout = int(sys.argv[2])
+    if timeout < 1:
+        timeout = 20
+except ValueError:
+    timeout = 20
+
+try:
+    process = subprocess.Popen(
+        ["security", "find-identity", "-v", "-p", "codesigning"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+except OSError:
+    sys.exit(1)
+
+try:
+    stdout, _ = process.communicate(timeout=timeout)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+    sys.exit(1)
+
+if process.returncode != 0:
+    sys.exit(1)
+
+pattern = re.compile(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"')
+for line in stdout.splitlines():
+    match = pattern.match(line)
+    if match and match.group(1).upper() == target_sha1:
+        if match.group(2).startswith("Developer ID Application:"):
+            sys.exit(0)
+        sys.exit(1)
+sys.exit(1)
+PY
+}
+
 sign_identity=${BUFER_SIGN_IDENTITY:--}
-if [[ "$sign_identity" == "Developer ID Application:"* ]]; then
+if is_developer_id_identity "$sign_identity"; then
   helper_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
   outer_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
 else

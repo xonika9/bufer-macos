@@ -184,7 +184,7 @@
 "settings.pasteboard.title" = "Pasteboard Access";
 "settings.pasteboard.allowedDetail" = "Bufer can read new clipboard copies.";
 "settings.pasteboard.deniedDetail" = "macOS is blocking pasteboard reads. Allow access in System Settings.";
-"settings.pasteboard.askDetail" = "macOS will ask for permission each time you copy.";
+"settings.pasteboard.askDetail" = "New copies are not saved while macOS is set to Ask. Choose Always Allow in System Settings.";
 "settings.pasteboard.openSettings" = "Open Access Settings";
 
 "settings.storage.section" = "Storage";
@@ -236,6 +236,7 @@
 
 "menuBar.tooltip" = "Bufer — clipboard history";
 "menuBar.tooltip.paused" = "Bufer — tracking paused";
+"menuBar.tooltip.pasteboardAccess" = "Pasteboard access required — allow in System Settings";
 "menuBar.menu.versionFormat" = "Bufer %@";
 "menuBar.menu.openHistory" = "Open History";
 "menuBar.menu.pauseTracking" = "Pause Tracking";

@@ -2,6 +2,25 @@
 
 set -euo pipefail
 
+usage() {
+  print -u2 "Usage: scripts/release-checks.sh [--guards-only]"
+}
+
+guards_only=0
+while (( $# > 0 )); do
+  case "$1" in
+    --guards-only)
+      guards_only=1
+      ;;
+    *)
+      print -u2 "Unknown option: $1"
+      usage
+      exit 2
+      ;;
+  esac
+  shift
+done
+
 source "${0:A:h}/release-metadata.sh"
 
 step() {
@@ -206,6 +225,11 @@ for path in sorted(sources_root.rglob("*")):
 if swift_files == 0:
     reject("Sources directory contains no Swift files: Sources")
 PY
+
+if (( guards_only )); then
+  print "\nAll static repository guards passed"
+  exit 0
+fi
 
 step "version consistency"
 require_calendar_version

@@ -323,7 +323,7 @@ final class HistoryViewModel {
     private(set) var searchFocusRequestID: Int = 0
     private(set) var deleteRecentCounts: [RecentDeleteWindow: Int] = [:]
     private var actionsCacheVersion: Int = 0
-    /// Read by `imagePreview(for:)`, so views refresh when a decode finishes or must be requested again.
+    /// Read by preview getters, so views refresh when a background decode finishes or must be requested again.
     private(set) var imagePreviewRevision: Int = 0
 
     @ObservationIgnored let store: HistoryStore
@@ -1023,7 +1023,17 @@ final class HistoryViewModel {
     }
 
     func filePreviewImage(for item: ClipboardItem) -> NSImage? {
-        mediaCache.filePreviewImage(for: item)
+        _ = imagePreviewRevision
+        return mediaCache.filePreviewImage(for: item)
+    }
+
+    func isLoadingFileImagePreview(for item: ClipboardItem) -> Bool {
+        _ = imagePreviewRevision
+        return mediaCache.isLoadingFileImagePreview(for: item.id)
+    }
+
+    func fileImagePreviewTask(for id: UUID) -> Task<Void, Never>? {
+        mediaCache.fileImagePreviewTask(for: id)
     }
 
     func releaseFullImageCache() {
@@ -1055,7 +1065,17 @@ final class HistoryViewModel {
     }
 
     func fileTextPreview(for item: ClipboardItem) -> String? {
-        mediaCache.fileTextPreview(for: item)
+        _ = imagePreviewRevision
+        return mediaCache.fileTextPreview(for: item)
+    }
+
+    func isLoadingFileTextPreview(for item: ClipboardItem) -> Bool {
+        _ = imagePreviewRevision
+        return mediaCache.isLoadingFileTextPreview(for: item.id)
+    }
+
+    func fileTextPreviewTask(for id: UUID) -> Task<Void, Never>? {
+        mediaCache.fileTextPreviewTask(for: id)
     }
 
     var cachedThumbnailCount: Int {

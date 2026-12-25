@@ -174,7 +174,7 @@ scripts/package-app.sh
 scripts/smoke-test-app.sh dist/Bufer.app
 ```
 
-Готовый пакет окажется в `dist/Bufer.app`. Полный smoke-тест запускает собранную копию, поэтому перед ним закрой установленный Bufer: одновременно может работать только один экземпляр. Подробности среды, работа в Xcode и правила изменений описаны в [CONTRIBUTING.md](CONTRIBUTING.md), а процесс выпуска версий в [docs/RELEASING.md](docs/RELEASING.md).
+Готовый пакет окажется в `dist/Bufer.app`. Полный smoke-тест запускает собранную копию в изолированной временной папке `BUFER_DATA_DIR` и не мешает установленному Bufer. Подробности среды, работа в Xcode и правила изменений описаны в [CONTRIBUTING.md](CONTRIBUTING.md), а процесс выпуска версий в [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Участие и безопасность
 

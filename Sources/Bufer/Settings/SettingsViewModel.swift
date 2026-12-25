@@ -38,6 +38,7 @@ final class SettingsViewModel {
 
     @ObservationIgnored var onTrackingPausedChanged: ((Bool) -> Void)?
     @ObservationIgnored var onHistoryWriteFailureChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onPasteboardAccessStateChanged: ((PasteboardAccessState) -> Void)?
     @ObservationIgnored var onHistoryCleared: (() -> Void)?
     @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
     @ObservationIgnored var onFetchLinkPreviewsChanged: ((Bool) -> Void)?
@@ -97,7 +98,7 @@ final class SettingsViewModel {
 
         let previousAccessHandler = monitor.onAccessStateChanged
         monitor.onAccessStateChanged = { [weak self] state in
-            self?.pasteboardAccessState = state
+            self?.updatePasteboardAccessState(state)
             previousAccessHandler?(state)
         }
 
@@ -238,7 +239,15 @@ final class SettingsViewModel {
     func refreshPermissions() {
         isAccessibilityGranted = accessibilityChecker.isTrusted
         monitor.refreshAccessState()
-        pasteboardAccessState = monitor.accessState
+        updatePasteboardAccessState(monitor.accessState)
+    }
+
+    private func updatePasteboardAccessState(_ state: PasteboardAccessState) {
+        guard state != pasteboardAccessState else {
+            return
+        }
+        pasteboardAccessState = state
+        onPasteboardAccessStateChanged?(state)
     }
 
     func refreshHistoryStatus() {

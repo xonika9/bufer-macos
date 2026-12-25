@@ -703,6 +703,111 @@ class ReleaseScriptTests(unittest.TestCase):
                 source.unlink()
             assert_rejected("Sources directory contains no Swift files")
 
+    def test_release_checks_guards_only_runs_only_static_guards(self):
+        repo_result = subprocess.run(
+            ["/bin/zsh", str(REPOSITORY / "scripts/release-checks.sh"), "--guards-only"],
+            cwd=REPOSITORY, text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(
+            repo_result.returncode, 0, repo_result.stdout + repo_result.stderr
+        )
+        self.assertIn("All static repository guards passed", repo_result.stdout)
+
+        git = self.init_temp_git_repo(commit=True)
+        subprocess.run(git + ["tag", f"v{HOST_VERSION}"], check=True)
+        build_marker = self.root / "downstream-ran"
+        fail_if_run = '#!/bin/sh\ntouch "$BUILD_MARKER"\nexit 99\n'
+        fake_bin = self.prepare_release_check_repo(
+            swift_script=fail_if_run, write_changelog=False,
+        )
+        for name in (
+            "test-release-scripts.py",
+            "package-app.sh",
+            "smoke-test-app.sh",
+            "build-release-artifacts.sh",
+        ):
+            write_executable(self.scripts / name, fail_if_run)
+        env = release_check_env(fake_bin, build_marker)
+
+        result = self.run_script("release-checks.sh", "--guards-only", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("All static repository guards passed", result.stdout)
+        self.assertFalse(build_marker.exists())
+
+        full_result = self.run_script("release-checks.sh", env=env)
+        self.assertNotEqual(full_result.returncode, 0)
+        self.assertIn("already exists", full_result.stderr)
+        self.assertFalse(build_marker.exists())
+
+        monitor = self.root / "Sources/Bufer/System/ClipboardMonitor.swift"
+        original_monitor = monitor.read_text()
+        with self.subTest("rejects print("):
+            monitor.write_text(original_monitor + 'func leak() { print("fixture") }\n')
+            bad = self.run_script("release-checks.sh", "--guards-only", env=env)
+            monitor.write_text(original_monitor)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Forbidden logging call", bad.stderr)
+            self.assertIn("print(", bad.stderr)
+            self.assertFalse(build_marker.exists())
+
+        probe = self.root / "Sources/Bufer/NetworkLeak.swift"
+        with self.subTest("rejects URLSession outside LinkMetadataFetcher"):
+            probe.write_text("let session = URLSession.shared\n")
+            bad = self.run_script("release-checks.sh", "--guards-only", env=env)
+            probe.unlink()
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Forbidden network API", bad.stderr)
+            self.assertIn("URLSession", bad.stderr)
+            self.assertFalse(build_marker.exists())
+
+        fetcher = self.root / "Sources/Bufer/System/LinkMetadataFetcher.swift"
+        original_fetcher = fetcher.read_text()
+        with self.subTest("rejects LPMetadataProvider"):
+            fetcher.write_text(original_fetcher + "let provider = LPMetadataProvider()\n")
+            bad = self.run_script("release-checks.sh", "--guards-only", env=env)
+            fetcher.write_text(original_fetcher)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Forbidden network API", bad.stderr)
+            self.assertIn("LPMetadataProvider", bad.stderr)
+            self.assertFalse(build_marker.exists())
+
+        with self.subTest("rejects secrets without disclosure"):
+            leak = self.root / "untracked-secret.txt"
+            marker = "sk-" + "A" * 24
+            leak.write_text(marker + "\n")
+            bad = self.run_script("release-checks.sh", "--guards-only", env=env)
+            leak.unlink()
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("untracked-secret.txt", bad.stderr)
+            self.assertNotIn(marker, bad.stdout + bad.stderr)
+            self.assertFalse(build_marker.exists())
+
+        with self.subTest("rejects local home paths without disclosure"):
+            leak = self.root / "untracked-path.md"
+            local_user = "al" + "ice"
+            leak.write_text(f"/Users/{local_user}/Documents/notes.md\n")
+            bad = self.run_script("release-checks.sh", "--guards-only", env=env)
+            leak.unlink()
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("untracked-path.md:1: local-home-path", bad.stderr)
+            self.assertNotIn(local_user, bad.stdout + bad.stderr)
+            self.assertFalse(build_marker.exists())
+
+    def test_release_checks_rejects_unknown_flags(self):
+        env, build_marker = self.prepare_guard_fixture()
+        for args in (
+            ("--unknown-flag",),
+            ("--guards-only", "--unknown-flag"),
+            ("unexpected",),
+        ):
+            with self.subTest(args=args):
+                build_marker.unlink(missing_ok=True)
+                result = self.run_script("release-checks.sh", *args, env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unknown option:", result.stderr)
+                self.assertIn("Usage:", result.stderr)
+                self.assertFalse(build_marker.exists())
+
     def test_release_script_test_failure_blocks_continuation(self):
         env, build_marker = self.prepare_guard_fixture()
         write_executable(
@@ -2680,6 +2785,130 @@ sys.exit(0)
                 for args in verify_calls:
                     self.assertIn("--deep", args)
                     self.assertIn("--strict", args)
+
+    def test_package_app_detects_developer_id_by_sha1_and_handles_security_failures(self):
+        import json
+
+        _, _, fake_bin = self.prepare_package_fixture()
+        log_file = self.root / "codesign-calls.jsonl"
+        write_executable(
+            fake_bin / "codesign",
+            f'''#!/usr/bin/env python3
+import json
+import sys
+
+args = sys.argv[1:]
+with open({str(log_file)!r}, "a") as handle:
+    handle.write(json.dumps(args) + "\\n")
+if "-dv" in args:
+    sys.stderr.write("CodeDirectory v=20500 size=518 flags=0x10002(adhoc,runtime) hashes=5+7 location=embedded\\n")
+sys.exit(0)
+''',
+        )
+
+        dev_id_sha1 = "A" * 40
+        self_signed_sha1 = "F0ED347235BABE04BE4038131EF0A9A816978C41"
+        security_shim = fake_bin / "security"
+        write_executable(
+            security_shim,
+            f'''#!/bin/sh
+if [ "$1" = "find-identity" ] && [ "$2" = "-v" ] && [ "$3" = "-p" ] && [ "$4" = "codesigning" ]; then
+  printf '  1) {dev_id_sha1} "Developer ID Application: Example Corp (TEAM123456)"\\n'
+  printf '  2) {self_signed_sha1} "Bufer Release"\\n'
+  printf '     2 valid identities found\\n'
+  exit 0
+fi
+exit 1
+''',
+        )
+        base_env = env_with_path(fake_bin)
+
+        def assert_sign_calls(expected_identity, expect_developer_id):
+            calls = [json.loads(line) for line in log_file.read_text().splitlines()]
+            sign_calls = [args for args in calls if "--sign" in args]
+            self.assertEqual(len(sign_calls), 6)
+            for index, args in enumerate(sign_calls):
+                self.assertNotIn("--deep", args)
+                self.assertIn("--force", args)
+                self.assertEqual(args[args.index("--sign") + 1], expected_identity)
+                if expect_developer_id:
+                    self.assertIn("--timestamp", args)
+                    self.assertNotIn("--timestamp=none", args)
+                    self.assertIn("--options", args)
+                    self.assertEqual(args[args.index("--options") + 1], "runtime")
+                else:
+                    self.assertIn("--timestamp=none", args)
+                    self.assertNotIn("--timestamp", args)
+                    if index < 4:
+                        self.assertIn("--options", args)
+                        self.assertEqual(args[args.index("--options") + 1], "runtime")
+                    else:
+                        self.assertNotIn("--options", args)
+
+        for label, identity, expect_dev_id in (
+            ("sha1-developer-id-upper", dev_id_sha1, True),
+            ("sha1-developer-id-lower", dev_id_sha1.lower(), True),
+            ("sha1-self-signed", self_signed_sha1, False),
+        ):
+            with self.subTest(mode=label):
+                log_file.unlink(missing_ok=True)
+                run_env = dict(base_env, BUFER_SIGN_IDENTITY=identity)
+                result = self.run_script("package-app.sh", env=run_env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                assert_sign_calls(identity, expect_dev_id)
+
+        with self.subTest(mode="sha1-security-fails"):
+            log_file.unlink(missing_ok=True)
+            write_executable(security_shim, "#!/bin/sh\nexit 1\n")
+            run_env = dict(base_env, BUFER_SIGN_IDENTITY=dev_id_sha1)
+            result = self.run_script("package-app.sh", env=run_env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            assert_sign_calls(dev_id_sha1, False)
+
+        with self.subTest(mode="sha1-security-timeout"):
+            log_file.unlink(missing_ok=True)
+            marker = self.root / "security-timeout.pid"
+            write_executable(
+                security_shim,
+                f"#!/bin/zsh\ntrap '' TERM\necho $$ > {shlex.quote(str(marker))}\nexec sleep 30\n",
+            )
+            run_env = dict(
+                base_env,
+                BUFER_SIGN_IDENTITY=dev_id_sha1,
+                BUFER_KEYCHAIN_TIMEOUT_SECONDS="1",
+            )
+            started = time.monotonic()
+            result = self.run_script("package-app.sh", env=run_env)
+            elapsed = time.monotonic() - started
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertLess(elapsed, 6.0)
+            assert_sign_calls(dev_id_sha1, False)
+            child_pid = int(marker.read_text().strip())
+            self.assert_process_exits(
+                child_pid, 2, f"Timed-out security process {child_pid} was not killed"
+            )
+
+        with self.subTest(mode="sha1-security-missing"):
+            log_file.unlink(missing_ok=True)
+            no_security_bin = self.root / "package-no-security-bin"
+            no_security_bin.mkdir()
+            for source_dir in (fake_bin, Path("/bin"), Path("/usr/bin")):
+                if not source_dir.is_dir():
+                    continue
+                for entry in source_dir.iterdir():
+                    if entry.name == "security":
+                        continue
+                    target = no_security_bin / entry.name
+                    if not target.exists() and not target.is_symlink():
+                        os.symlink(entry, target)
+            run_env = dict(
+                os.environ,
+                PATH=str(no_security_bin),
+                BUFER_SIGN_IDENTITY=dev_id_sha1,
+            )
+            result = self.run_script("package-app.sh", env=run_env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            assert_sign_calls(dev_id_sha1, False)
 
     def test_run_with_timeout_reports_diagnostic_and_kills_process_group(self):
         marker = self.root / "timeout-child.pid"

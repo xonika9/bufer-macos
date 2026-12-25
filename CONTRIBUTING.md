@@ -93,9 +93,11 @@ without a very good reason stated in the pull request.
   creating a duplicate row.
 - **Clipboard actions and auto-paste fallback.** Bufer writes its own selected
   payload to the pasteboard without re-capturing it. Plain-text paste strips
-  rich text and attachments. Synthetic `⌘V` is posted only with Accessibility
-  trust and post-event access; without it, the primary action copies, closes the
-  panel, restores focus and shows no startup permission prompt.
+  rich text and attachments. Synthetic `⌘V` is posted only when Accessibility
+  trust is granted (`AXIsProcessTrustedWithOptions` with prompt disabled; do not
+  gate on `CGPreflightPostEventAccess()`); without it, the primary action
+  copies, closes the panel, restores focus and shows no startup permission
+  prompt.
 - **Single instance and isolated data.** The advisory `flock` lock is claimed in
   `Sources/Bufer/main.swift` before UI creation. A secondary copy signals the
   primary and exits `0`; another process is never terminated. Keep the validated

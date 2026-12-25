@@ -322,6 +322,72 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(button.toolTip, "Bufer — clipboard history")
     }
 
+    func testStatusItemReflectsPasteboardAccessNeedsAttentionLive() throws {
+        _ = NSApplication.shared
+        let context = try makeContext()
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        XCTAssertEqual(
+            AppDelegate.statusItemSymbolName(isPaused: false, pasteboardAccessNeedsAttention: false),
+            "clipboard"
+        )
+        XCTAssertEqual(
+            AppDelegate.statusItemSymbolName(isPaused: false, pasteboardAccessNeedsAttention: true),
+            "exclamationmark.triangle"
+        )
+        XCTAssertEqual(
+            AppDelegate.statusItemSymbolName(isPaused: true, pasteboardAccessNeedsAttention: true),
+            "pause.circle"
+        )
+        XCTAssertEqual(
+            AppDelegate.statusItemDescription(
+                isPaused: false,
+                hasHistoryWriteFailure: true,
+                pasteboardAccessNeedsAttention: true
+            ),
+            "Bufer — clipboard history\nPasteboard access required — allow in System Settings\nCouldn't update history on disk"
+        )
+
+        delegate.configureStatusItem()
+        let button = try XCTUnwrap(delegate.statusItem?.button)
+        delegate.clipboardMonitor.start()
+        XCTAssertEqual(button.toolTip, "Bufer — clipboard history")
+
+        context.reader.accessBehavior = .ask
+        context.reader.changeCount = 1
+        delegate.clipboardMonitor.pollOnce()
+        XCTAssertEqual(delegate.settings.pasteboardAccessState, .requiresApproval)
+        XCTAssertTrue(delegate.settings.pasteboardAccessNeedsAttention)
+        XCTAssertNotNil(button.image)
+        XCTAssertFalse(button.appearsDisabled)
+        XCTAssertEqual(
+            button.toolTip,
+            "Bufer — clipboard history\nPasteboard access required — allow in System Settings"
+        )
+
+        delegate.settings.setTrackingPaused(true)
+        XCTAssertTrue(button.appearsDisabled)
+        XCTAssertEqual(
+            button.toolTip,
+            "Bufer — tracking paused\nPasteboard access required — allow in System Settings"
+        )
+
+        delegate.settings.setTrackingPaused(false)
+        context.reader.accessBehavior = .alwaysDeny
+        delegate.settings.refreshPermissions()
+        XCTAssertEqual(delegate.settings.pasteboardAccessState, .denied)
+        XCTAssertEqual(
+            button.toolTip,
+            "Bufer — clipboard history\nPasteboard access required — allow in System Settings"
+        )
+
+        context.reader.accessBehavior = .alwaysAllow
+        delegate.settings.refreshPermissions()
+        XCTAssertFalse(delegate.settings.pasteboardAccessNeedsAttention)
+        XCTAssertEqual(button.toolTip, "Bufer — clipboard history")
+    }
+
     // MARK: - Updater configuration and startup
 
     func testUpdaterConfigurationStatusValidatesKeysAndFeedURLs() {

@@ -184,7 +184,7 @@
 "settings.pasteboard.title" = "Доступ к буферу обмена";
 "settings.pasteboard.allowedDetail" = "Bufer может читать новые копии из буфера обмена.";
 "settings.pasteboard.deniedDetail" = "macOS запрещает приложению читать буфер обмена. Разреши доступ в системных настройках.";
-"settings.pasteboard.askDetail" = "macOS будет спрашивать разрешение при каждом копировании.";
+"settings.pasteboard.askDetail" = "Новые копии не сохраняются, пока macOS спрашивает разрешение. Выбери «Всегда разрешать» в системных настройках.";
 "settings.pasteboard.openSettings" = "Открыть настройки доступа";
 
 "settings.storage.section" = "Хранилище";
@@ -236,6 +236,7 @@
 
 "menuBar.tooltip" = "Bufer — история буфера обмена";
 "menuBar.tooltip.paused" = "Bufer — отслеживание приостановлено";
+"menuBar.tooltip.pasteboardAccess" = "Нужен доступ к буферу обмена — разреши в системных настройках";
 "menuBar.menu.versionFormat" = "Bufer %@";
 "menuBar.menu.openHistory" = "Открыть историю";
 "menuBar.menu.pauseTracking" = "Приостановить отслеживание";
