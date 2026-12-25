@@ -9,6 +9,7 @@ require_command hdiutil
 require_calendar_version
 require_matching_host_version
 require_packaged_app_version "$app_path"
+require_release_signature "$app_path"
 BUFER_SMOKE_STATIC_ONLY=1 "$release_repo_root/scripts/smoke-test-app.sh" "$app_path"
 
 require_writable_dmg_path() {

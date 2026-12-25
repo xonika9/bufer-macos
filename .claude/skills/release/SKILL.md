@@ -76,9 +76,9 @@ Name the release `Bufer <version>` — `Bufer 26.12.19.1`. The release list is a
 
 ## Safety
 
-Never force-push, delete or move a published tag, overwrite an existing release, absorb unrelated changes, publish while a required check fails, commit keys or tokens, hide the limits of a build without Developer ID, replace inner-to-outer signing with `--deep`, or buy a certificate or touch the Apple account.
+Never force-push, delete or move a published tag, overwrite an existing release, absorb unrelated changes, publish while a required check fails, commit keys or tokens, hide the limits of a build without Developer ID, replace inner-to-outer signing with `--deep`, replace the pinned `Bufer Release` certificate, or buy a certificate or touch the Apple account.
 
-The private EdDSA key stays in the Keychain. It never appears in the repository, the artifacts, the logs or the report. Never weaken the static network-boundary and zero-clipboard-logging guards to make the gate pass.
+The private EdDSA key and the `Bufer Release` private key stay in the Keychain. They never appear in the repository, the artifacts, the logs or the report. Never weaken the static network-boundary and zero-clipboard-logging guards to make the gate pass.
 
 When the branch, the remote, the signing key, the checks or the publication route make a safe continuation impossible, stop and name the concrete blocker. A partially completed cycle is `BLOCKED`, never a release.
 
@@ -91,7 +91,7 @@ Publication is complete only when all of the following hold, each read from the 
 - the disk image downloads and its checksum matches `SHA256SUMS`;
 - `appcast.xml` is reachable at the feed address in `SUFeedURL` and names the released version;
 - download the three published attachments into a separate temporary directory and run `scripts/verify-release-artifacts.sh <download-directory>` successfully against those files; a pass against local `dist/release` is not publication evidence;
-- the single `Bufer.app` in the disk image reports the same version in both plist fields, every binary is `arm64` only, Sparkle helpers keep hardened runtime, and the bundle contains no private tooling or Finder extension;
+- the single `Bufer.app` in the disk image reports the same version in both plist fields, every binary is `arm64` only, Sparkle helpers keep hardened runtime, `require_release_signature` from `scripts/release-metadata.sh` passes for it, and the bundle contains no private tooling or Finder extension;
 - an installed previous version reports the new version through «Проверить обновления» in Settings;
 - every required check passed.
 

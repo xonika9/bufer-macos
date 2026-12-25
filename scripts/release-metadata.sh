@@ -36,6 +36,11 @@ release_repository="xonika9/bufer-macos"
 release_project_url="https://github.com/$release_repository"
 download_url_prefix="$release_project_url/releases/download/$release_tag/"
 
+# SHA-1 of the self-signed "Bufer Release" certificate. macOS ties the
+# Accessibility grant to it, so changing it revokes the grant for every user.
+release_certificate_sha1="F0ED347235BABE04BE4038131EF0A9A816978C41"
+release_signing_requirement="identifier \"dev.gotacat.Bufer\" and certificate leaf = H\"$release_certificate_sha1\""
+
 app_path="$release_repo_root/dist/Bufer.app"
 dmg_name="Bufer-$canonical_version.dmg"
 
@@ -270,6 +275,12 @@ require_packaged_app_version() {
     || fail "Packaged host CFBundleShortVersionString $host_short does not match $display_version. Run scripts/package-app.sh first."
   [[ "$host_build" == "$canonical_version" ]] \
     || fail "Packaged host CFBundleVersion $host_build does not match $canonical_version. Run scripts/package-app.sh first."
+}
+
+require_release_signature() {
+  local target_app=${1:-"$app_path"}
+  /usr/bin/codesign --verify --deep --strict -R="$release_signing_requirement" "$target_app" >/dev/null 2>&1 \
+    || fail "Application is not signed with the Bufer Release certificate: $target_app. Run BUFER_SIGN_IDENTITY=$release_certificate_sha1 scripts/package-app.sh first."
 }
 
 extract_release_notes() {

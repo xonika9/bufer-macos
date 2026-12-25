@@ -43,7 +43,7 @@ Requires macOS 26 or newer on Apple Silicon.
 2. Open the disk image and drag Bufer into Applications.
 3. Launch Bufer from Applications. macOS will refuse the first launch — that is expected, see below.
 
-The application carries a local ad-hoc signature and no Apple Developer ID certificate, so the first launch is unblocked by hand, once:
+The application is signed with the project's own certificate and no Apple Developer ID certificate, so the first launch is unblocked by hand, once:
 
 1. try to open Bufer from Applications;
 2. open System Settings → Privacy & Security;
@@ -55,7 +55,7 @@ Accessibility permission is needed only for automatic pasting. Without it Bufer 
 
 Keep Bufer in Applications: updates cannot be installed from a mounted disk image or a quarantined copy, and "Launch at Login" only works for a copy in Applications.
 
-Because the ad-hoc signature hash changes on every update, auto-paste may fall back to Copy after updating through Sparkle. If that happens, remove Bufer from System Settings → Privacy & Security → Accessibility and add it again. Settings and history are preserved.
+Accessibility access survives updates. The exception is updating from version `26.12.23.1` or earlier: those carried a different signature, so access has to be granted once more. If `↵` only copies the entry after such an update, remove Bufer from System Settings → Privacy & Security → Accessibility and add it again. Settings and history are preserved.
 
 ## Usage
 
@@ -154,7 +154,7 @@ The project has no Apple Developer ID certificate and no notarization. What foll
 
 | | Current state |
 | --- | --- |
-| First launch | Gatekeeper blocks the ad-hoc signature; unblocked by hand, once |
+| First launch | Gatekeeper does not trust the project's own certificate; unblocked by hand, once |
 | Updates | Verified by EdDSA; quarantine is cleared, so no repeat unblocking |
 | What replaces Developer ID | The application trusts only images signed with the owner's private key |
 | macOS protections | Nothing is disabled: Gatekeeper, quarantine and signature checks work normally |

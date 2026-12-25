@@ -188,8 +188,32 @@ printed at any time:
 .build/artifacts/sparkle/Sparkle/bin/generate_keys -p
 ```
 
-Losing the private key cannot be repaired through an update: it would take a
+Losing the private EdDSA key cannot be repaired through an update: it would take a
 new version carrying a new `SUPublicEDKey`, installed by hand by everyone.
+
+## The release certificate
+
+Releases are code-signed with the self-signed certificate `Bufer Release`, kept
+with its private key in the login Keychain. `scripts/release-checks.sh` packages
+with it, and `scripts/make-dmg.sh` refuses an application signed with anything
+else. Its SHA-1 is pinned as `release_certificate_sha1` in
+`scripts/release-metadata.sh`.
+
+macOS ties the Accessibility grant to this certificate, so the grant survives
+updates. An ad-hoc signature changes with every build and loses it. The
+certificate does not satisfy Gatekeeper: the first launch still has to be
+unblocked by hand. It needs no trust settings: `security find-identity` reports
+it as `CSSMERR_TP_NOT_TRUSTED`, and signing and verification still work.
+
+The first signing after import opens a Keychain dialog for `codesign`; answer it
+with the login password and «Всегда разрешать».
+
+Back the certificate up together with its private key: in Keychain Access,
+export `Bufer Release` as a password-protected `.p12` and keep it outside the
+repository. If it is lost, create a new one, update the pinned SHA-1 and say in
+the release notes that Accessibility has to be granted again. Updates themselves
+keep working, because Sparkle accepts a changed certificate while the EdDSA key
+stays the same. Never change both in one release.
 
 ## Checking metadata on its own
 
@@ -221,7 +245,7 @@ moved or overwritten; a mistake is corrected by the next version.
 - **Published without `appcast.xml`.** Updating is broken for every installed
   copy. Ship the next version the normal way with `appcast.xml` attached; never
   amend the already-published release.
-- **The signing key is lost.** See above: a new version with a new public key,
+- **The EdDSA signing key is lost.** See above: a new version with a new public key,
   installed manually.
 - **A second launch leaves a second menu-bar icon or a stale lock.** Check that
   the instance lock path matches the bundle identifier and `BUFER_DATA_DIR` is
@@ -231,7 +255,7 @@ moved or overwritten; a mistake is corrected by the next version.
 
 ## If a Developer ID appears
 
-Three changes, none of which breaks installed copies:
+Four points, none of which breaks installed copies:
 
 1. pass a "Developer ID Application" certificate via `BUFER_SIGN_IDENTITY`
    (`scripts/package-app.sh` already applies `--options runtime` and
@@ -239,7 +263,10 @@ Three changes, none of which breaks installed copies:
    non-ad-hoc identities while signing inner-to-outer without `--deep`);
 2. add notarization (`notarytool`) and `stapler` for the finished `.dmg` to the
    release process;
-3. leave the EdDSA signature alone — Sparkle checks both, and the key and the
+3. replace the pinned `Bufer Release` requirement in
+   `scripts/release-metadata.sh` and note in the changelog that Accessibility
+   has to be granted once more;
+4. leave the EdDSA signature alone — Sparkle checks both, and the key and the
    certificate must not change at the same time.
 
 After that the manual unblocking steps can be dropped from the README. The

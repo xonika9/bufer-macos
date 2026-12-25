@@ -10,6 +10,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import plistlib
+import re
 import shlex
 import shutil
 import signal
@@ -225,6 +226,16 @@ class ReleaseScriptTests(unittest.TestCase):
         self.scripts.mkdir()
         for name in ROOT_SCRIPTS:
             shutil.copy2(REPOSITORY / "scripts" / name, self.scripts / name)
+        # Fixture bundles are ad-hoc signed: the release certificate is not
+        # available to tests, so only the identifier part of the check is kept.
+        metadata = self.scripts / "release-metadata.sh"
+        text, replaced = re.subn(
+            r"(?m)^release_signing_requirement=.*$",
+            """release_signing_requirement='identifier "dev.gotacat.Bufer"'""",
+            metadata.read_text(),
+        )
+        self.assertEqual(replaced, 1)
+        metadata.write_text(text)
         self.stub_nested_test_runner()
         resources = self.root / "Sources/Bufer/Resources"
         resources.mkdir(parents=True)
@@ -1278,6 +1289,20 @@ exec /bin/mv "$@"
             self.assertIn("New staged release notes.", (artifacts / "RELEASE_NOTES.md").read_text())
             self.assertNotEqual(self.snapshot_directory_hashes(artifacts), before)
             self.assert_no_staging_leftovers()
+
+    def test_build_release_artifacts_rejects_app_without_release_certificate(self):
+        self.init_temp_git_repo()
+        self.install_dist_app()
+        fake_bin = self.prepare_staged_build_stubs()
+        shutil.copy2(
+            REPOSITORY / "scripts/release-metadata.sh", self.scripts / "release-metadata.sh"
+        )
+        artifacts, before = self.make_previous_release_set()
+        result = self.run_script("build-release-artifacts.sh", env=env_with_path(fake_bin))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not signed with the Bufer Release certificate", result.stderr)
+        self.assertEqual(self.snapshot_directory_hashes(artifacts), before)
+        self.assert_no_staging_leftovers()
 
     def test_build_release_artifacts_uses_custom_release_and_sparkle_tool_dirs(self):
         self.init_temp_git_repo()
@@ -2606,7 +2631,12 @@ sys.exit(0)
         ]
 
         dev_id = "Developer ID Application: Example Corp (TEAM123456)"
-        for label, identity in (("adhoc-default", None), ("adhoc-explicit", "-"), ("developer-id", dev_id)):
+        for label, identity in (
+            ("adhoc-default", None),
+            ("adhoc-explicit", "-"),
+            ("self-signed", "Bufer Release"),
+            ("developer-id", dev_id),
+        ):
             with self.subTest(mode=label):
                 log_file.unlink(missing_ok=True)
                 run_env = dict(base_env)
@@ -2633,7 +2663,7 @@ sys.exit(0)
                     self.assertIn("--force", args)
                     sign_idx = args.index("--sign")
                     self.assertEqual(args[sign_idx + 1], expected_identity)
-                    if expected_identity == "-":
+                    if expected_identity != dev_id:
                         self.assertIn("--timestamp=none", args)
                         self.assertNotIn("--timestamp", args)
                         if index < 4:

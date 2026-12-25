@@ -224,7 +224,7 @@ step "swift test"
 (cd "$release_repo_root" && swift test)
 
 step "package"
-"$release_repo_root/scripts/package-app.sh"
+BUFER_SIGN_IDENTITY="$release_certificate_sha1" "$release_repo_root/scripts/package-app.sh"
 
 step "smoke test"
 BUFER_SMOKE_STATIC_ONLY=0 "$release_repo_root/scripts/smoke-test-app.sh" "$app_path"
