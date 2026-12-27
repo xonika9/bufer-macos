@@ -149,6 +149,16 @@ def shared_fixture_root():
 
 
 @functools.lru_cache(maxsize=None)
+def shared_python_bin():
+    bin_dir = shared_fixture_root() / "python-bin"
+    bin_dir.mkdir(exist_ok=True)
+    shim = bin_dir / "python3"
+    if not shim.is_symlink():
+        os.symlink(sys.executable, shim)
+    return bin_dir
+
+
+@functools.lru_cache(maxsize=None)
 def compile_stub_binaries():
     binaries = {}
     for architecture in ("arm64", "x86_64"):
@@ -3785,4 +3795,6 @@ class ParallelTestRunner(unittest.TextTestRunner):
 
 
 if __name__ == "__main__":
+    # Run child `python3` from this interpreter instead of an arbitrary PATH shim.
+    os.environ["PATH"] = os.pathsep.join([str(shared_python_bin()), os.environ["PATH"]])
     unittest.main(testRunner=ParallelTestRunner)
