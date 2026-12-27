@@ -2692,6 +2692,150 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(try Data(contentsOf: sentinelURL), Data("sentinel".utf8))
     }
 
+    func testItemsAndCountsDoNotBlockWhilePersistenceWriteIsInProgress() async throws {
+        let parent = try makeDirectory()
+        let fileManager = BlockingDirectoryFileManager()
+        defer { fileManager.release() }
+        let storeRoot = parent.appendingPathComponent("root", isDirectory: true)
+        let store = HistoryStore(
+            directoryURL: storeRoot.appendingPathComponent("history", isDirectory: true),
+            fileManager: fileManager
+        )
+        let item = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "slow write item"),
+                config: .default,
+                now: fixedDate()
+            )
+        )
+        try FileManager.default.removeItem(at: storeRoot)
+        fileManager.blockNextCreation()
+        let writeTask = Task.detached {
+            try store.rename(id: item.id, customTitle: "Renamed while slow")
+        }
+        XCTAssertEqual(fileManager.waitUntilBlocked(), .success)
+
+        let readResult = LockedBox<(items: [ClipboardItem], itemCount: Int, unpinnedCount: Int, generation: UInt64)>(
+            ([], 0, 0, 0)
+        )
+        let readDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let items = store.items
+            let count = store.itemCount
+            let unpinned = store.unpinnedItemCount
+            let generation = store.currentClearGeneration()
+            readResult.value = (items, count, unpinned, generation)
+            readDone.signal()
+        }
+        let readFinished = waitForTestSemaphore(readDone, timeout: .now() + 2)
+        XCTAssertEqual(
+            readFinished,
+            .success,
+            "Reading committed state must not wait for an in-progress persistence write"
+        )
+        if readFinished == .success {
+            let snapshot = readResult.value
+            XCTAssertEqual(snapshot.itemCount, 1)
+            XCTAssertEqual(snapshot.unpinnedCount, 1)
+            XCTAssertNil(snapshot.items.first?.customTitle)
+        }
+
+        fileManager.release()
+        let renamed = try await writeTask.value
+        XCTAssertEqual(renamed?.customTitle, "Renamed while slow")
+        XCTAssertEqual(store.items.first?.customTitle, "Renamed while slow")
+    }
+
+    func testCorruptBackupTimestampRejectsMalformedNames() {
+        let prefix = "history"
+        let timestamp = 1_777_000_000
+        XCTAssertEqual(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt-\(timestamp).json",
+                backupPrefix: prefix
+            ),
+            timestamp
+        )
+        XCTAssertEqual(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt-\(timestamp)-42.json",
+                backupPrefix: prefix
+            ),
+            timestamp
+        )
+        XCTAssertEqual(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt-\(timestamp)-\(UUID().uuidString).json",
+                backupPrefix: prefix
+            ),
+            timestamp
+        )
+        XCTAssertNil(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt--1.json",
+                backupPrefix: prefix
+            )
+        )
+        XCTAssertNil(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt-1-abc.json",
+                backupPrefix: prefix
+            )
+        )
+        XCTAssertNil(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt-1-.json",
+                backupPrefix: prefix
+            )
+        )
+        XCTAssertNil(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt-1-2-3.json",
+                backupPrefix: prefix
+            )
+        )
+        XCTAssertNil(
+            BuferPrivateStorage.corruptBackupTimestamp(
+                fromFileName: "history.corrupt-.json",
+                backupPrefix: prefix
+            )
+        )
+    }
+
+    func testMalformedCorruptBackupNamesAreKeptConservativelyAndBlockOrphanCleanup() throws {
+        let (store, directory) = try makeStore()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let orphanURL = blobsDirectory.appendingPathComponent("orphan.bin")
+        try Data("orphan".utf8).write(to: orphanURL)
+        let malformedNames = [
+            "history.corrupt--1.json",
+            "history.corrupt-1-abc.json"
+        ]
+        for name in malformedNames {
+            try writeCorruptBackup(named: name, in: directory)
+        }
+
+        let now = fixedDate()
+        XCTAssertEqual(store.cleanupOrphanBlobs(now: now), 0)
+        for name in malformedNames {
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path)
+            )
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphanURL.path))
+        XCTAssertTrue(store.hasPreservedCorruptManifest(now: now))
+
+        let muchLater = now.addingTimeInterval(HistoryStore.corruptBackupRetentionInterval * 4)
+        XCTAssertTrue(store.hasPreservedCorruptManifest(now: muchLater))
+        XCTAssertEqual(store.cleanupOrphanBlobs(now: muchLater), 0)
+        for name in malformedNames {
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path)
+            )
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphanURL.path))
+    }
+
     private func unwrapped<T>(
         _ value: T?,
         file: StaticString = #filePath,

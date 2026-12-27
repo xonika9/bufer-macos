@@ -270,13 +270,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let monitor = clipboardMonitor
         let store = historyStore
+        let panelController = panelController
+        let historyViewModel = historyViewModel
+        let settings = settings
+        let pendingContextClearTask = pendingContextClearHistoryTask
         let timeout = shutdownFlushTimeout
         let reply = replyToTermination
         terminationTask = Task { @MainActor [weak self] in
             await Self.awaitWithTimeout(timeout) {
                 await monitor.flushPendingCaptures()
-                // Off the main actor: the store lock may be held by a wedged write, and a blocked
-                // main thread could not run the timeout.
+                await pendingContextClearTask?.value
+                // Drain user mutation queues before flushing so a pending delete, clear, rename,
+                // edit, or retention write is not dropped when the app quits.
+                while true {
+                    let hadPendingWork = panelController.hasPendingHistoryActions
+                        || historyViewModel.hasPendingMutations
+                        || settings.hasPendingMutations
+                    await panelController.waitForPendingHistoryActions()
+                    await historyViewModel.waitForPendingMutations()
+                    await settings.waitForPendingMutations()
+                    await Task.yield()
+                    let hasPendingWork = panelController.hasPendingHistoryActions
+                        || historyViewModel.hasPendingMutations
+                        || settings.hasPendingMutations
+                    if !hasPendingWork && !hadPendingWork {
+                        break
+                    }
+                    if !hasPendingWork {
+                        await Task.yield()
+                        if !panelController.hasPendingHistoryActions,
+                           !historyViewModel.hasPendingMutations,
+                           !settings.hasPendingMutations {
+                            break
+                        }
+                    }
+                }
+                // Off the main actor: the store write lock may be held by a wedged write, and a
+                // blocked main thread could not run the timeout.
                 await Task.detached(priority: .userInitiated) {
                     _ = try? store.flush()
                 }.value

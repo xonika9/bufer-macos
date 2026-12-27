@@ -487,3 +487,98 @@ final class TestSleepRecorder: @unchecked Sendable {
         return recorded
     }
 }
+
+
+/// Blocks inside directory creation, which `HistoryStore` performs while holding its write lock.
+final class BlockingDirectoryFileManager: FileManager {
+    private let lock = NSLock()
+    private let blocked = DispatchSemaphore(value: 0)
+    private let released = DispatchSemaphore(value: 0)
+    private var shouldBlock = false
+
+    func blockNextCreation() {
+        lock.withLock { shouldBlock = true }
+    }
+
+    func waitUntilBlocked() -> DispatchTimeoutResult {
+        blocked.wait(timeout: .now() + 2)
+    }
+
+    func release() {
+        released.signal()
+    }
+
+    override func createDirectory(
+        at url: URL,
+        withIntermediateDirectories createIntermediates: Bool,
+        attributes: [FileAttributeKey: Any]? = nil
+    ) throws {
+        let blocks = lock.withLock {
+            defer { shouldBlock = false }
+            return shouldBlock
+        }
+        if blocks {
+            blocked.signal()
+            _ = released.wait(timeout: .now() + 5)
+        }
+        try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+    }
+}
+
+/// Holds a HistoryStore hook until the test releases it, so async mutation ordering is deterministic.
+final class MutationHookGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let releaseGate = DispatchSemaphore(value: 0)
+    private var remainingBlocks: Int
+    private var enteredCount = 0
+
+    init(blockCount: Int = 1) {
+        remainingBlocks = blockCount
+    }
+
+    var hasEntered: Bool {
+        lock.withLock { enteredCount > 0 }
+    }
+
+    func enter() {
+        let shouldBlock = lock.withLock { () -> Bool in
+            enteredCount += 1
+            if remainingBlocks > 0 {
+                remainingBlocks -= 1
+                return true
+            }
+            return false
+        }
+        if shouldBlock {
+            _ = releaseGate.wait(timeout: .now() + 5)
+        }
+    }
+
+    func waitUntilEntered() async {
+        for _ in 0..<500 where !hasEntered {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func release() {
+        releaseGate.signal()
+    }
+}
+
+final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue: Value
+
+    init(_ value: Value) {
+        storedValue = value
+    }
+
+    var value: Value {
+        get { lock.withLock { storedValue } }
+        set { lock.withLock { storedValue = newValue } }
+    }
+}
+
+func waitForTestSemaphore(_ semaphore: DispatchSemaphore, timeout: DispatchTime) -> DispatchTimeoutResult {
+    semaphore.wait(timeout: timeout)
+}

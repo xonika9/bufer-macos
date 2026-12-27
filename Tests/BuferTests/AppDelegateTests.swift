@@ -1,5 +1,5 @@
 import AppKit
-import BuferCore
+@testable import BuferCore
 import Foundation
 import XCTest
 @testable import Bufer
@@ -1299,6 +1299,51 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(button.toolTip, normalToolTip)
     }
 
+    func testTerminationAwaitsPendingUserMutationBeforeFlushAndReply() async throws {
+        let context = try makeContext(shutdownFlushTimeout: .seconds(2))
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+        let item = try XCTUnwrap(
+            try context.historyStore.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: "delete-on-termination",
+                    pasteboardTypes: ["public.utf8-plain-text"]
+                ),
+                config: .default,
+                now: Date()
+            )
+        )
+        delegate.historyViewModel.reloadItems()
+        delegate.historyViewModel.selectItem(item.id)
+
+        let gate = MutationHookGate()
+        context.historyStore.onBeforeAsyncOperationForTesting = { gate.enter() }
+        let deleteTask = Task { @MainActor in
+            await delegate.historyViewModel.performDeleteSelected()
+        }
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateLater)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(
+            context.terminationRecorder.replies.isEmpty,
+            "Termination must await pending user mutations before flushing and replying"
+        )
+
+        gate.release()
+        await deleteTask.value
+        await delegate.terminationTask?.value
+        context.historyStore.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+        XCTAssertNil(context.historyStore.items.first(where: { $0.id == item.id }))
+        let reloaded = HistoryStore(
+            directoryURL: context.directory.appendingPathComponent("history", isDirectory: true)
+        )
+        XCTAssertNil(reloaded.items.first(where: { $0.id == item.id }))
+    }
+
     func testTerminationIsBoundedWhileAnotherWriteHoldsTheStoreLock() async throws {
         let parent = try makeTestDirectory(prefix: "BuferBlockedStore")
         defer { removeTestDirectory(parent) }
@@ -1861,41 +1906,5 @@ private final class AppDelegatePasteboardWriterStub: PasteboardWriting {
         payloads.append(payload)
         changeCount += 1
         return changeCount
-    }
-}
-
-/// Blocks inside directory creation, which `HistoryStore` performs while holding its lock.
-private final class BlockingDirectoryFileManager: FileManager {
-    private let lock = NSLock()
-    private let blocked = DispatchSemaphore(value: 0)
-    private let released = DispatchSemaphore(value: 0)
-    private var shouldBlock = false
-
-    func blockNextCreation() {
-        lock.withLock { shouldBlock = true }
-    }
-
-    func waitUntilBlocked() -> DispatchTimeoutResult {
-        blocked.wait(timeout: .now() + 2)
-    }
-
-    func release() {
-        released.signal()
-    }
-
-    override func createDirectory(
-        at url: URL,
-        withIntermediateDirectories createIntermediates: Bool,
-        attributes: [FileAttributeKey: Any]? = nil
-    ) throws {
-        let blocks = lock.withLock {
-            defer { shouldBlock = false }
-            return shouldBlock
-        }
-        if blocks {
-            blocked.signal()
-            _ = released.wait(timeout: .now() + 5)
-        }
-        try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
     }
 }

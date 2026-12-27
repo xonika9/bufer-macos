@@ -1,5 +1,5 @@
 import AppKit
-import BuferCore
+@testable import BuferCore
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
@@ -4793,6 +4793,130 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.isVisible)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
         XCTAssertFalse(controller.isVisible)
+    }
+
+    @MainActor
+    func testQueuedDeleteTargetsItemSelectedAtKeyPressAndIgnoresAlreadyDeletedTarget() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = makeController(harness: harness)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        let first = try recordText("First target", source: nil, at: date(14, 0), in: harness.store)
+        let second = try recordText("Second target", source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id, second.id])
+        viewModel.selectItem(first.id)
+
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: [.command, .shift])
+        )
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: .control)
+        )
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: .control)
+        )
+        viewModel.selectItem(second.id)
+        gate.release()
+        await controller.waitForPendingHistoryAction()
+        harness.store.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertNil(harness.store.items.first(where: { $0.id == first.id }))
+        XCTAssertNotNil(harness.store.items.first(where: { $0.id == second.id }))
+        XCTAssertEqual(viewModel.selectedItemID, second.id)
+    }
+
+    @MainActor
+    func testQueuedTogglePinTargetsItemSelectedAtKeyPress() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = makeController(harness: harness)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        let first = try recordText("First item", source: nil, at: date(14, 0), in: harness.store)
+        let second = try recordText("Pin target", source: nil, at: date(13, 0), in: harness.store)
+        let third = try recordText("Later selection", source: nil, at: date(12, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(first.id)
+
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: .control)
+        )
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+
+        viewModel.selectItem(second.id)
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: [.command, .shift])
+        )
+        viewModel.selectItem(third.id)
+        gate.release()
+        await controller.waitForPendingHistoryAction()
+        harness.store.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertNil(harness.store.items.first(where: { $0.id == first.id }))
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == second.id })?.isPinned, true)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == third.id })?.isPinned, false)
+    }
+
+    @MainActor
+    func testCompletedRenameAndEditDoNotDismissNewerOverlayOpenedWhileSaving() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        let item = try recordText("Original body", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(item.id)
+
+        let renameGate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { renameGate.enter() }
+        viewModel.beginRename()
+        viewModel.renameDraft = "Saved rename"
+        let renameTask = Task { @MainActor in await viewModel.confirmRename() }
+        await renameGate.waitUntilEntered()
+        XCTAssertTrue(renameGate.hasEntered)
+
+        viewModel.cancelRename()
+        viewModel.beginEditContent()
+        XCTAssertEqual(viewModel.activeOverlay, .editContent)
+        renameGate.release()
+        let renamed = await renameTask.value
+        XCTAssertTrue(renamed)
+        XCTAssertEqual(
+            harness.store.items.first(where: { $0.id == item.id })?.customTitle,
+            "Saved rename"
+        )
+        XCTAssertEqual(viewModel.activeOverlay, .editContent)
+
+        let editGate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { editGate.enter() }
+        viewModel.editDraft = "Saved edit body"
+        let editTask = Task { @MainActor in await viewModel.confirmEditContent() }
+        await editGate.waitUntilEntered()
+        XCTAssertTrue(editGate.hasEntered)
+
+        viewModel.cancelEditContent()
+        viewModel.beginRename()
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+        editGate.release()
+        let edited = await editTask.value
+        harness.store.onBeforeAsyncOperationForTesting = nil
+        XCTAssertTrue(edited)
+        XCTAssertEqual(
+            harness.store.items.first(where: { $0.id == item.id })?.plainText,
+            "Saved edit body"
+        )
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
     }
 
     // MARK: - Helpers

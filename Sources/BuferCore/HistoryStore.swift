@@ -32,9 +32,14 @@ public final class HistoryStore: @unchecked Sendable {
     private let historyFileURL: URL
     private let fileManager: FileManager
     private let maxManifestBytes: Int
+    /// Protects the in-memory committed snapshot and clear generation only. Never held across
+    /// JSON encoding, blob staging, atomic writes, or `fsync`, so readers never wait on disk I/O.
     private let lock = NSLock()
+    /// Serializes every mutation from snapshot through persistence to commit. Disk I/O runs while
+    /// holding this lock instead of `lock`, so in-memory readers stay responsive.
+    private let mutationLock = NSLock()
     /// Serial queue for UI mutations so manifest encoding, atomic writes and `fsync` never block
-    /// the main actor, while preserving call order and the existing lock/rollback semantics.
+    /// the main actor, while preserving call order and rollback semantics.
     private let persistenceQueue = DispatchQueue(
         label: "dev.gotacat.Bufer.HistoryStore.persistence",
         qos: .userInitiated
@@ -51,6 +56,7 @@ public final class HistoryStore: @unchecked Sendable {
     private let preservedCorruptManifest: Bool
     private var inFlightStagedBlobs: Set<String> = []
     internal var onAfterStageBlobsForTesting: (() -> Void)?
+    internal var onBeforeAsyncOperationForTesting: (() -> Void)?
 
     public convenience init(
         directoryURL: URL = BuferConstants.supportDirectoryURL(),
@@ -106,6 +112,7 @@ public final class HistoryStore: @unchecked Sendable {
     ) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             persistenceQueue.async {
+                self.onBeforeAsyncOperationForTesting?()
                 do {
                     continuation.resume(returning: try operation())
                 } catch {
@@ -157,9 +164,10 @@ public final class HistoryStore: @unchecked Sendable {
 
     @discardableResult
     public func flush() throws -> Int {
-        try lock.withLock {
-            try persistLocked()
-            return storedItems.count
+        try mutationLock.withLock {
+            let snapshot = lock.withLock { storedItems }
+            try persist(snapshot)
+            return snapshot.count
         }
     }
 
@@ -380,20 +388,23 @@ public final class HistoryStore: @unchecked Sendable {
                     onAfterStageBlobsForTesting?()
                 }
 
-                let outcome: CommitOutcome = try lock.withLock {
-                    if let expected = expectedClearGeneration, expected != clearGeneration {
+                let outcome: CommitOutcome = try mutationLock.withLock {
+                    let (currentGeneration, currentItems) = lock.withLock {
+                        (clearGeneration, storedItems)
+                    }
+                    if let expected = expectedClearGeneration, expected != currentGeneration {
                         return .stale
                     }
                     if hasUnreadableManifest {
                         throw HistoryStoreError.unreadableHistoryPreserved
                     }
 
-                    let previousItems = storedItems
+                    var candidate = currentItems
 
-                    if let index = storedItems.firstIndex(where: {
+                    if let index = candidate.firstIndex(where: {
                         $0.contentHash == classified.contentHash && $0.type == classified.type
                     }) {
-                        let previousItem = storedItems[index]
+                        let previousItem = candidate[index]
                         var existing = previousItem
 
                         if let classifiedImage = classified.image {
@@ -449,11 +460,11 @@ public final class HistoryStore: @unchecked Sendable {
                             existing.sourceApp = newSource
                         }
 
-                        storedItems.remove(at: index)
-                        let (result, blobsToRemove) = try commitRecordedItemLocked(
+                        candidate.remove(at: index)
+                        let (result, blobsToRemove) = try commitRecordedItem(
                             existing,
                             replacing: previousItem,
-                            previousItems: previousItems,
+                            candidate: &candidate,
                             config: config,
                             now: now,
                             inFlightNames: &inFlightNames,
@@ -495,10 +506,10 @@ public final class HistoryStore: @unchecked Sendable {
                             richTextReference: richTextReference,
                             now: now
                         )
-                        let (result, blobsToRemove) = try commitRecordedItemLocked(
+                        let (result, blobsToRemove) = try commitRecordedItem(
                             newItem,
                             replacing: nil,
-                            previousItems: previousItems,
+                            candidate: &candidate,
                             config: config,
                             now: now,
                             inFlightNames: &inFlightNames,
@@ -525,27 +536,29 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    private func commitRecordedItemLocked(
+    private func commitRecordedItem(
         _ item: ClipboardItem,
         replacing replacedItem: ClipboardItem?,
-        previousItems: [ClipboardItem],
+        candidate: inout [ClipboardItem],
         config: BuferConfig,
         now: Date,
         inFlightNames: inout [String],
         writtenNames: inout [String]
     ) throws -> (item: ClipboardItem, blobsToRemove: [String]) {
-        storedItems.insert(item, at: 0)
-        let pruned = pruneLocked(config: config, now: now)
-        let budgetEvicted = try persistWithBudgetEvictionLocked(
-            previousItems: previousItems,
+        candidate.insert(item, at: 0)
+        let pruned = prune(items: &candidate, config: config, now: now)
+        let budgetEvicted = try persistWithBudgetEviction(
+            items: &candidate,
             protectedItemID: item.id
         )
-        let blobsToRemove = finishStagedBlobsLocked(
+        let result = candidate.first(where: { $0.id == item.id }) ?? item
+        lock.withLock { storedItems = candidate }
+        let blobsToRemove = finishStagedBlobs(
+            finalItems: candidate,
             replacedItems: pruned + budgetEvicted + (replacedItem.map { [$0] } ?? []),
             inFlightNames: &inFlightNames,
             writtenNames: &writtenNames
         )
-        let result = storedItems.first(where: { $0.id == item.id }) ?? item
         return (result, blobsToRemove)
     }
 
@@ -585,20 +598,21 @@ public final class HistoryStore: @unchecked Sendable {
     /// `firstCopiedAt`, custom title, link metadata, and blobs.
     @discardableResult
     public func markCopied(id: UUID, now: Date = Date()) throws -> ClipboardItem? {
-        try lock.withLock {
+        try mutationLock.withLock {
             if hasUnreadableManifest {
                 throw HistoryStoreError.unreadableHistoryPreserved
             }
-            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+            var candidate = lock.withLock { storedItems }
+            guard let index = candidate.firstIndex(where: { $0.id == id }) else {
                 return nil
             }
-            let previousItems = storedItems
-            var updated = storedItems[index]
+            var updated = candidate[index]
             updated.timesCopied += 1
             updated.lastCopiedAt = now
-            storedItems.remove(at: index)
-            storedItems.insert(updated, at: 0)
-            try persistOrRollbackLocked(previousItems: previousItems)
+            candidate.remove(at: index)
+            candidate.insert(updated, at: 0)
+            try persist(candidate)
+            lock.withLock { storedItems = candidate }
             return updated
         }
     }
@@ -617,27 +631,33 @@ public final class HistoryStore: @unchecked Sendable {
         config: BuferConfig? = nil,
         now: Date = Date()
     ) throws -> ClipboardItem? {
-        let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try lock.withLock {
-            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+        let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try mutationLock.withLock {
+            var candidate = lock.withLock { storedItems }
+            guard let index = candidate.firstIndex(where: { $0.id == id }) else {
                 return (nil, [])
             }
-            let previousItems = storedItems
             var didUnpin = false
-            if storedItems[index].isPinned {
-                storedItems[index].isPinned = false
-                storedItems[index].pinnedAt = nil
+            if candidate[index].isPinned {
+                candidate[index].isPinned = false
+                candidate[index].pinnedAt = nil
                 didUnpin = true
             } else {
-                storedItems[index].isPinned = true
-                storedItems[index].pinnedAt = now
+                candidate[index].isPinned = true
+                candidate[index].pinnedAt = now
             }
-            let updated = storedItems[index]
+            let updated = candidate[index]
             var removed: [ClipboardItem] = []
             if didUnpin, let config {
-                removed = pruneLocked(config: config, now: now)
+                removed = prune(items: &candidate, config: config, now: now)
             }
-            try persistOrRollbackLocked(previousItems: previousItems)
-            let blobsToRemove = unreferencedBlobNamesLocked(for: removed)
+            try persist(candidate)
+            let inFlight = lock.withLock { inFlightStagedBlobs }
+            let blobsToRemove = unreferencedBlobNames(
+                for: removed,
+                finalItems: candidate,
+                inFlight: inFlight
+            )
+            lock.withLock { storedItems = candidate }
             return (updated, blobsToRemove)
         }
         removeBlobs(blobsToRemove)
@@ -659,16 +679,17 @@ public final class HistoryStore: @unchecked Sendable {
     /// Sets or clears a user-assigned display name for an entry.
     @discardableResult
     public func rename(id: UUID, customTitle: String?) throws -> ClipboardItem? {
-        try lock.withLock {
-            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+        try mutationLock.withLock {
+            var candidate = lock.withLock { storedItems }
+            guard let index = candidate.firstIndex(where: { $0.id == id }) else {
                 return nil
             }
-            let previousItems = storedItems
             let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let normalized: String? = trimmed.isEmpty ? nil : String(trimmed.prefix(200))
-            storedItems[index].customTitle = normalized
-            let updated = storedItems[index]
-            try persistOrRollbackLocked(previousItems: previousItems)
+            candidate[index].customTitle = normalized
+            let updated = candidate[index]
+            try persist(candidate)
+            lock.withLock { storedItems = candidate }
             return updated
         }
     }
@@ -691,11 +712,12 @@ public final class HistoryStore: @unchecked Sendable {
     /// so callers can keep selection on it.
     @discardableResult
     public func updateContent(id: UUID, newText: String) throws -> ClipboardItem? {
-        let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try lock.withLock {
-            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+        let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try mutationLock.withLock {
+            var candidate = lock.withLock { storedItems }
+            guard let index = candidate.firstIndex(where: { $0.id == id }) else {
                 return (nil, [])
             }
-            let existing = storedItems[index]
+            let existing = candidate[index]
             guard existing.type != .image, existing.type != .file else {
                 return (nil, [])
             }
@@ -712,7 +734,6 @@ public final class HistoryStore: @unchecked Sendable {
                 return (nil, [])
             }
 
-            let previousItems = storedItems
             let previousItem = existing
             var updated = existing
             updated.type = classified.type
@@ -728,18 +749,24 @@ public final class HistoryStore: @unchecked Sendable {
                 updated.linkMetadata = nil
             }
 
-            guard let duplicateIndex = storedItems.firstIndex(where: {
+            guard let duplicateIndex = candidate.firstIndex(where: {
                 $0.id != existing.id
                     && $0.type == updated.type
                     && $0.contentHash == updated.contentHash
             }) else {
-                storedItems[index] = updated
-                try persistOrRollbackLocked(previousItems: previousItems)
-                let blobsToRemove = unreferencedBlobNamesLocked(for: [previousItem])
+                candidate[index] = updated
+                try persist(candidate)
+                let inFlight = lock.withLock { inFlightStagedBlobs }
+                let blobsToRemove = unreferencedBlobNames(
+                    for: [previousItem],
+                    finalItems: candidate,
+                    inFlight: inFlight
+                )
+                lock.withLock { storedItems = candidate }
                 return (updated, blobsToRemove)
             }
 
-            let duplicate = storedItems[duplicateIndex]
+            let duplicate = candidate[duplicateIndex]
             var merged = duplicate
             merged.type = updated.type
             merged.contentHash = updated.contentHash
@@ -768,13 +795,19 @@ public final class HistoryStore: @unchecked Sendable {
             }
             merged.linkMetadata = Self.fresherLinkMetadata(updated.linkMetadata, duplicate.linkMetadata)
 
-            storedItems.remove(at: index)
-            if let survivingIndex = storedItems.firstIndex(where: { $0.id == merged.id }) {
-                storedItems[survivingIndex] = merged
+            candidate.remove(at: index)
+            if let survivingIndex = candidate.firstIndex(where: { $0.id == merged.id }) {
+                candidate[survivingIndex] = merged
             }
-            try persistOrRollbackLocked(previousItems: previousItems)
-            let blobsToRemove = unreferencedBlobNamesLocked(for: [previousItem, duplicate])
-            let result = storedItems.first(where: { $0.id == merged.id }) ?? merged
+            try persist(candidate)
+            let inFlight = lock.withLock { inFlightStagedBlobs }
+            let blobsToRemove = unreferencedBlobNames(
+                for: [previousItem, duplicate],
+                finalItems: candidate,
+                inFlight: inFlight
+            )
+            let result = candidate.first(where: { $0.id == merged.id }) ?? merged
+            lock.withLock { storedItems = candidate }
             return (result, blobsToRemove)
         }
         removeBlobs(blobsToRemove)
@@ -888,11 +921,12 @@ public final class HistoryStore: @unchecked Sendable {
                 onAfterStageBlobsForTesting?()
             }
 
-            let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try lock.withLock {
-                guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+            let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try mutationLock.withLock {
+                var candidate = lock.withLock { storedItems }
+                guard let index = candidate.firstIndex(where: { $0.id == id }) else {
                     return (nil, [])
                 }
-                let existing = storedItems[index]
+                let existing = candidate[index]
                 guard existing.type == .link else {
                     return (nil, [])
                 }
@@ -900,7 +934,6 @@ public final class HistoryStore: @unchecked Sendable {
                     return (nil, [])
                 }
 
-                let previousItems = storedItems
                 let previousItem = existing
                 var updated = existing
                 let previous = existing.linkMetadata
@@ -929,10 +962,12 @@ public final class HistoryStore: @unchecked Sendable {
                     metadataVersion: LinkPreviewMetadata.currentVersion,
                     partialRetryCount: partialRetryCount
                 )
-                storedItems[index] = updated
-                try persistOrRollbackLocked(previousItems: previousItems)
+                candidate[index] = updated
+                try persist(candidate)
+                lock.withLock { storedItems = candidate }
 
-                let blobsToRemove = finishStagedBlobsLocked(
+                let blobsToRemove = finishStagedBlobs(
+                    finalItems: candidate,
                     replacedItems: [previousItem],
                     inFlightNames: &inFlightNames,
                     writtenNames: &writtenNames
@@ -954,14 +989,20 @@ public final class HistoryStore: @unchecked Sendable {
 
     @discardableResult
     public func delete(id: UUID) throws -> ClipboardItem? {
-        let (removedItem, blobsToRemove): (ClipboardItem?, [String]) = try lock.withLock {
-            guard let index = storedItems.firstIndex(where: { $0.id == id }) else {
+        let (removedItem, blobsToRemove): (ClipboardItem?, [String]) = try mutationLock.withLock {
+            var candidate = lock.withLock { storedItems }
+            guard let index = candidate.firstIndex(where: { $0.id == id }) else {
                 return (nil, [])
             }
-            let previousItems = storedItems
-            let removed = storedItems.remove(at: index)
-            try persistOrRollbackLocked(previousItems: previousItems)
-            let blobsToRemove = unreferencedBlobNamesLocked(for: [removed])
+            let removed = candidate.remove(at: index)
+            try persist(candidate)
+            lock.withLock { storedItems = candidate }
+            let inFlight = lock.withLock { inFlightStagedBlobs }
+            let blobsToRemove = unreferencedBlobNames(
+                for: [removed],
+                finalItems: candidate,
+                inFlight: inFlight
+            )
             return (removed, blobsToRemove)
         }
         removeBlobs(blobsToRemove)
@@ -1012,22 +1053,27 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     private func removeUnpinned(where shouldRemove: (ClipboardItem) -> Bool) throws -> Int {
-        let (removedCount, blobsToRemove): (Int, [String]) = try lock.withLock {
-            let previousClearGeneration = clearGeneration
-            clearGeneration &+= 1
-            let previousItems = storedItems
-            let removed = storedItems.filter { !$0.isPinned && shouldRemove($0) }
-            guard !removed.isEmpty else {
+        let (removedCount, blobsToRemove): (Int, [String]) = try mutationLock.withLock {
+            var candidate = lock.withLock { storedItems }
+            let advancedGeneration = lock.withLock { clearGeneration &+ 1 }
+            let removed = candidate.filter { !$0.isPinned && shouldRemove($0) }
+            if !removed.isEmpty {
+                candidate.removeAll { !$0.isPinned && shouldRemove($0) }
+                try persist(candidate)
+            }
+            lock.withLock {
+                storedItems = candidate
+                clearGeneration = advancedGeneration
+            }
+            if removed.isEmpty {
                 return (0, [])
             }
-            storedItems.removeAll { !$0.isPinned && shouldRemove($0) }
-            do {
-                try persistOrRollbackLocked(previousItems: previousItems)
-            } catch {
-                clearGeneration = previousClearGeneration
-                throw error
-            }
-            let blobsToRemove = unreferencedBlobNamesLocked(for: removed)
+            let inFlight = lock.withLock { inFlightStagedBlobs }
+            let blobsToRemove = unreferencedBlobNames(
+                for: removed,
+                finalItems: candidate,
+                inFlight: inFlight
+            )
             return (removed.count, blobsToRemove)
         }
         removeBlobs(blobsToRemove)
@@ -1037,14 +1083,14 @@ public final class HistoryStore: @unchecked Sendable {
     /// Enforces the configured count, age, and manifest size limits on unpinned entries only.
     @discardableResult
     public func applyRetention(config: BuferConfig = .default, now: Date = Date()) throws -> Int {
-        let (removedCount, blobsToRemove): (Int, [String]) = try lock.withLock {
-            guard !storedItems.isEmpty else {
+        let (removedCount, blobsToRemove): (Int, [String]) = try mutationLock.withLock {
+            var candidate = lock.withLock { storedItems }
+            guard !candidate.isEmpty else {
                 return (0, [])
             }
-            let previousItems = storedItems
-            let pruned = pruneLocked(config: config, now: now)
-            let budgetEvicted = try persistWithBudgetEvictionLocked(
-                previousItems: previousItems,
+            let pruned = prune(items: &candidate, config: config, now: now)
+            let budgetEvicted = try persistWithBudgetEviction(
+                items: &candidate,
                 protectedItemID: nil,
                 requireWrite: !pruned.isEmpty
             )
@@ -1052,7 +1098,13 @@ public final class HistoryStore: @unchecked Sendable {
             guard !removed.isEmpty else {
                 return (0, [])
             }
-            let blobsToRemove = unreferencedBlobNamesLocked(for: removed)
+            lock.withLock { storedItems = candidate }
+            let inFlight = lock.withLock { inFlightStagedBlobs }
+            let blobsToRemove = unreferencedBlobNames(
+                for: removed,
+                finalItems: candidate,
+                inFlight: inFlight
+            )
             return (removed.count, blobsToRemove)
         }
         removeBlobs(blobsToRemove)
@@ -1229,16 +1281,25 @@ public final class HistoryStore: @unchecked Sendable {
 
     /// Releases the in-flight protection of staged blobs after a successful persist and returns
     /// the names, staged or previously referenced by `replacedItems`, that nothing references anymore.
-    private func finishStagedBlobsLocked(
+    private func finishStagedBlobs(
+        finalItems: [ClipboardItem],
         replacedItems: [ClipboardItem],
         inFlightNames: inout [String],
         writtenNames: inout [String]
     ) -> [String] {
-        for name in inFlightNames {
-            inFlightStagedBlobs.remove(name)
+        let remainingInFlight: Set<String> = lock.withLock {
+            for name in inFlightNames {
+                inFlightStagedBlobs.remove(name)
+            }
+            return inFlightStagedBlobs
         }
         inFlightNames.removeAll()
-        let blobsToRemove = unreferencedBlobNamesLocked(for: replacedItems, extraCandidates: writtenNames)
+        let blobsToRemove = unreferencedBlobNames(
+            for: replacedItems,
+            finalItems: finalItems,
+            inFlight: remainingInFlight,
+            extraCandidates: writtenNames
+        )
         writtenNames.removeAll()
         return blobsToRemove
     }
@@ -1331,88 +1392,82 @@ public final class HistoryStore: @unchecked Sendable {
         return try encoder.encode(manifest)
     }
 
-    private func persistWithBudgetEvictionLocked(
-        previousItems: [ClipboardItem],
+    private func persistWithBudgetEviction(
+        items: inout [ClipboardItem],
         protectedItemID: UUID?,
         requireWrite: Bool = true
     ) throws -> [ClipboardItem] {
-        do {
-            if hasUnreadableManifest {
-                throw HistoryStoreError.unreadableHistoryPreserved
-            }
-            var data = try encodeManifest(storedItems, using: manifestEncoder)
-            if data.count <= maxManifestBytes {
-                if requireWrite {
-                    try BuferPrivateStorage.writeAtomically(data, to: historyFileURL, fileManager: fileManager)
-                }
-                return []
-            }
-
-            let evictable = storedItems
-                .filter { !$0.isPinned && $0.id != protectedItemID }
-                .sorted { ClipboardItem.isOrderedNewestFirst($1, $0) }
-            var evictableIndex = 0
-            var evicted: [ClipboardItem] = []
-
-            while data.count > maxManifestBytes {
-                guard evictableIndex < evictable.count else {
-                    throw HistoryStoreError.manifestTooLarge
-                }
-                let needed = data.count - maxManifestBytes
-                var estimatedSaved = 0
-                var batchIDs: Set<UUID> = []
-                var remainingCount = storedItems.count
-
-                while estimatedSaved < needed, evictableIndex < evictable.count {
-                    let candidate = evictable[evictableIndex]
-                    evictableIndex += 1
-                    batchIDs.insert(candidate.id)
-                    evicted.append(candidate)
-                    let itemBytes = (try? manifestEncoder.encode(candidate).count) ?? 0
-                    estimatedSaved += itemBytes + (remainingCount > 1 ? 1 : 0)
-                    remainingCount -= 1
-                }
-
-                storedItems.removeAll { batchIDs.contains($0.id) }
-                data = try encodeManifest(storedItems, using: manifestEncoder)
-            }
-
-            try BuferPrivateStorage.writeAtomically(data, to: historyFileURL, fileManager: fileManager)
-            return evicted
-        } catch {
-            storedItems = previousItems
-            throw error
-        }
-    }
-
-    private func persistOrRollbackLocked(previousItems: [ClipboardItem]) throws {
-        do {
-            try persistLocked()
-        } catch {
-            storedItems = previousItems
-            throw error
-        }
-    }
-
-    private func persistLocked() throws {
         if hasUnreadableManifest {
             throw HistoryStoreError.unreadableHistoryPreserved
         }
-        let data = try encodeManifest(storedItems, using: manifestEncoder)
+        var data = try encodeManifest(items, using: manifestEncoder)
+        if data.count <= maxManifestBytes {
+            if requireWrite {
+                try writeManifest(data)
+            }
+            return []
+        }
+
+        let evictable = items
+            .filter { !$0.isPinned && $0.id != protectedItemID }
+            .sorted { ClipboardItem.isOrderedNewestFirst($1, $0) }
+        var evictableIndex = 0
+        var evicted: [ClipboardItem] = []
+
+        while data.count > maxManifestBytes {
+            guard evictableIndex < evictable.count else {
+                throw HistoryStoreError.manifestTooLarge
+            }
+            let needed = data.count - maxManifestBytes
+            var estimatedSaved = 0
+            var batchIDs: Set<UUID> = []
+            var remainingCount = items.count
+
+            while estimatedSaved < needed, evictableIndex < evictable.count {
+                let candidate = evictable[evictableIndex]
+                evictableIndex += 1
+                batchIDs.insert(candidate.id)
+                evicted.append(candidate)
+                let itemBytes = (try? manifestEncoder.encode(candidate).count) ?? 0
+                estimatedSaved += itemBytes + (remainingCount > 1 ? 1 : 0)
+                remainingCount -= 1
+            }
+
+            items.removeAll { batchIDs.contains($0.id) }
+            data = try encodeManifest(items, using: manifestEncoder)
+        }
+
+        try writeManifest(data)
+        return evicted
+    }
+
+    private func persist(_ items: [ClipboardItem]) throws {
+        if hasUnreadableManifest {
+            throw HistoryStoreError.unreadableHistoryPreserved
+        }
+        let data = try encodeManifest(items, using: manifestEncoder)
         guard data.count <= maxManifestBytes else {
             throw HistoryStoreError.manifestTooLarge
         }
+        try writeManifest(data)
+    }
+
+    private func writeManifest(_ data: Data) throws {
         try BuferPrivateStorage.writeAtomically(data, to: historyFileURL, fileManager: fileManager)
     }
 
-    private func pruneLocked(config: BuferConfig, now: Date) -> [ClipboardItem] {
+    private func prune(
+        items: inout [ClipboardItem],
+        config: BuferConfig,
+        now: Date
+    ) -> [ClipboardItem] {
         let cutoff = config.retentionPeriod.maxAge.map { now.addingTimeInterval(-$0) }
         var removedIndices: [Int] = []
         var survivingUnpinnedIndices: [Int] = []
-        survivingUnpinnedIndices.reserveCapacity(storedItems.count)
+        survivingUnpinnedIndices.reserveCapacity(items.count)
 
-        for index in storedItems.indices {
-            let item = storedItems[index]
+        for index in items.indices {
+            let item = items[index]
             guard !item.isPinned else {
                 continue
             }
@@ -1426,7 +1481,7 @@ public final class HistoryStore: @unchecked Sendable {
         let limit = max(0, config.historyLimit.rawValue)
         if survivingUnpinnedIndices.count > limit {
             survivingUnpinnedIndices.sort {
-                ClipboardItem.isOrderedNewestFirst(storedItems[$0], storedItems[$1])
+                ClipboardItem.isOrderedNewestFirst(items[$0], items[$1])
             }
             removedIndices.append(contentsOf: survivingUnpinnedIndices.dropFirst(limit))
         }
@@ -1439,15 +1494,15 @@ public final class HistoryStore: @unchecked Sendable {
         var removed: [ClipboardItem] = []
         removed.reserveCapacity(removedIndexSet.count)
         var kept: [ClipboardItem] = []
-        kept.reserveCapacity(storedItems.count - removedIndexSet.count)
-        for index in storedItems.indices {
+        kept.reserveCapacity(items.count - removedIndexSet.count)
+        for index in items.indices {
             if removedIndexSet.contains(index) {
-                removed.append(storedItems[index])
+                removed.append(items[index])
             } else {
-                kept.append(storedItems[index])
+                kept.append(items[index])
             }
         }
-        storedItems = kept
+        items = kept
         return removed
     }
 
@@ -1478,8 +1533,10 @@ public final class HistoryStore: @unchecked Sendable {
         return names
     }
 
-    private func unreferencedBlobNamesLocked(
+    private func unreferencedBlobNames(
         for removedItems: [ClipboardItem],
+        finalItems: [ClipboardItem],
+        inFlight: Set<String>,
         extraCandidates: [String] = []
     ) -> [String] {
         var candidates: Set<String> = []
@@ -1492,13 +1549,13 @@ public final class HistoryStore: @unchecked Sendable {
         guard !candidates.isEmpty else {
             return []
         }
-        if !inFlightStagedBlobs.isEmpty {
-            candidates.subtract(inFlightStagedBlobs)
+        if !inFlight.isEmpty {
+            candidates.subtract(inFlight)
             if candidates.isEmpty {
                 return []
             }
         }
-        for item in storedItems {
+        for item in finalItems {
             Self.forEachBlobName(of: item) { candidates.remove($0) }
             if candidates.isEmpty {
                 return []

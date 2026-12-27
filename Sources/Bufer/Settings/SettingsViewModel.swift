@@ -52,6 +52,7 @@ final class SettingsViewModel {
     @ObservationIgnored private let urlOpener: any URLOpening
     @ObservationIgnored private let loginItem: LoginItemController
     @ObservationIgnored private var appIconCache: [String: NSImage?] = [:]
+    @ObservationIgnored private let mutationTracker = PendingMutationTracker()
 
     init(
         configStore: BuferConfigStore,
@@ -328,10 +329,20 @@ final class SettingsViewModel {
 
     // MARK: - History and storage
 
+    var hasPendingMutations: Bool {
+        !mutationTracker.isIdle
+    }
+
+    func waitForPendingMutations() async {
+        await mutationTracker.waitUntilIdle()
+    }
+
     func setHistoryLimit(_ option: HistoryLimitOption) async {
         guard option != historyLimit else {
             return
         }
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         var updated = config
         updated.historyLimit = option
         guard persist(updated) else {
@@ -345,6 +356,8 @@ final class SettingsViewModel {
         guard option != retentionPeriod else {
             return
         }
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         var updated = config
         updated.retentionPeriod = option
         guard persist(updated) else {
@@ -374,6 +387,8 @@ final class SettingsViewModel {
 
     @discardableResult
     func clearUnpinnedHistory() async -> Int {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         let removed: Int
         do {
             removed = try await historyStore.clearUnpinnedAsync()

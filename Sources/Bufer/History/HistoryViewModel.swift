@@ -105,6 +105,18 @@ enum HistoryOverlay: Equatable {
     case clearConfirmation
 }
 
+struct RenameConfirmationRequest: Equatable {
+    let itemID: UUID
+    let draft: String
+    let overlayToken: UInt64
+}
+
+struct EditContentConfirmationRequest: Equatable {
+    let itemID: UUID
+    let draft: String
+    let overlayToken: UInt64
+}
+
 @Observable
 @MainActor
 final class HistoryViewModel {
@@ -343,6 +355,9 @@ final class HistoryViewModel {
     @ObservationIgnored private var imageExtractionCacheOrder: [ImageExtractionCacheKey] = []
     @ObservationIgnored private var activeScanningBannerMessage: String?
     @ObservationIgnored private var renamingItemID: UUID?
+    @ObservationIgnored private var renameOverlaySession: UInt64 = 0
+    @ObservationIgnored private var editOverlaySession: UInt64 = 0
+    @ObservationIgnored private let mutationTracker = PendingMutationTracker()
     @ObservationIgnored private var isHistoryConfirmationInFlight = false
     private var editingItemID: UUID?
     private(set) var editingItemIsFormattedText = false
@@ -733,6 +748,14 @@ final class HistoryViewModel {
         mediaCache.cancelImagePreviewLoads { _ in true }
         cancelPendingImageExtraction()
         clearStatusBanner()
+    }
+
+    var hasPendingMutations: Bool {
+        !mutationTracker.isIdle
+    }
+
+    func waitForPendingMutations() async {
+        await mutationTracker.waitUntilIdle()
     }
 
     func requestSearchFocus() {
@@ -1211,6 +1234,8 @@ final class HistoryViewModel {
         scrollToSelection: Bool,
         hidesPanel: Bool
     ) async -> Bool {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         let promoted: ClipboardItem?
         do {
             promoted = try await store.markCopiedAsync(id: id, now: now())
@@ -1614,6 +1639,8 @@ final class HistoryViewModel {
     }
 
     private func recordDerivedText(_ text: String, expectedClearGeneration: UInt64) async {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         let currentConfig = configProvider()
         guard !currentConfig.isTrackingPaused else {
             return
@@ -1678,21 +1705,63 @@ final class HistoryViewModel {
         guard let item = selectedItem else {
             return
         }
+        renameOverlaySession &+= 1
         renameDraft = item.customTitle ?? ""
         renamingItemID = item.id
         activeOverlay = .rename
     }
 
+    func makeRenameConfirmationRequest() -> RenameConfirmationRequest? {
+        guard activeOverlay == .rename else {
+            return nil
+        }
+        guard let itemID = renamingItemID ?? selectedItem?.id else {
+            return nil
+        }
+        return RenameConfirmationRequest(
+            itemID: itemID,
+            draft: renameDraft,
+            overlayToken: renameOverlaySession
+        )
+    }
+
     @discardableResult
     func confirmRename() async -> Bool {
         guard !isHistoryConfirmationInFlight else { return false }
+        let token = renameOverlaySession
         guard let itemID = renamingItemID ?? selectedItem?.id else {
-            activeOverlay = nil
+            dismissRenameOverlayIfStillPresenting(token: token)
             return false
         }
+        return await performConfirmRename(
+            itemID: itemID,
+            draft: renameDraft,
+            overlayToken: token
+        )
+    }
+
+    @discardableResult
+    func confirmRename(_ request: RenameConfirmationRequest) async -> Bool {
+        guard !isHistoryConfirmationInFlight else { return false }
+        guard activeOverlay == .rename, renameOverlaySession == request.overlayToken else {
+            return false
+        }
+        return await performConfirmRename(
+            itemID: request.itemID,
+            draft: request.draft,
+            overlayToken: request.overlayToken
+        )
+    }
+
+    private func performConfirmRename(
+        itemID: UUID,
+        draft: String,
+        overlayToken: UInt64
+    ) async -> Bool {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         isHistoryConfirmationInFlight = true
         defer { isHistoryConfirmationInFlight = false }
-        let draft = renameDraft
         let renamed: ClipboardItem?
         do {
             renamed = try await store.renameAsync(id: itemID, customTitle: draft)
@@ -1701,14 +1770,21 @@ final class HistoryViewModel {
             return false
         }
         guard renamed != nil else {
-            activeOverlay = nil
+            dismissRenameOverlayIfStillPresenting(token: overlayToken)
             showEntryRemovedBanner()
             reloadItems()
             return false
         }
-        activeOverlay = nil
+        dismissRenameOverlayIfStillPresenting(token: overlayToken)
         reloadItems()
         return true
+    }
+
+    private func dismissRenameOverlayIfStillPresenting(token: UInt64) {
+        guard activeOverlay == .rename, renameOverlaySession == token else {
+            return
+        }
+        activeOverlay = nil
     }
 
     func cancelRename() {
@@ -1719,25 +1795,74 @@ final class HistoryViewModel {
         guard let item = selectedItem, supportsContentEditing(item) else {
             return
         }
+        editOverlaySession &+= 1
         editDraft = item.plainText ?? item.urlString ?? item.color?.rawValue ?? item.title
         editingItemID = item.id
         editingItemIsFormattedText = editingItem?.richText != nil
         activeOverlay = .editContent
     }
 
+    func makeEditContentConfirmationRequest() -> EditContentConfirmationRequest? {
+        guard activeOverlay == .editContent else {
+            return nil
+        }
+        guard let itemID = editingItemID ?? selectedItem?.id else {
+            return nil
+        }
+        return EditContentConfirmationRequest(
+            itemID: itemID,
+            draft: editDraft,
+            overlayToken: editOverlaySession
+        )
+    }
+
     @discardableResult
     func confirmEditContent() async -> Bool {
         guard !isHistoryConfirmationInFlight else { return false }
+        let token = editOverlaySession
         guard let item = editingItem, supportsContentEditing(item) else {
             let hadTarget = editingItemID != nil
-            activeOverlay = nil
+            dismissEditOverlayIfStillPresenting(token: token)
             if hadTarget {
                 showEntryRemovedBanner()
                 reloadItems()
             }
             return false
         }
-        let draft = editDraft
+        return await performConfirmEditContent(
+            itemID: item.id,
+            draft: editDraft,
+            overlayToken: token
+        )
+    }
+
+    @discardableResult
+    func confirmEditContent(_ request: EditContentConfirmationRequest) async -> Bool {
+        guard !isHistoryConfirmationInFlight else { return false }
+        guard activeOverlay == .editContent, editOverlaySession == request.overlayToken else {
+            return false
+        }
+        guard let item = store.items.first(where: { $0.id == request.itemID }),
+              supportsContentEditing(item) else {
+            dismissEditOverlayIfStillPresenting(token: request.overlayToken)
+            showEntryRemovedBanner()
+            reloadItems()
+            return false
+        }
+        return await performConfirmEditContent(
+            itemID: item.id,
+            draft: request.draft,
+            overlayToken: request.overlayToken
+        )
+    }
+
+    private func performConfirmEditContent(
+        itemID: UUID,
+        draft: String,
+        overlayToken: UInt64
+    ) async -> Bool {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
@@ -1751,30 +1876,37 @@ final class HistoryViewModel {
         defer { isHistoryConfirmationInFlight = false }
         let updated: ClipboardItem?
         do {
-            updated = try await store.updateContentAsync(id: item.id, newText: draft)
+            updated = try await store.updateContentAsync(id: itemID, newText: draft)
         } catch {
             showStorageErrorBanner()
             return false
         }
         guard let updated else {
-            if !store.items.contains(where: { $0.id == item.id }) {
-                activeOverlay = nil
+            if !store.items.contains(where: { $0.id == itemID }) {
+                dismissEditOverlayIfStillPresenting(token: overlayToken)
                 showEntryRemovedBanner()
                 reloadItems()
             }
             return false
         }
-        activeOverlay = nil
-        for id in Set([item.id, updated.id]) {
+        dismissEditOverlayIfStillPresenting(token: overlayToken)
+        for id in Set([itemID, updated.id]) {
             inFlightLinkMetadataTasks.removeValue(forKey: id)?.task.cancel()
             attemptedLinkMetadataAt.removeValue(forKey: id)
             mediaCache.invalidateLinkMetadata(for: id)
         }
         reloadItems()
-        if updated.id != item.id, flatItemIndexByID[updated.id] != nil {
+        if updated.id != itemID, flatItemIndexByID[updated.id] != nil {
             selectedItemID = updated.id
         }
         return true
+    }
+
+    private func dismissEditOverlayIfStillPresenting(token: UInt64) {
+        guard activeOverlay == .editContent, editOverlaySession == token else {
+            return
+        }
+        activeOverlay = nil
     }
 
     func cancelEditContent() {
@@ -1783,12 +1915,22 @@ final class HistoryViewModel {
 
     @discardableResult
     func performTogglePin() async -> Bool {
-        guard let item = selectedItem else {
+        guard let itemID = selectedItem?.id else {
+            return false
+        }
+        return await performTogglePin(itemID: itemID)
+    }
+
+    @discardableResult
+    func performTogglePin(itemID: UUID) async -> Bool {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
+        guard store.items.contains(where: { $0.id == itemID }) else {
             return false
         }
         isActionsMenuOpen = false
         do {
-            _ = try await store.togglePinAsync(id: item.id, config: configProvider(), now: now())
+            _ = try await store.togglePinAsync(id: itemID, config: configProvider(), now: now())
         } catch {
             showStorageErrorBanner()
             return false
@@ -1866,21 +2008,33 @@ final class HistoryViewModel {
     }
 
     func performDeleteSelected() async {
-        guard let item = selectedItem else {
+        guard let itemID = selectedItem?.id else {
+            return
+        }
+        await performDelete(itemID: itemID)
+    }
+
+    func performDelete(itemID: UUID) async {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
+        guard store.items.contains(where: { $0.id == itemID }) else {
             return
         }
         isActionsMenuOpen = false
-        let oldIndex = flatItemIndexByID[item.id] ?? 0
+        let oldIndex = flatItemIndexByID[itemID] ?? 0
         do {
-            _ = try await store.deleteAsync(id: item.id)
+            _ = try await store.deleteAsync(id: itemID)
         } catch {
             showStorageErrorBanner()
             return
         }
-        inFlightLinkMetadataTasks.removeValue(forKey: item.id)?.task.cancel()
-        selectedItemID = nil
+        inFlightLinkMetadataTasks.removeValue(forKey: itemID)?.task.cancel()
+        let wasSelected = selectedItemID == itemID
+        if wasSelected {
+            selectedItemID = nil
+        }
         reloadItems()
-        if !flatItems.isEmpty {
+        if wasSelected, !flatItems.isEmpty {
             let targetIndex = min(oldIndex, flatItems.count - 1)
             selectedItemID = flatItems[targetIndex].id
         }
@@ -1939,9 +2093,19 @@ final class HistoryViewModel {
         deleteRecentCounts = counts
     }
 
+    func makeDeleteRecentConfirmationRequest() -> RecentDeleteWindow? {
+        let windows = RecentDeleteWindow.allCases
+        guard activeOverlay == .deleteRecent, windows.indices.contains(selectedDeleteRecentIndex) else {
+            return nil
+        }
+        return windows[selectedDeleteRecentIndex]
+    }
+
     @discardableResult
     func confirmDeleteRecent(_ window: RecentDeleteWindow) async -> Int {
         guard !isHistoryConfirmationInFlight else { return 0 }
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         activeOverlay = nil
         cancelPendingImageExtraction()
         isHistoryConfirmationInFlight = true
@@ -1971,7 +2135,11 @@ final class HistoryViewModel {
             activeOverlay = nil
             return 0
         }
-        let window = windows[selectedDeleteRecentIndex]
+        return await confirmDeleteRecentCaptured(windows[selectedDeleteRecentIndex])
+    }
+
+    @discardableResult
+    func confirmDeleteRecentCaptured(_ window: RecentDeleteWindow) async -> Int {
         guard countRecentEntries(in: window) > 0 else {
             return 0
         }
@@ -1992,6 +2160,8 @@ final class HistoryViewModel {
     @discardableResult
     func confirmClearHistory() async -> Int {
         guard !isHistoryConfirmationInFlight else { return 0 }
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         activeOverlay = nil
         cancelPendingImageExtraction()
         isHistoryConfirmationInFlight = true

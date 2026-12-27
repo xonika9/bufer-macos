@@ -398,13 +398,57 @@ public enum BuferPrivateStorage {
             return nil
         }
         let middle = name[start..<end]
-        let timestampPart = middle.split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
+        let parts = middle.split(
+            separator: "-",
+            maxSplits: 1,
+            omittingEmptySubsequences: false
+        )
+        guard parts.count == 1 || parts.count == 2 else {
+            return nil
+        }
+        let timestampPart = parts[0]
         guard !timestampPart.isEmpty,
-              timestampPart.unicodeScalars.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              timestampPart.unicodeScalars.allSatisfy(Self.isASCIIDigit),
               let timestamp = Int(timestampPart) else {
             return nil
         }
+        if parts.count == 2 {
+            let suffix = parts[1]
+            guard Self.isSequentialAttemptSuffix(suffix) || Self.isUUIDv4StyleSuffix(suffix) else {
+                return nil
+            }
+        }
         return timestamp
+    }
+
+    private static func isASCIIDigit(_ scalar: UnicodeScalar) -> Bool {
+        scalar >= "0" && scalar <= "9"
+    }
+
+    private static func isSequentialAttemptSuffix(_ suffix: Substring) -> Bool {
+        !suffix.isEmpty && suffix.unicodeScalars.allSatisfy(Self.isASCIIDigit)
+    }
+
+    private static func isUUIDv4StyleSuffix(_ suffix: Substring) -> Bool {
+        let scalars = Array(suffix.unicodeScalars)
+        guard scalars.count == 36 else {
+            return false
+        }
+        for (index, scalar) in scalars.enumerated() {
+            if index == 8 || index == 13 || index == 18 || index == 23 {
+                guard scalar == "-" else {
+                    return false
+                }
+            } else {
+                let isHexDigit = (scalar >= "0" && scalar <= "9")
+                    || (scalar >= "a" && scalar <= "f")
+                    || (scalar >= "A" && scalar <= "F")
+                guard isHexDigit else {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     /// Lists preserved corrupt backups directly inside a verified private directory.
