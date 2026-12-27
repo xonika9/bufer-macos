@@ -234,6 +234,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     let viewModel: HistoryViewModel
     let panel: ClipboardHistoryPanel
     let navigationState = PanelNavigationState()
+    private var pendingHistoryActionTask: Task<Void, Never>?
 
     var onAddExcludedApp: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -1016,6 +1017,18 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         case closePanel
     }
 
+    func waitForPendingHistoryAction() async {
+        await pendingHistoryActionTask?.value
+    }
+
+    private func enqueueHistoryAction(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = pendingHistoryActionTask
+        pendingHistoryActionTask = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+    }
+
     func handlePanelKeyDown(
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags,
@@ -1048,7 +1061,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 if isEscape {
                     viewModel.cancelClearHistory()
                 } else if isReturn && modifiers.isEmpty && !isRepeat {
-                    _ = viewModel.confirmClearHistory()
+                    enqueueHistoryAction { _ = await self.viewModel.confirmClearHistory() }
                 }
                 if passesThroughMenuShortcut {
                     return false
@@ -1074,7 +1087,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     return true
                 }
                 if isReturn && modifiers.isEmpty && !isRepeat {
-                    _ = viewModel.confirmSelectedDeleteRecent()
+                    enqueueHistoryAction { _ = await self.viewModel.confirmSelectedDeleteRecent() }
                     return true
                 }
                 if passesThroughMenuShortcut {
@@ -1089,7 +1102,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 }
                 if isReturn && (modifiers.isEmpty || modifiers == .command) {
                     guard !isRepeat else { return true }
-                    _ = viewModel.confirmRename()
+                    enqueueHistoryAction { _ = await self.viewModel.confirmRename() }
                     return true
                 }
                 return false
@@ -1101,7 +1114,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 }
                 if isReturn && modifiers == .command {
                     guard !isRepeat else { return true }
-                    _ = viewModel.confirmEditContent()
+                    enqueueHistoryAction { _ = await self.viewModel.confirmEditContent() }
                     return true
                 }
                 return false
@@ -1494,11 +1507,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         case .copyTextFromQRCode:
             viewModel.startCopyTextFromQRCodeTask()
         case .togglePin:
-            viewModel.performTogglePin()
+            enqueueHistoryAction { _ = await self.viewModel.performTogglePin() }
         case .openOrReveal:
             viewModel.performOpenOrReveal()
         case .delete:
-            viewModel.performDeleteSelected()
+            enqueueHistoryAction { await self.viewModel.performDeleteSelected() }
         case .deleteRecent:
             viewModel.requestDeleteRecent()
         case .clearHistory:

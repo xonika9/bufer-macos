@@ -343,6 +343,7 @@ final class HistoryViewModel {
     @ObservationIgnored private var imageExtractionCacheOrder: [ImageExtractionCacheKey] = []
     @ObservationIgnored private var activeScanningBannerMessage: String?
     @ObservationIgnored private var renamingItemID: UUID?
+    @ObservationIgnored private var isHistoryConfirmationInFlight = false
     private var editingItemID: UUID?
     private(set) var editingItemIsFormattedText = false
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
@@ -960,17 +961,32 @@ final class HistoryViewModel {
     }
 
     func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
-        mediaCache.linkPreviewImage(for: item)
+        _ = imagePreviewRevision
+        return mediaCache.linkPreviewImage(for: item)
+    }
+
+    func linkPreviewImageTask(for id: UUID) -> Task<Void, Never>? {
+        mediaCache.linkPreviewImageTask(for: id)
     }
 
     func linkFavicon(for item: ClipboardItem) -> NSImage? {
-        mediaCache.linkFavicon(for: item)
+        _ = imagePreviewRevision
+        return mediaCache.linkFavicon(for: item)
+    }
+
+    func linkFaviconTask(for id: UUID) -> Task<Void, Never>? {
+        mediaCache.linkFaviconTask(for: id)
     }
 
     // MARK: - Caches
 
     func thumbnailImage(for item: ClipboardItem) -> NSImage? {
-        mediaCache.thumbnailImage(for: item)
+        _ = imagePreviewRevision
+        return mediaCache.thumbnailImage(for: item)
+    }
+
+    func thumbnailTask(for id: UUID) -> Task<Void, Never>? {
+        mediaCache.thumbnailTask(for: id)
     }
 
     func imagePreview(for item: ClipboardItem) -> EntryImagePreview? {
@@ -1019,15 +1035,26 @@ final class HistoryViewModel {
     }
 
     func fileIcon(for item: ClipboardItem) -> NSImage? {
-        mediaCache.fileIcon(for: item)
+        _ = imagePreviewRevision
+        return mediaCache.fileIcon(for: item)
     }
 
-    func fileIcon(forPath path: String) -> NSImage {
-        mediaCache.fileIcon(forPath: path)
+    func fileIcon(forPath path: String) -> NSImage? {
+        _ = imagePreviewRevision
+        return mediaCache.fileIcon(forPath: path)
+    }
+
+    func fileIconTask(forPath path: String) -> Task<Void, Never>? {
+        mediaCache.fileIconTask(forPath: path)
     }
 
     func appIcon(for sourceApp: ClipboardSourceApp?) -> NSImage? {
-        mediaCache.appIcon(for: sourceApp)
+        _ = imagePreviewRevision
+        return mediaCache.appIcon(for: sourceApp)
+    }
+
+    func appIconTask(for bundleIdentifier: String) -> Task<Void, Never>? {
+        mediaCache.appIconTask(for: bundleIdentifier)
     }
 
     func clearCaches() {
@@ -1161,7 +1188,7 @@ final class HistoryViewModel {
         case .rename:
             beginRename()
         case .togglePin:
-            performTogglePin()
+            _ = await performTogglePin()
         case .openLink:
             performOpenLink()
         case .composeEmail:
@@ -1169,7 +1196,7 @@ final class HistoryViewModel {
         case .revealInFinder:
             performRevealInFinder()
         case .delete:
-            performDeleteSelected()
+            await performDeleteSelected()
         case .deleteRecent:
             requestDeleteRecent()
         case .clearHistory:
@@ -1183,10 +1210,10 @@ final class HistoryViewModel {
         id: UUID,
         scrollToSelection: Bool,
         hidesPanel: Bool
-    ) -> Bool {
+    ) async -> Bool {
         let promoted: ClipboardItem?
         do {
-            promoted = try store.markCopied(id: id, now: now())
+            promoted = try await store.markCopiedAsync(id: id, now: now())
         } catch {
             if hidesPanel {
                 pendingStorageErrorBannerOnNextPresentation = true
@@ -1230,7 +1257,7 @@ final class HistoryViewModel {
         let outcome = await write(item, targetApplication) { didWriteToPasteboard = true }
         var showedStorageError = false
         if didWriteToPasteboard {
-            showedStorageError = promoteItemAfterClipboardWrite(
+            showedStorageError = await promoteItemAfterClipboardWrite(
                 id: item.id,
                 scrollToSelection: scrollToSelection,
                 hidesPanel: hidesPanel
@@ -1476,7 +1503,7 @@ final class HistoryViewModel {
                       store.items.contains(where: { $0.id == itemID }) else {
                     return nil
                 }
-                recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
+                await recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
                 let outcome = await pasteDispatcher.copyText(extracted, target: capturedTarget)
                 if outcome == .failed {
                     showPasteFailedBanner()
@@ -1524,7 +1551,7 @@ final class HistoryViewModel {
             return nil
         }
         storeImageExtractionCache(.found(extracted), for: cacheKey)
-        recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
+        await recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
         let outcome = await pasteDispatcher.copyText(extracted, target: capturedTarget)
         if outcome == .failed {
             showPasteFailedBanner()
@@ -1586,7 +1613,7 @@ final class HistoryViewModel {
         return "Bufer-Image"
     }
 
-    private func recordDerivedText(_ text: String, expectedClearGeneration: UInt64) {
+    private func recordDerivedText(_ text: String, expectedClearGeneration: UInt64) async {
         let currentConfig = configProvider()
         guard !currentConfig.isTrackingPaused else {
             return
@@ -1599,7 +1626,7 @@ final class HistoryViewModel {
             ),
             pasteboardTypes: ["public.utf8-plain-text"]
         )
-        if let recorded = try? store.record(
+        if let recorded = try? await store.recordAsync(
             snapshot: snapshot,
             config: currentConfig,
             now: now(),
@@ -1657,15 +1684,18 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func confirmRename() -> Bool {
+    func confirmRename() async -> Bool {
+        guard !isHistoryConfirmationInFlight else { return false }
         guard let itemID = renamingItemID ?? selectedItem?.id else {
             activeOverlay = nil
             return false
         }
+        isHistoryConfirmationInFlight = true
+        defer { isHistoryConfirmationInFlight = false }
         let draft = renameDraft
         let renamed: ClipboardItem?
         do {
-            renamed = try store.rename(id: itemID, customTitle: draft)
+            renamed = try await store.renameAsync(id: itemID, customTitle: draft)
         } catch {
             showStorageErrorBanner()
             return false
@@ -1696,7 +1726,8 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func confirmEditContent() -> Bool {
+    func confirmEditContent() async -> Bool {
+        guard !isHistoryConfirmationInFlight else { return false }
         guard let item = editingItem, supportsContentEditing(item) else {
             let hadTarget = editingItemID != nil
             activeOverlay = nil
@@ -1716,14 +1747,16 @@ final class HistoryViewModel {
             )
             return false
         }
+        isHistoryConfirmationInFlight = true
+        defer { isHistoryConfirmationInFlight = false }
         let updated: ClipboardItem?
         do {
-            updated = try store.updateContent(id: item.id, newText: draft)
+            updated = try await store.updateContentAsync(id: item.id, newText: draft)
         } catch {
             showStorageErrorBanner()
             return false
         }
-        guard updated != nil else {
+        guard let updated else {
             if !store.items.contains(where: { $0.id == item.id }) {
                 activeOverlay = nil
                 showEntryRemovedBanner()
@@ -1732,10 +1765,15 @@ final class HistoryViewModel {
             return false
         }
         activeOverlay = nil
-        inFlightLinkMetadataTasks.removeValue(forKey: item.id)?.task.cancel()
-        attemptedLinkMetadataAt.removeValue(forKey: item.id)
-        mediaCache.invalidateLinkMetadata(for: item.id)
+        for id in Set([item.id, updated.id]) {
+            inFlightLinkMetadataTasks.removeValue(forKey: id)?.task.cancel()
+            attemptedLinkMetadataAt.removeValue(forKey: id)
+            mediaCache.invalidateLinkMetadata(for: id)
+        }
         reloadItems()
+        if updated.id != item.id, flatItemIndexByID[updated.id] != nil {
+            selectedItemID = updated.id
+        }
         return true
     }
 
@@ -1744,13 +1782,13 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func performTogglePin() -> Bool {
+    func performTogglePin() async -> Bool {
         guard let item = selectedItem else {
             return false
         }
         isActionsMenuOpen = false
         do {
-            _ = try store.togglePin(id: item.id, config: configProvider(), now: now())
+            _ = try await store.togglePinAsync(id: item.id, config: configProvider(), now: now())
         } catch {
             showStorageErrorBanner()
             return false
@@ -1827,14 +1865,14 @@ final class HistoryViewModel {
         }
     }
 
-    func performDeleteSelected() {
+    func performDeleteSelected() async {
         guard let item = selectedItem else {
             return
         }
         isActionsMenuOpen = false
         let oldIndex = flatItemIndexByID[item.id] ?? 0
         do {
-            _ = try store.delete(id: item.id)
+            _ = try await store.deleteAsync(id: item.id)
         } catch {
             showStorageErrorBanner()
             return
@@ -1902,13 +1940,16 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func confirmDeleteRecent(_ window: RecentDeleteWindow) -> Int {
+    func confirmDeleteRecent(_ window: RecentDeleteWindow) async -> Int {
+        guard !isHistoryConfirmationInFlight else { return 0 }
         activeOverlay = nil
         cancelPendingImageExtraction()
+        isHistoryConfirmationInFlight = true
+        defer { isHistoryConfirmationInFlight = false }
         let cutoff = now().addingTimeInterval(-window.duration)
         let removed: Int
         do {
-            removed = try store.deleteRecentUnpinned(since: cutoff)
+            removed = try await store.deleteRecentUnpinnedAsync(since: cutoff)
         } catch {
             showStorageErrorBanner()
             return 0
@@ -1924,7 +1965,7 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func confirmSelectedDeleteRecent() -> Int {
+    func confirmSelectedDeleteRecent() async -> Int {
         let windows = RecentDeleteWindow.allCases
         guard windows.indices.contains(selectedDeleteRecentIndex) else {
             activeOverlay = nil
@@ -1934,7 +1975,7 @@ final class HistoryViewModel {
         guard countRecentEntries(in: window) > 0 else {
             return 0
         }
-        return confirmDeleteRecent(window)
+        return await confirmDeleteRecent(window)
     }
 
     func cancelDeleteRecent() {
@@ -1949,12 +1990,15 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func confirmClearHistory() -> Int {
+    func confirmClearHistory() async -> Int {
+        guard !isHistoryConfirmationInFlight else { return 0 }
         activeOverlay = nil
         cancelPendingImageExtraction()
+        isHistoryConfirmationInFlight = true
+        defer { isHistoryConfirmationInFlight = false }
         let removed: Int
         do {
-            removed = try store.clearUnpinned()
+            removed = try await store.clearUnpinnedAsync()
         } catch {
             showStorageErrorBanner()
             return 0

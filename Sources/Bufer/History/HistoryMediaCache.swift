@@ -72,6 +72,12 @@ final class HistoryMediaCache {
 
     private typealias FilePreviewLoad = (token: UUID, lastCopiedAt: Date, task: Task<Void, Never>)
 
+    private struct MediaLoad {
+        let token: UUID
+        let sourceKey: String
+        let task: Task<Void, Never>
+    }
+
     nonisolated static let maxFilePreviewDimension = 1600
 
     private nonisolated static let previewableTextExtensions: Set<String> = [
@@ -86,7 +92,7 @@ final class HistoryMediaCache {
     static let defaultThumbnailTotalCostLimit = 8 * 1024 * 1024
     static let defaultLinkFaviconCountLimit = 128
     static let defaultLinkFaviconTotalCostLimit = 2 * 1024 * 1024
-    static let fallbackThumbnailMaxPixelSize = 64
+    nonisolated static let fallbackThumbnailMaxPixelSize = 64
 
     private let store: HistoryStore
 
@@ -102,7 +108,15 @@ final class HistoryMediaCache {
     private var imagePreviewLoads: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     private var fileImagePreviewLoads: [UUID: FilePreviewLoad] = [:]
     private var fileTextPreviewLoads: [UUID: FilePreviewLoad] = [:]
+    private var thumbnailLoads: [UUID: MediaLoad] = [:]
+    private var linkPreviewImageLoads: [UUID: MediaLoad] = [:]
+    private var linkFaviconLoads: [UUID: MediaLoad] = [:]
+    private var fileIconLoads: [String: MediaLoad] = [:]
+    private var appIconLoads: [String: MediaLoad] = [:]
     private var failedImagePreviewIDs: Set<UUID> = []
+    private var failedThumbnailSources: [UUID: String] = [:]
+    private var failedLinkPreviewSources: [UUID: String] = [:]
+    private var failedLinkFaviconSources: [UUID: String] = [:]
     /// Called when a background preview load finishes, so observers can refresh.
     var onImagePreviewLoaded: (() -> Void)?
     private let linkFaviconCache: TrackedImageCache
@@ -137,7 +151,7 @@ final class HistoryMediaCache {
     }
 
     isolated deinit {
-        cancelImagePreviewLoads { _ in true }
+        cancelAllMediaLoads()
     }
 
     var cachedThumbnailCount: Int {
@@ -182,6 +196,9 @@ final class HistoryMediaCache {
         previewLogicalSizes = previewLogicalSizes.filter { validIDs.contains($0.key) }
         appIconCache = appIconCache.filter { validBundleIDs.contains($0.key) }
         fileIconCache = fileIconCache.filter { validFilePaths.contains($0.key) }
+        failedThumbnailSources = failedThumbnailSources.filter { validIDs.contains($0.key) }
+        failedLinkPreviewSources = failedLinkPreviewSources.filter { validIDs.contains($0.key) }
+        failedLinkFaviconSources = failedLinkFaviconSources.filter { validIDs.contains($0.key) }
 
         thumbnailCache.prune(keeping: validIDs)
         linkFaviconCache.prune(keeping: validIDs)
@@ -191,11 +208,20 @@ final class HistoryMediaCache {
         missingFileImagePreviewIDs.formIntersection(validIDs)
         failedImagePreviewIDs.formIntersection(validIDs)
         cancelImagePreviewLoads { !validIDs.contains($0) }
+        cancelMediaLoads(
+            keepingIDs: validIDs,
+            bundleIDs: validBundleIDs,
+            filePaths: validFilePaths
+        )
     }
 
     func invalidateLinkMetadata(for id: UUID) {
         linkPreviewImageCache.remove(id)
         linkFaviconCache.remove(id)
+        failedLinkPreviewSources.removeValue(forKey: id)
+        failedLinkFaviconSources.removeValue(forKey: id)
+        linkPreviewImageLoads.removeValue(forKey: id)?.task.cancel()
+        linkFaviconLoads.removeValue(forKey: id)?.task.cancel()
     }
 
     /// Drops large images and everything read from user files, so a file that was edited or
@@ -203,8 +229,11 @@ final class HistoryMediaCache {
     /// Returns whether a preview decode was interrupted and has to be requested again.
     @discardableResult
     func releaseLargeImages() -> Bool {
-        let interruptedLoad = cancelImagePreviewLoads { _ in true }
+        let interruptedLoad = cancelAllMediaLoads()
         failedImagePreviewIDs.removeAll()
+        failedThumbnailSources.removeAll()
+        failedLinkPreviewSources.removeAll()
+        failedLinkFaviconSources.removeAll()
         fullImageCache.removeAll()
         linkPreviewImageCache.removeAll()
         fileImagePreviewCache.removeAll()
@@ -225,64 +254,54 @@ final class HistoryMediaCache {
         return interruptedLoad
     }
 
-    private func cachedOrStoredImage(
-        in cache: TrackedImageCache,
-        for id: UUID,
-        data: () -> Data?
-    ) -> NSImage? {
-        if let cached = cache.image(for: id) {
+    /// Cache-only lookup; on a miss starts an off-main load and returns `nil` until it finishes.
+    func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
+        if let cached = linkPreviewImageCache.image(for: item.id) {
             return cached
         }
-        guard let data = data(),
-              let image = NSImage(data: data) else {
+        guard let filename = item.linkMetadata?.previewImageFilename else {
             return nil
         }
-        let cost = Self.decodedByteCost(from: data, fallbackImage: image)
-        cache.insert(image, for: id, cost: cost)
-        return image
-    }
-
-    func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
-        guard item.linkMetadata?.previewImageFilename != nil else {
+        if failedLinkPreviewSources[item.id] == filename {
             return nil
         }
-        return cachedOrStoredImage(in: linkPreviewImageCache, for: item.id) {
-            store.readLinkPreviewImageData(for: item)
-        }
+        startLinkPreviewImageLoad(for: item, filename: filename)
+        return nil
     }
 
+    /// Cache-only lookup; on a miss starts an off-main load and returns `nil` until it finishes.
     func linkFavicon(for item: ClipboardItem) -> NSImage? {
-        guard item.linkMetadata?.faviconFilename != nil else {
+        if let cached = linkFaviconCache.image(for: item.id) {
+            return cached
+        }
+        guard let filename = item.linkMetadata?.faviconFilename else {
             return nil
         }
-        return cachedOrStoredImage(in: linkFaviconCache, for: item.id) {
-            store.readLinkFaviconData(for: item)
+        if failedLinkFaviconSources[item.id] == filename {
+            return nil
         }
+        startLinkFaviconLoad(for: item, filename: filename)
+        return nil
     }
 
-    private func cachedOrStoredThumbnailImage(for item: ClipboardItem) -> NSImage? {
-        cachedOrStoredImage(in: thumbnailCache, for: item.id) {
-            store.readThumbnailData(for: item)
-        }
-    }
-
+    /// Cache-only lookup; on a miss starts an off-main read/decode and returns `nil` until it finishes.
     func thumbnailImage(for item: ClipboardItem) -> NSImage? {
-        if let cachedOrStored = cachedOrStoredThumbnailImage(for: item) {
-            return cachedOrStored
+        if let cached = thumbnailCache.image(for: item.id) {
+            return cached
         }
-        guard let imageData = store.readImageData(for: item),
-              let fallback = Self.downsampledThumbnailImage(
-                  from: imageData,
-                  maxPixelSize: Self.fallbackThumbnailMaxPixelSize
-              ) else {
+        guard item.image != nil else {
             return nil
         }
-        thumbnailCache.insert(fallback.image, for: item.id, cost: fallback.cost)
-        return fallback.image
+        let sourceKey = Self.thumbnailSourceKey(for: item)
+        if failedThumbnailSources[item.id] == sourceKey {
+            return nil
+        }
+        startThumbnailLoad(for: item, sourceKey: sourceKey)
+        return nil
     }
 
-    /// Returns the decoded preview, or a cached/stored thumbnail while a background decode runs.
-    /// Never decodes the original image synchronously on the main actor.
+    /// Returns the decoded preview, or a cached thumbnail while a background decode runs.
+    /// Never decodes or reads images synchronously on the main actor.
     func imagePreview(for item: ClipboardItem) -> EntryImagePreview? {
         if let cached = fullImageCache.image(for: item.id) {
             return EntryImagePreview(image: cached, displaySize: cached.size, isThumbnailFallback: false)
@@ -291,14 +310,281 @@ final class HistoryMediaCache {
             return nil
         }
         startImagePreviewLoad(for: item)
-        return cachedOrStoredThumbnailImage(for: item).map {
-            EntryImagePreview(
-                image: $0,
-                displaySize: previewLogicalSizes[item.id]
-                    ?? CGSize(width: metadata.width, height: metadata.height),
-                isThumbnailFallback: true
+        guard let thumbnail = thumbnailCache.image(for: item.id) else {
+            return nil
+        }
+        return EntryImagePreview(
+            image: thumbnail,
+            displaySize: previewLogicalSizes[item.id]
+                ?? CGSize(width: metadata.width, height: metadata.height),
+            isThumbnailFallback: true
+        )
+    }
+
+    func isLoadingThumbnail(for id: UUID) -> Bool {
+        thumbnailLoads[id] != nil
+    }
+
+    func thumbnailTask(for id: UUID) -> Task<Void, Never>? {
+        thumbnailLoads[id]?.task
+    }
+
+    func isLoadingLinkPreviewImage(for id: UUID) -> Bool {
+        linkPreviewImageLoads[id] != nil
+    }
+
+    func linkPreviewImageTask(for id: UUID) -> Task<Void, Never>? {
+        linkPreviewImageLoads[id]?.task
+    }
+
+    func isLoadingLinkFavicon(for id: UUID) -> Bool {
+        linkFaviconLoads[id] != nil
+    }
+
+    func linkFaviconTask(for id: UUID) -> Task<Void, Never>? {
+        linkFaviconLoads[id]?.task
+    }
+
+    func isLoadingFileIcon(forPath path: String) -> Bool {
+        fileIconLoads[path] != nil
+    }
+
+    func fileIconTask(forPath path: String) -> Task<Void, Never>? {
+        fileIconLoads[path]?.task
+    }
+
+    func isLoadingAppIcon(for bundleIdentifier: String) -> Bool {
+        appIconLoads[bundleIdentifier] != nil
+    }
+
+    func appIconTask(for bundleIdentifier: String) -> Task<Void, Never>? {
+        appIconLoads[bundleIdentifier]?.task
+    }
+
+    private static func thumbnailSourceKey(for item: ClipboardItem) -> String {
+        "\(item.image?.blobFilename ?? "")|\(item.image?.thumbnailFilename ?? "")"
+    }
+
+    private static func makeImage(from cgImage: CGImage, logicalSize: CGSize? = nil) -> NSImage {
+        let size = logicalSize ?? CGSize(width: cgImage.width, height: cgImage.height)
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        rep.size = size
+        let image = NSImage(size: size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    private func startThumbnailLoad(for item: ClipboardItem, sourceKey: String) {
+        if let existing = thumbnailLoads[item.id] {
+            if existing.sourceKey == sourceKey {
+                return
+            }
+            thumbnailLoads.removeValue(forKey: item.id)?.task.cancel()
+        }
+        let id = item.id
+        let token = UUID()
+        let store = self.store
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let cgImage = Self.loadThumbnailCGImage(from: store, item: item)
+            guard !Task.isCancelled else { return }
+            await self?.finishThumbnailLoad(id: id, token: token, sourceKey: sourceKey, cgImage: cgImage)
+        }
+        thumbnailLoads[id] = MediaLoad(token: token, sourceKey: sourceKey, task: task)
+    }
+
+    private nonisolated static func loadThumbnailCGImage(
+        from store: HistoryStore,
+        item: ClipboardItem
+    ) -> CGImage? {
+        if let thumbnailData = store.readThumbnailData(for: item),
+           let cgImage = BuferImageCodec.decodeBoundedImage(from: thumbnailData) {
+            return cgImage
+        }
+        guard let imageData = store.readImageData(for: item) else {
+            return nil
+        }
+        return BuferImageCodec.decodeBoundedImage(
+            from: imageData,
+            maxPixelSize: fallbackThumbnailMaxPixelSize
+        )
+    }
+
+    private func finishThumbnailLoad(id: UUID, token: UUID, sourceKey: String, cgImage: CGImage?) {
+        // Cancelling or replacing a load drops its token, so a stale decode never reaches the cache.
+        guard thumbnailLoads[id]?.token == token else {
+            return
+        }
+        thumbnailLoads.removeValue(forKey: id)
+        guard let current = store.items.first(where: { $0.id == id }),
+              Self.thumbnailSourceKey(for: current) == sourceKey else {
+            return
+        }
+        if let cgImage {
+            let image = Self.makeImage(from: cgImage)
+            let cost = Self.decodedByteCost(pixelWidth: cgImage.width, pixelHeight: cgImage.height)
+            thumbnailCache.insert(image, for: id, cost: min(cost, thumbnailCache.totalCostLimit))
+            failedThumbnailSources.removeValue(forKey: id)
+        } else {
+            failedThumbnailSources[id] = sourceKey
+        }
+        onImagePreviewLoaded?()
+    }
+
+    private func startLinkPreviewImageLoad(for item: ClipboardItem, filename: String) {
+        if let existing = linkPreviewImageLoads[item.id] {
+            if existing.sourceKey == filename {
+                return
+            }
+            linkPreviewImageLoads.removeValue(forKey: item.id)?.task.cancel()
+        }
+        let id = item.id
+        let token = UUID()
+        let store = self.store
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let data = store.readLinkPreviewImageData(for: item)
+            let cgImage = data.flatMap { BuferImageCodec.decodeBoundedImage(from: $0) }
+            guard !Task.isCancelled else { return }
+            await self?.finishLinkPreviewImageLoad(
+                id: id,
+                token: token,
+                filename: filename,
+                cgImage: cgImage
             )
         }
+        linkPreviewImageLoads[id] = MediaLoad(token: token, sourceKey: filename, task: task)
+    }
+
+    private func finishLinkPreviewImageLoad(
+        id: UUID,
+        token: UUID,
+        filename: String,
+        cgImage: CGImage?
+    ) {
+        guard linkPreviewImageLoads[id]?.token == token else {
+            return
+        }
+        linkPreviewImageLoads.removeValue(forKey: id)
+        guard let current = store.items.first(where: { $0.id == id }),
+              current.linkMetadata?.previewImageFilename == filename else {
+            return
+        }
+        if let cgImage {
+            let image = Self.makeImage(from: cgImage)
+            let cost = Self.decodedByteCost(pixelWidth: cgImage.width, pixelHeight: cgImage.height)
+            linkPreviewImageCache.insert(
+                image,
+                for: id,
+                cost: min(cost, linkPreviewImageCache.totalCostLimit)
+            )
+            failedLinkPreviewSources.removeValue(forKey: id)
+        } else {
+            failedLinkPreviewSources[id] = filename
+        }
+        onImagePreviewLoaded?()
+    }
+
+    private func startLinkFaviconLoad(for item: ClipboardItem, filename: String) {
+        if let existing = linkFaviconLoads[item.id] {
+            if existing.sourceKey == filename {
+                return
+            }
+            linkFaviconLoads.removeValue(forKey: item.id)?.task.cancel()
+        }
+        let id = item.id
+        let token = UUID()
+        let store = self.store
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let data = store.readLinkFaviconData(for: item)
+            let cgImage = data.flatMap { BuferImageCodec.decodeBoundedImage(from: $0) }
+            guard !Task.isCancelled else { return }
+            await self?.finishLinkFaviconLoad(
+                id: id,
+                token: token,
+                filename: filename,
+                cgImage: cgImage
+            )
+        }
+        linkFaviconLoads[id] = MediaLoad(token: token, sourceKey: filename, task: task)
+    }
+
+    private func finishLinkFaviconLoad(
+        id: UUID,
+        token: UUID,
+        filename: String,
+        cgImage: CGImage?
+    ) {
+        guard linkFaviconLoads[id]?.token == token else {
+            return
+        }
+        linkFaviconLoads.removeValue(forKey: id)
+        guard let current = store.items.first(where: { $0.id == id }),
+              current.linkMetadata?.faviconFilename == filename else {
+            return
+        }
+        if let cgImage {
+            let image = Self.makeImage(from: cgImage)
+            let cost = Self.decodedByteCost(pixelWidth: cgImage.width, pixelHeight: cgImage.height)
+            linkFaviconCache.insert(
+                image,
+                for: id,
+                cost: min(cost, linkFaviconCache.totalCostLimit)
+            )
+            failedLinkFaviconSources.removeValue(forKey: id)
+        } else {
+            failedLinkFaviconSources[id] = filename
+        }
+        onImagePreviewLoaded?()
+    }
+
+    private func cancelMediaLoads(
+        keepingIDs validIDs: Set<UUID>,
+        bundleIDs validBundleIDs: Set<String>,
+        filePaths validFilePaths: Set<String>
+    ) {
+        for id in thumbnailLoads.keys where !validIDs.contains(id) {
+            thumbnailLoads.removeValue(forKey: id)?.task.cancel()
+        }
+        for id in linkPreviewImageLoads.keys where !validIDs.contains(id) {
+            linkPreviewImageLoads.removeValue(forKey: id)?.task.cancel()
+        }
+        for id in linkFaviconLoads.keys where !validIDs.contains(id) {
+            linkFaviconLoads.removeValue(forKey: id)?.task.cancel()
+        }
+        for bundleID in appIconLoads.keys where !validBundleIDs.contains(bundleID) {
+            appIconLoads.removeValue(forKey: bundleID)?.task.cancel()
+        }
+        for path in fileIconLoads.keys where !validFilePaths.contains(path) {
+            fileIconLoads.removeValue(forKey: path)?.task.cancel()
+        }
+    }
+
+    @discardableResult
+    private func cancelAllMediaLoads() -> Bool {
+        var didCancel = cancelImagePreviewLoads { _ in true }
+        for id in thumbnailLoads.keys {
+            thumbnailLoads.removeValue(forKey: id)?.task.cancel()
+            didCancel = true
+        }
+        for id in linkPreviewImageLoads.keys {
+            linkPreviewImageLoads.removeValue(forKey: id)?.task.cancel()
+            didCancel = true
+        }
+        for id in linkFaviconLoads.keys {
+            linkFaviconLoads.removeValue(forKey: id)?.task.cancel()
+            didCancel = true
+        }
+        for bundleID in appIconLoads.keys {
+            appIconLoads.removeValue(forKey: bundleID)?.task.cancel()
+            didCancel = true
+        }
+        for path in fileIconLoads.keys {
+            fileIconLoads.removeValue(forKey: path)?.task.cancel()
+            didCancel = true
+        }
+        return didCancel
     }
 
     func isLoadingImagePreview(for id: UUID) -> Bool {
@@ -496,17 +782,33 @@ final class HistoryMediaCache {
         }
     }
 
+    /// Cache-only lookup; on a miss starts an off-main icon load and returns `nil` until it finishes.
     func fileIcon(for item: ClipboardItem) -> NSImage? {
         guard item.type == .file, let first = item.files.first else {
             return nil
         }
-        return cachedFileIcon(forPath: first.path)
+        return fileIcon(forPath: first.path)
     }
 
-    func fileIcon(forPath path: String) -> NSImage {
-        cachedFileIcon(forPath: path) ?? NSWorkspace.shared.icon(forFile: path)
+    /// Cache-only lookup; on a miss starts an off-main icon load and returns `nil` until it finishes.
+    func fileIcon(forPath path: String) -> NSImage? {
+        if let cached = fileIconCache[path] {
+            return cached
+        }
+        if fileIconLoads[path] == nil {
+            let token = UUID()
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let cgImage = Self.loadFileIconCGImage(forPath: path)
+                guard !Task.isCancelled else { return }
+                await self?.finishFileIconLoad(path: path, token: token, cgImage: cgImage)
+            }
+            fileIconLoads[path] = MediaLoad(token: token, sourceKey: path, task: task)
+        }
+        return nil
     }
 
+    /// Cache-only lookup; on a miss starts an off-main icon load and returns `nil` until it finishes.
     func appIcon(for sourceApp: ClipboardSourceApp?) -> NSImage? {
         guard let bundleIdentifier = sourceApp?.bundleIdentifier, !bundleIdentifier.isEmpty else {
             return nil
@@ -514,14 +816,68 @@ final class HistoryMediaCache {
         if let cached = appIconCache[bundleIdentifier] {
             return cached
         }
+        if appIconLoads[bundleIdentifier] == nil {
+            let token = UUID()
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let cgImage = Self.loadAppIconCGImage(forBundleIdentifier: bundleIdentifier)
+                guard !Task.isCancelled else { return }
+                await self?.finishAppIconLoad(
+                    bundleIdentifier: bundleIdentifier,
+                    token: token,
+                    cgImage: cgImage
+                )
+            }
+            appIconLoads[bundleIdentifier] = MediaLoad(
+                token: token,
+                sourceKey: bundleIdentifier,
+                task: task
+            )
+        }
+        return nil
+    }
+
+    private nonisolated static func loadFileIconCGImage(forPath path: String) -> CGImage? {
+        guard FileManager.default.fileExists(atPath: path) else {
+            return nil
+        }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        return icon.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    private func finishFileIconLoad(path: String, token: UUID, cgImage: CGImage?) {
+        guard fileIconLoads[path]?.token == token else {
+            return
+        }
+        fileIconLoads.removeValue(forKey: path)
+        let image = cgImage.map { Self.makeImage(from: $0) }
+        fileIconCache.updateValue(image, forKey: path)
+        onImagePreviewLoaded?()
+    }
+
+    private nonisolated static func loadAppIconCGImage(
+        forBundleIdentifier bundleIdentifier: String
+    ) -> CGImage? {
         let workspace = NSWorkspace.shared
         guard let appURL = workspace.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
-            appIconCache.updateValue(nil, forKey: bundleIdentifier)
             return nil
         }
         let icon = workspace.icon(forFile: appURL.path)
-        appIconCache[bundleIdentifier] = icon
-        return icon
+        return icon.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    private func finishAppIconLoad(
+        bundleIdentifier: String,
+        token: UUID,
+        cgImage: CGImage?
+    ) {
+        guard appIconLoads[bundleIdentifier]?.token == token else {
+            return
+        }
+        appIconLoads.removeValue(forKey: bundleIdentifier)
+        let image = cgImage.map { Self.makeImage(from: $0) }
+        appIconCache.updateValue(image, forKey: bundleIdentifier)
+        onImagePreviewLoaded?()
     }
 
     /// Returns the cached text preview for a single previewable text file, or kicks off an
@@ -551,19 +907,6 @@ final class HistoryMediaCache {
                 cache.fileTextPreviewCache[id] = FileTextPreview(lastCopiedAt: lastCopiedAt, text: text)
             }
         }
-    }
-
-    private func cachedFileIcon(forPath path: String) -> NSImage? {
-        if let cached = fileIconCache[path] {
-            return cached
-        }
-        guard FileManager.default.fileExists(atPath: path) else {
-            fileIconCache.updateValue(nil, forKey: path)
-            return nil
-        }
-        let icon = NSWorkspace.shared.icon(forFile: path)
-        fileIconCache[path] = icon
-        return icon
     }
 
     static func decodedByteCost(from data: Data, fallbackImage: NSImage? = nil) -> Int {
@@ -619,28 +962,6 @@ final class HistoryMediaCache {
             return nil
         }
         return (header.pixelWidth, header.pixelHeight)
-    }
-
-    private static func downsampledThumbnailImage(
-        from data: Data,
-        maxPixelSize: Int
-    ) -> (image: NSImage, cost: Int)? {
-        guard !data.isEmpty, maxPixelSize > 0,
-              let cgImage = BuferImageCodec.decodeBoundedImage(from: data, maxPixelSize: maxPixelSize),
-              cgImage.width > 0,
-              cgImage.height > 0,
-              cgImage.width <= maxPixelSize,
-              cgImage.height <= maxPixelSize else {
-            return nil
-        }
-
-        let size = NSSize(width: cgImage.width, height: cgImage.height)
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        rep.size = size
-        let image = NSImage(size: size)
-        image.addRepresentation(rep)
-        let cost = decodedByteCost(pixelWidth: cgImage.width, pixelHeight: cgImage.height)
-        return (image, cost)
     }
 
     private nonisolated static func readRegularFile(

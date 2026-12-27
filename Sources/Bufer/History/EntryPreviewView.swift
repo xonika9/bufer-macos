@@ -316,12 +316,20 @@ struct EntryPreviewView: View {
         if let first = item.files.first {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 12) {
-                    Image(nsImage: model.fileIcon(forPath: first.path))
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 48, height: 48)
-                        .accessibilityHidden(true)
+                    if let icon = model.fileIcon(forPath: first.path) {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 48, height: 48)
+                            .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "doc")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(AppTheme.textSoft)
+                            .frame(width: 48, height: 48)
+                            .accessibilityHidden(true)
+                    }
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(primaryFileName(in: first))
@@ -353,11 +361,19 @@ struct EntryPreviewView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(item.files.prefix(6).enumerated()), id: \.offset) { _, file in
                             HStack(alignment: .center, spacing: 8) {
-                                Image(nsImage: model.fileIcon(forPath: file.path))
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 18, height: 18)
-                                    .accessibilityHidden(true)
+                                if let icon = model.fileIcon(forPath: file.path) {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .frame(width: 18, height: 18)
+                                        .accessibilityHidden(true)
+                                } else {
+                                    Image(systemName: "doc")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(AppTheme.textSoft)
+                                        .frame(width: 18, height: 18)
+                                        .accessibilityHidden(true)
+                                }
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(file.name)
                                         .font(AppFont.caption)

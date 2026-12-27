@@ -336,7 +336,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - History and storage
 
     @MainActor
-    func testSetHistoryLimitPersistsAndPrunesImmediately() throws {
+    func testSetHistoryLimitPersistsAndPrunesImmediately() async throws {
         let directory = try makeDirectory()
         let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
@@ -350,7 +350,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         }
         XCTAssertEqual(sut.historyStore.itemCount, 105)
 
-        sut.model.setHistoryLimit(.items100)
+        await sut.model.setHistoryLimit(.items100)
 
         XCTAssertEqual(sut.model.historyLimit, .items100)
         XCTAssertEqual(sut.model.config.historyLimit, .items100)
@@ -361,7 +361,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testSetRetentionPeriodPersistsAndPrunesExpiredItems() throws {
+    func testSetRetentionPeriodPersistsAndPrunesExpiredItems() async throws {
         let directory = try makeDirectory()
         let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
@@ -381,7 +381,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(sut.historyStore.itemCount, 2)
 
-        sut.model.setRetentionPeriod(.sevenDays)
+        await sut.model.setRetentionPeriod(.sevenDays)
 
         XCTAssertEqual(sut.model.retentionPeriod, .sevenDays)
         XCTAssertEqual(sut.model.config.retentionPeriod, .sevenDays)
@@ -390,7 +390,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testSetHistoryLimitAndRetentionSurfaceHistoryWriteErrors() throws {
+    func testSetHistoryLimitAndRetentionSurfaceHistoryWriteErrors() async throws {
         func failHistoryWrites(in directory: URL) throws {
             let historyURL = directory.appendingPathComponent("history/history.json")
             try FileManager.default.removeItem(at: historyURL)
@@ -415,7 +415,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             )
         }
         try failHistoryWrites(in: limitDirectory)
-        limitSUT.model.setHistoryLimit(.items100)
+        await limitSUT.model.setHistoryLimit(.items100)
         XCTAssertEqual(limitSUT.configStore.load().historyLimit, .items100)
         XCTAssertEqual(limitSUT.historyStore.itemCount, 105)
         assertErrorSurfaced(limitSUT.model)
@@ -429,14 +429,14 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             now: Date(timeIntervalSince1970: 1_577_836_800)
         )
         try failHistoryWrites(in: retentionDirectory)
-        retentionSUT.model.setRetentionPeriod(.sevenDays)
+        await retentionSUT.model.setRetentionPeriod(.sevenDays)
         XCTAssertEqual(retentionSUT.configStore.load().retentionPeriod, .sevenDays)
         XCTAssertEqual(retentionSUT.historyStore.itemCount, 1)
         assertErrorSurfaced(retentionSUT.model)
     }
 
     @MainActor
-    func testClearUnpinnedHistoryPreservesPinnedAndNotifies() throws {
+    func testClearUnpinnedHistoryPreservesPinnedAndNotifies() async throws {
         let directory = try makeDirectory()
         let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
@@ -464,7 +464,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         var clearedCount = 0
         sut.model.onHistoryCleared = { clearedCount += 1 }
 
-        let removed = sut.model.clearUnpinnedHistory()
+        let removed = await sut.model.clearUnpinnedHistory()
 
         XCTAssertEqual(removed, 2)
         XCTAssertEqual(clearedCount, 1)
@@ -984,7 +984,7 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testUnpinnedItemCountTracksPinnedRetentionAndClear() throws {
+    func testUnpinnedItemCountTracksPinnedRetentionAndClear() async throws {
         let directory = try makeDirectory()
         let sut = try makeSUT(directory: directory)
         defer { sut.monitor.stop() }
@@ -1015,7 +1015,8 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         sut.model.refreshHistoryStatus()
         XCTAssertEqual(sut.model.unpinnedItemCount, 2)
 
-        XCTAssertEqual(sut.model.clearUnpinnedHistory(), 2)
+        let cleared = await sut.model.clearUnpinnedHistory()
+        XCTAssertEqual(cleared, 2)
         XCTAssertEqual(sut.model.unpinnedItemCount, 0)
         XCTAssertEqual(sut.historyStore.itemCount, 1)
     }

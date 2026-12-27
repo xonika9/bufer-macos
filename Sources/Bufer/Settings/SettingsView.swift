@@ -667,7 +667,9 @@ struct SettingsView: View {
                     identifier: "settings.historyLimit",
                     selection: Binding(
                         get: { model.historyLimit },
-                        set: { model.setHistoryLimit($0) }
+                        set: { option in
+                            Task { @MainActor in await model.setHistoryLimit(option) }
+                        }
                     )
                 ) {
                     ForEach(HistoryLimitOption.allCases, id: \.self) { option in
@@ -686,7 +688,9 @@ struct SettingsView: View {
                     identifier: "settings.retentionPeriod",
                     selection: Binding(
                         get: { model.retentionPeriod },
-                        set: { model.setRetentionPeriod($0) }
+                        set: { option in
+                            Task { @MainActor in await model.setRetentionPeriod(option) }
+                        }
                     )
                 ) {
                     ForEach(RetentionPeriodOption.allCases, id: \.self) { option in
@@ -770,7 +774,7 @@ struct SettingsView: View {
 
                     Button(role: .destructive) {
                         isConfirmingClearHistory = false
-                        model.clearUnpinnedHistory()
+                        Task { @MainActor in _ = await model.clearUnpinnedHistory() }
                     } label: {
                         Text(text("confirm.clearHistory.confirm", "Clear"))
                     }

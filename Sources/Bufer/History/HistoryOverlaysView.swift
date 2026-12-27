@@ -91,7 +91,7 @@ struct RenameEntryOverlayView: View {
                     title: appLocalized("action.save", fallback: "Save"),
                     accessibilityIdentifier: "history.renameSaveButton"
                 ) {
-                    _ = model.confirmRename()
+                    Task { @MainActor in _ = await model.confirmRename() }
                 }
             }
         }
@@ -174,7 +174,7 @@ struct EditContentOverlayView: View {
                     title: appLocalized("action.save", fallback: "Save"),
                     accessibilityIdentifier: "history.editSaveButton"
                 ) {
-                    _ = model.confirmEditContent()
+                    Task { @MainActor in _ = await model.confirmEditContent() }
                 }
                 .disabled(!canSave)
             }
@@ -300,11 +300,19 @@ struct QuickLookOverlayView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(Array(item.files.enumerated()), id: \.offset) { _, file in
                             HStack(spacing: 10) {
-                                Image(nsImage: model.fileIcon(forPath: file.path))
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 28, height: 28)
-                                    .accessibilityHidden(true)
+                                if let icon = model.fileIcon(forPath: file.path) {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .frame(width: 28, height: 28)
+                                        .accessibilityHidden(true)
+                                } else {
+                                    Image(systemName: "doc")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(AppTheme.textSoft)
+                                        .frame(width: 28, height: 28)
+                                        .accessibilityHidden(true)
+                                }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(file.name)
                                         .font(AppFont.title)
@@ -406,7 +414,7 @@ struct ClearHistoryConfirmationView: View {
                     kind: .destructive,
                     accessibilityIdentifier: "history.clearConfirmButton"
                 ) {
-                    _ = model.confirmClearHistory()
+                    Task { @MainActor in _ = await model.confirmClearHistory() }
                 }
             }
         }
@@ -448,7 +456,7 @@ struct DeleteRecentOverlayView: View {
                     let count = model.deleteRecentCount(for: window)
                     let isEnabled = count > 0
                     Button {
-                        _ = model.confirmDeleteRecent(window)
+                        Task { @MainActor in _ = await model.confirmDeleteRecent(window) }
                     } label: {
                         HStack(spacing: 10) {
                             Text(windowTitle(window))

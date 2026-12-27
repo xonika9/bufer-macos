@@ -211,7 +211,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testSectionsAndFlatIndicesStayConsistentAcrossMutationsAndFilters() throws {
+    func testSectionsAndFlatIndicesStayConsistentAcrossMutationsAndFilters() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -248,7 +248,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         assertIndexConsistency()
 
         viewModel.selectItem(older.id)
-        XCTAssertTrue(viewModel.performTogglePin())
+        let pinnedForFilter = await viewModel.performTogglePin()
+        XCTAssertTrue(pinnedForFilter)
         XCTAssertEqual(viewModel.sections.first?.kind, .pinned)
         XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id, inserted.id, today.id, yesterday.id])
         assertIndexConsistency()
@@ -270,12 +271,13 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         assertIndexConsistency()
 
         viewModel.selectItem(today.id)
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id, inserted.id, yesterday.id])
         assertIndexConsistency()
 
         viewModel.selectItem(older.id)
-        XCTAssertTrue(viewModel.performTogglePin())
+        let repinned = await viewModel.performTogglePin()
+        XCTAssertTrue(repinned)
         XCTAssertEqual(viewModel.flatItems.map(\.id), [inserted.id, yesterday.id, older.id])
         assertIndexConsistency()
     }
@@ -527,7 +529,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - Pin and unpin
 
     @MainActor
-    func testPinAndUnpinMovesItemBetweenSectionsAndPreservesSelection() throws {
+    func testPinAndUnpinMovesItemBetweenSectionsAndPreservesSelection() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -537,7 +539,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
 
         viewModel.selectItem(targetItem.id)
-        XCTAssertTrue(viewModel.performTogglePin())
+        let pinned = await viewModel.performTogglePin()
+        XCTAssertTrue(pinned)
         XCTAssertEqual(viewModel.selectedItemID, targetItem.id)
         XCTAssertEqual(viewModel.sections.first?.kind, .pinned)
         XCTAssertEqual(viewModel.sections.first?.items.map(\.id), [targetItem.id])
@@ -545,7 +548,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let toggleAction = try XCTUnwrap(viewModel.availableActions.first(where: { $0.kind == .togglePin }))
         XCTAssertEqual(toggleAction.title, appLocalized("actions.unpin", fallback: "Unpin"))
 
-        XCTAssertTrue(viewModel.performTogglePin())
+        let unpinned = await viewModel.performTogglePin()
+        XCTAssertTrue(unpinned)
         XCTAssertEqual(viewModel.selectedItemID, targetItem.id)
         XCTAssertFalse(try XCTUnwrap(harness.store.items.first(where: { $0.id == targetItem.id })).isPinned)
         XCTAssertNotEqual(viewModel.sections.first?.kind, .pinned)
@@ -554,7 +558,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testSelectionKeyboardScrollTokenAdvancesOnPinAndSelectionReplacement() throws {
+    func testSelectionKeyboardScrollTokenAdvancesOnPinAndSelectionReplacement() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -564,7 +568,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         viewModel.selectItem(text.id)
         let pinToken = viewModel.selectionKeyboardScrollToken
-        XCTAssertTrue(viewModel.performTogglePin())
+        let toggled = await viewModel.performTogglePin()
+        XCTAssertTrue(toggled)
         XCTAssertEqual(viewModel.selectionKeyboardScrollToken, pinToken + 1)
 
         viewModel.selectedFilter = .all
@@ -655,7 +660,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - Delete
 
     @MainActor
-    func testDeleteAdvancesSelectionAndUpdatesState() throws {
+    func testDeleteAdvancesSelectionAndUpdatesState() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -667,21 +672,21 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id, second.id, third.id])
 
         viewModel.selectItem(second.id)
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id, third.id])
         XCTAssertEqual(viewModel.selectedItemID, third.id)
         XCTAssertEqual(harness.store.itemCount, 2)
 
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         XCTAssertEqual(viewModel.flatItems.map(\.id), [first.id])
         XCTAssertEqual(viewModel.selectedItemID, first.id)
 
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         XCTAssertTrue(viewModel.sections.isEmpty)
         XCTAssertNil(viewModel.selectedItemID)
         XCTAssertEqual(viewModel.totalItemCount, 0)
         XCTAssertTrue(viewModel.availableActions.isEmpty)
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         XCTAssertNil(viewModel.selectedItemID)
     }
 
@@ -707,7 +712,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let unpinnedThumb = try XCTUnwrap(unpinnedImage.image?.thumbnailFilename)
         XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(pinnedBlob).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: blobsDirectory.appendingPathComponent(unpinnedBlob).path))
-        XCTAssertNotNil(viewModel.thumbnailImage(for: unpinnedImage))
+        checkNotNil(await loadThumbnail(for: unpinnedImage, in: viewModel))
         try await loadImagePreview(for: unpinnedImage, in: viewModel)
         XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
         XCTAssertEqual(viewModel.cachedImageCount, 1)
@@ -720,7 +725,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(harness.store.itemCount, 3)
 
         viewModel.requestClearHistory()
-        let removed = viewModel.confirmClearHistory()
+        let removed = await viewModel.confirmClearHistory()
         XCTAssertEqual(removed, 2)
         XCTAssertFalse(viewModel.isClearConfirmationPresented)
         XCTAssertEqual(harness.store.items.map(\.id), [pinnedImage.id])
@@ -890,12 +895,14 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertNil(emptyPlain)
         let emptyCopy = await viewModel.performCopy()
         XCTAssertNil(emptyCopy)
-        XCTAssertFalse(viewModel.performTogglePin())
+        let emptyToggle = await viewModel.performTogglePin()
+        XCTAssertFalse(emptyToggle)
         let emptyMenuAction = await viewModel.performSelectedMenuAction()
         XCTAssertFalse(emptyMenuAction)
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         viewModel.performOpenOrReveal()
-        XCTAssertEqual(viewModel.confirmClearHistory(), 0)
+        let emptyClear = await viewModel.confirmClearHistory()
+        XCTAssertEqual(emptyClear, 0)
         XCTAssertEqual(harness.writer.payloads.count, 0)
 
         _ = try recordText("Only entry", source: nil, at: date(14, 0), in: harness.store)
@@ -935,7 +942,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.cachedThumbnailCount, 0)
         XCTAssertEqual(viewModel.cachedImageCount, 0)
 
-        let firstThumbnail = try XCTUnwrap(viewModel.thumbnailImage(for: item))
+        XCTAssertNil(viewModel.thumbnailImage(for: item))
+        let firstThumbnail = try unwrapped(await loadThumbnail(for: item, in: viewModel))
         let secondThumbnail = try XCTUnwrap(viewModel.thumbnailImage(for: item))
         XCTAssertTrue(firstThumbnail === secondThumbnail)
         XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
@@ -945,9 +953,39 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(firstFull === secondFull)
         XCTAssertEqual(viewModel.cachedImageCount, 1)
 
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         XCTAssertEqual(viewModel.cachedThumbnailCount, 0)
         XCTAssertEqual(viewModel.cachedImageCount, 0)
+    }
+
+    @MainActor
+    func testThumbnailGetterIsCacheOnlyAndReleaseCancelsAndRestartsInFlightLoad() async throws {
+        let store = HistoryStore(directoryURL: try makeDirectory())
+        let item = try recordImage(width: 320, height: 240, source: nil, at: date(14, 0), in: store)
+        let cache = HistoryMediaCache(store: store)
+
+        XCTAssertNil(cache.thumbnailImage(for: item))
+        XCTAssertTrue(cache.isLoadingThumbnail(for: item.id))
+        let firstTask = try XCTUnwrap(cache.thumbnailTask(for: item.id))
+        await firstTask.value
+        XCTAssertFalse(cache.isLoadingThumbnail(for: item.id))
+        let cached = try XCTUnwrap(cache.thumbnailImage(for: item))
+        XCTAssertNil(cache.thumbnailTask(for: item.id))
+        XCTAssertTrue(cache.thumbnailImage(for: item) === cached)
+
+        cache.clearAll()
+        XCTAssertNil(cache.thumbnailImage(for: item))
+        let cancelledTask = try XCTUnwrap(cache.thumbnailTask(for: item.id))
+        cache.releaseLargeImages()
+        XCTAssertFalse(cache.isLoadingThumbnail(for: item.id))
+        await cancelledTask.value
+        XCTAssertNil(cache.thumbnailImage(for: item))
+
+        XCTAssertNil(cache.thumbnailImage(for: item))
+        let resumedTask = try XCTUnwrap(cache.thumbnailTask(for: item.id))
+        await resumedTask.value
+        XCTAssertNotNil(cache.thumbnailImage(for: item))
+        XCTAssertFalse(cache.isLoadingThumbnail(for: item.id))
     }
 
     @MainActor
@@ -1086,7 +1124,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testUnpinningExpiredItemUsesConfigProviderAndDeletesBlobs() throws {
+    func testUnpinningExpiredItemUsesConfigProviderAndDeletesBlobs() async throws {
         let directory = try makeDirectory()
         var sevenDayConfig = BuferConfig.default
         sevenDayConfig.historyLimit = .items100
@@ -1110,7 +1148,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
         viewModel.selectItem(image.id)
 
-        XCTAssertTrue(viewModel.performTogglePin())
+        let unpinnedExpired = await viewModel.performTogglePin()
+        XCTAssertTrue(unpinnedExpired)
 
         XCTAssertTrue(harness.store.items.isEmpty)
         XCTAssertNotNil(image.image?.blobFilename)
@@ -1127,8 +1166,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let second = try recordImage(width: 24, height: 24, source: nil, at: date(13, 0), in: harness.store)
         viewModel.reloadItems()
 
-        XCTAssertNotNil(viewModel.thumbnailImage(for: first))
-        XCTAssertNotNil(viewModel.thumbnailImage(for: second))
+        checkNotNil(await loadThumbnail(for: first, in: viewModel))
+        checkNotNil(await loadThumbnail(for: second, in: viewModel))
         try await loadImagePreview(for: first, in: viewModel)
         try await loadImagePreview(for: second, in: viewModel)
         XCTAssertEqual(viewModel.cachedThumbnailCount, 2)
@@ -1189,20 +1228,27 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         var publishedCount = 0
         cache.onImagePreviewLoaded = { publishedCount += 1 }
 
+        XCTAssertNil(cache.thumbnailImage(for: item))
+        let thumbnailTask = try XCTUnwrap(cache.thumbnailTask(for: item.id))
+        XCTAssertNil(cache.imagePreview(for: item))
+        let task = try XCTUnwrap(cache.imagePreviewTask(for: item.id))
+        await thumbnailTask.value
+        XCTAssertEqual(publishedCount, 1)
+        XCTAssertEqual(cache.cachedThumbnailCount, 1)
+
         let fallback = try XCTUnwrap(cache.imagePreview(for: item))
         XCTAssertTrue(fallback.isThumbnailFallback)
         XCTAssertTrue(fallback.image === cache.thumbnailImage(for: item))
         XCTAssertEqual(fallback.displaySize, CGSize(width: 2000, height: 1000))
         XCTAssertEqual(cache.cachedImageCount, 0)
-        XCTAssertEqual(publishedCount, 0)
+        XCTAssertEqual(publishedCount, 1)
 
-        let task = try XCTUnwrap(cache.imagePreviewTask(for: item.id))
         XCTAssertTrue(try XCTUnwrap(cache.imagePreview(for: item)).isThumbnailFallback)
         decoder.open()
         await task.value
 
         XCTAssertEqual(decoder.ranOnMainThread, [false])
-        XCTAssertEqual(publishedCount, 1)
+        XCTAssertEqual(publishedCount, 2)
         XCTAssertNil(cache.imagePreviewTask(for: item.id))
         let loaded = try XCTUnwrap(cache.imagePreview(for: item))
         XCTAssertFalse(loaded.isThumbnailFallback)
@@ -1264,6 +1310,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let loadedRetina = try XCTUnwrap(liveCache.imagePreview(for: retinaItem))
         XCTAssertEqual(loadedRetina.displaySize.width, 24, accuracy: 0.05)
         XCTAssertEqual(loadedRetina.displaySize.height, 10, accuracy: 0.05)
+        checkNotNil(await loadThumbnail(liveCache, for: retinaItem))
 
         liveCache.releaseLargeImages()
         let fallbackRetina = try XCTUnwrap(liveCache.imagePreview(for: retinaItem))
@@ -1288,6 +1335,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         for interruption in interruptions {
             let decoder = GatedPreviewDecoder()
             let cache = HistoryMediaCache(store: store, previewDecoder: decoder.decode)
+            checkNotNil(await loadThumbnail(cache, for: item), interruption.name)
             var publishedCount = 0
             cache.onImagePreviewLoaded = { publishedCount += 1 }
             XCTAssertNotNil(cache.imagePreview(for: item), interruption.name)
@@ -1315,6 +1363,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let blob = try Data(contentsOf: blobURL)
         try FileManager.default.removeItem(at: blobURL)
 
+        checkNotNil(await loadThumbnail(for: item, in: viewModel))
         XCTAssertNotNil(viewModel.imagePreview(for: item))
         await viewModel.imagePreviewTask(for: item.id)?.value
         XCTAssertNil(viewModel.imagePreview(for: item))
@@ -1334,6 +1383,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedItemID, first.id)
 
         // Selection moves away: the stale decode is dropped and views are told to ask again.
+        checkNotNil(await loadThumbnail(for: first, in: viewModel))
         XCTAssertNotNil(viewModel.imagePreview(for: first))
         let staleTask = try XCTUnwrap(viewModel.imagePreviewTask(for: first.id))
         let revisionBeforeMove = viewModel.imagePreviewRevision
@@ -1355,6 +1405,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.imagePreview(for: second)?.isThumbnailFallback, false)
 
         // Hiding stays silent; showing the panel again requests the interrupted preview once.
+        checkNotNil(await loadThumbnail(for: second, in: viewModel))
         viewModel.releaseFullImageCache()
         viewModel.resumeInterruptedImagePreview()
         XCTAssertNotNil(viewModel.imagePreview(for: second))
@@ -1371,7 +1422,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testThumbnailAndFaviconCachesRespectCountCostBoundsAndPrune() throws {
+    func testThumbnailAndFaviconCachesRespectCountCostBoundsAndPrune() async throws {
         let directory = try makeDirectory()
         let store = HistoryStore(directoryURL: directory)
 
@@ -1414,13 +1465,13 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             linkFaviconTotalCostLimit: 2 * 1024 * 1024
         )
         for image in images {
-            XCTAssertNotNil(countBounded.thumbnailImage(for: image))
+            checkNotNil(await loadThumbnail(countBounded, for: image))
         }
         XCTAssertGreaterThan(countBounded.cachedThumbnailCount, 0)
         XCTAssertLessThanOrEqual(countBounded.cachedThumbnailCount, 3)
 
         for link in links {
-            XCTAssertNotNil(countBounded.linkFavicon(for: link))
+            checkNotNil(await loadLinkFavicon(countBounded, for: link))
         }
         XCTAssertGreaterThan(countBounded.cachedFaviconCount, 0)
         XCTAssertLessThanOrEqual(countBounded.cachedFaviconCount, 2)
@@ -1434,28 +1485,28 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             linkFaviconTotalCostLimit: 36_000
         )
         for image in images {
-            XCTAssertNotNil(costBounded.thumbnailImage(for: image))
+            checkNotNil(await loadThumbnail(costBounded, for: image))
         }
         XCTAssertGreaterThan(costBounded.cachedThumbnailCount, 0)
         XCTAssertLessThanOrEqual(costBounded.cachedThumbnailCount, 1)
 
         for link in links {
-            XCTAssertNotNil(costBounded.linkFavicon(for: link))
+            checkNotNil(await loadLinkFavicon(costBounded, for: link))
         }
         XCTAssertGreaterThan(costBounded.cachedFaviconCount, 0)
         XCTAssertLessThanOrEqual(costBounded.cachedFaviconCount, 2)
 
         let cache = HistoryMediaCache(store: store)
-        let keptThumb = try XCTUnwrap(cache.thumbnailImage(for: images[0]))
-        XCTAssertNotNil(cache.thumbnailImage(for: images[1]))
-        let keptFavicon = try XCTUnwrap(cache.linkFavicon(for: links[0]))
-        XCTAssertNotNil(cache.linkFavicon(for: links[1]))
+        let keptThumb = try unwrapped(await loadThumbnail(cache, for: images[0]))
+        checkNotNil(await loadThumbnail(cache, for: images[1]))
+        let keptFavicon = try unwrapped(await loadLinkFavicon(cache, for: links[0]))
+        checkNotNil(await loadLinkFavicon(cache, for: links[1]))
         XCTAssertEqual(cache.cachedThumbnailCount, 2)
         XCTAssertEqual(cache.cachedFaviconCount, 2)
 
         cache.invalidateLinkMetadata(for: links[1].id)
         XCTAssertEqual(cache.cachedFaviconCount, 1)
-        XCTAssertNotNil(cache.linkFavicon(for: links[1]))
+        checkNotNil(await loadLinkFavicon(cache, for: links[1]))
         XCTAssertEqual(cache.cachedFaviconCount, 2)
 
         cache.prune(keeping: [images[0], links[0]])
@@ -1470,7 +1521,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testMissingThumbnailFallsBackToDownsampledImageAndRejectsPixelBombs() throws {
+    func testMissingThumbnailFallsBackToDownsampledImageAndRejectsPixelBombs() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -1499,7 +1550,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             XCTAssertNil(harness.store.readThumbnailData(for: item))
         }
 
-        let downsampled = try XCTUnwrap(viewModel.thumbnailImage(for: largeItem))
+        let downsampled = try unwrapped(await loadThumbnail(for: largeItem, in: viewModel))
         XCTAssertLessThanOrEqual(downsampled.size.width, CGFloat(HistoryMediaCache.fallbackThumbnailMaxPixelSize))
         XCTAssertLessThanOrEqual(downsampled.size.height, CGFloat(HistoryMediaCache.fallbackThumbnailMaxPixelSize))
         XCTAssertEqual(downsampled.size.width, 64)
@@ -1511,7 +1562,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(viewModel.thumbnailImage(for: largeItem) === downsampled)
         XCTAssertEqual(viewModel.cachedThumbnailCount, 1)
 
-        let smallFallback = try XCTUnwrap(viewModel.thumbnailImage(for: smallItem))
+        let smallFallback = try unwrapped(await loadThumbnail(for: smallItem, in: viewModel))
         XCTAssertEqual(smallFallback.size.width, 24)
         XCTAssertEqual(smallFallback.size.height, 16)
 
@@ -1521,7 +1572,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             bombPNG,
             to: blobsDirectory.appendingPathComponent(bombBlobName)
         )
-        XCTAssertNil(viewModel.thumbnailImage(for: bombItem))
+        checkNil(await loadThumbnail(for: bombItem, in: viewModel))
     }
 
     private func makePixelBombHeaderPNG(width: UInt32, height: UInt32) -> Data {
@@ -1572,7 +1623,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testActionShortcutsExecuteWhileActionsMenuIsOpenAndCloseIt() throws {
+    func testActionShortcutsExecuteWhileActionsMenuIsOpenAndCloseIt() async throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
@@ -1586,12 +1637,14 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.toggleActionsMenu()
         XCTAssertTrue(viewModel.isActionsMenuOpen)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 35, modifiers: [.command, .shift]))
+        await controller.waitForPendingHistoryAction()
         XCTAssertFalse(viewModel.isActionsMenuOpen)
         let pinned = try XCTUnwrap(harness.store.items.first(where: { $0.id == item.id }))
         XCTAssertTrue(pinned.isPinned)
 
         viewModel.toggleActionsMenu()
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 7, modifiers: .control))
+        await controller.waitForPendingHistoryAction()
         XCTAssertFalse(viewModel.isActionsMenuOpen)
         XCTAssertNil(harness.store.items.first(where: { $0.id == item.id }))
 
@@ -1848,7 +1901,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(viewModel.isRenameOverlayPresented)
         XCTAssertTrue(viewModel.suppressesAutoDismiss)
         viewModel.renameDraft = "Deploy Checklist"
-        XCTAssertTrue(viewModel.confirmRename())
+        let renamed = await viewModel.confirmRename()
+        XCTAssertTrue(renamed)
         XCTAssertFalse(viewModel.isRenameOverlayPresented)
         XCTAssertEqual(viewModel.selectedItem?.customTitle, "Deploy Checklist")
         viewModel.searchQuery = "Checklist"
@@ -1859,7 +1913,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.beginEditContent()
         XCTAssertTrue(viewModel.isEditOverlayPresented)
         viewModel.editDraft = "Updated body text"
-        XCTAssertTrue(viewModel.confirmEditContent())
+        let edited = await viewModel.confirmEditContent()
+        XCTAssertTrue(edited)
         XCTAssertEqual(viewModel.selectedItem?.plainText, "Updated body text")
         XCTAssertEqual(viewModel.selectedItem?.customTitle, "Deploy Checklist")
 
@@ -2021,8 +2076,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(updated.linkMetadata?.pageTitle, "Example Title")
         XCTAssertEqual(updated.linkMetadata?.metadataVersion, LinkPreviewMetadata.currentVersion)
         XCTAssertFalse(updated.linkMetadata?.needsRefresh ?? true)
-        XCTAssertNotNil(viewModel.linkPreviewImage(for: updated))
-        XCTAssertNotNil(viewModel.linkFavicon(for: updated))
+        checkNotNil(await loadLinkPreviewImage(for: updated, in: viewModel))
+        checkNotNil(await loadLinkFavicon(for: updated, in: viewModel))
 
         let legacyJSON = Data(#"{"pageTitle":"Old","fetchedAt":0}"#.utf8)
         let decodedLegacy = try JSONDecoder().decode(LinkPreviewMetadata.self, from: legacyJSON)
@@ -2089,7 +2144,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.requestDeleteRecent()
         XCTAssertTrue(viewModel.isDeleteRecentPresented)
         XCTAssertTrue(viewModel.suppressesAutoDismiss)
-        let removedRecent = viewModel.confirmSelectedDeleteRecent()
+        let removedRecent = await viewModel.confirmSelectedDeleteRecent()
         XCTAssertEqual(removedRecent, 2)
         XCTAssertFalse(viewModel.isDeleteRecentPresented)
         XCTAssertEqual(viewModel.flatItems.map(\.id), [older.id])
@@ -2182,7 +2237,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testOverlayMutualExclusionPinnedRenameEditAndOKLCHSearch() throws {
+    func testOverlayMutualExclusionPinnedRenameEditAndOKLCHSearch() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -2212,7 +2267,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.activeOverlay, .rename)
         viewModel.renameDraft = "Pinned Name"
         viewModel.selectItem(second.id)
-        XCTAssertTrue(viewModel.confirmRename())
+        let overlayRenamed = await viewModel.confirmRename()
+        XCTAssertTrue(overlayRenamed)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.customTitle, "Pinned Name")
         XCTAssertNil(harness.store.items.first(where: { $0.id == second.id })?.customTitle)
 
@@ -2220,7 +2276,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.beginEditContent()
         viewModel.editDraft = "Edited First"
         viewModel.selectItem(second.id)
-        XCTAssertTrue(viewModel.confirmEditContent())
+        let overlayEdited = await viewModel.confirmEditContent()
+        XCTAssertTrue(overlayEdited)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.plainText, "Edited First")
         XCTAssertEqual(harness.store.items.first(where: { $0.id == second.id })?.plainText, "Second entry")
     }
@@ -2242,7 +2299,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.selectItem(link.id)
         viewModel.beginEditContent()
         viewModel.editDraft = "https://example.com/new"
-        XCTAssertTrue(viewModel.confirmEditContent())
+        let editedLink = await viewModel.confirmEditContent()
+        XCTAssertTrue(editedLink)
 
         gatedFetcher.complete(url: "https://example.com/old", title: "Stale Old Title")
         await gatedFetcher.waitForStart(url: "https://example.com/new")
@@ -2252,6 +2310,38 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let updated = try XCTUnwrap(harness.store.items.first(where: { $0.id == link.id }))
         XCTAssertEqual(updated.urlString, "https://example.com/new")
         XCTAssertEqual(updated.linkMetadata?.pageTitle, "Fresh New Title")
+    }
+
+    @MainActor
+    func testEditContentDeduplicationKeepsSurvivingEntrySelected() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        let sharedURL = "https://example.com/shared"
+
+        let canonical = try recordLink(sharedURL, source: nil, at: date(14, 0), in: harness.store)
+        _ = try harness.store.togglePin(id: canonical.id, now: date(14, 1))
+        let edited = try recordText(
+            "draft text",
+            source: ClipboardSourceApp(bundleIdentifier: "com.example.edited", name: "Edited"),
+            at: date(14, 2),
+            in: harness.store
+        )
+        _ = try harness.store.togglePin(id: edited.id, now: date(14, 3))
+        _ = try harness.store.rename(id: edited.id, customTitle: "Edited Title")
+
+        viewModel.reloadItems()
+        viewModel.selectItem(edited.id)
+        viewModel.beginEditContent()
+        viewModel.editDraft = sharedURL
+        let saved = await viewModel.confirmEditContent()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(viewModel.isEditOverlayPresented)
+        XCTAssertEqual(viewModel.flatItems.map(\.id), [canonical.id])
+        XCTAssertEqual(viewModel.selectedItem?.id, canonical.id)
+        XCTAssertEqual(viewModel.selectedItem?.customTitle, "Edited Title")
+        XCTAssertTrue(viewModel.selectedItem?.isPinned ?? false)
+        XCTAssertNil(harness.store.items.first(where: { $0.id == edited.id }))
     }
 
     @MainActor
@@ -2413,7 +2503,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(extractor.ocrCallCount, 1)
 
         viewModel.selectItem(first.id)
-        viewModel.performDeleteSelected()
+        await viewModel.performDeleteSelected()
         let reRecorded = try recordImage(width: 40, height: 24, source: nil, at: date(14, 1), in: harness.store)
         XCTAssertEqual(reRecorded.contentHash, first.contentHash)
         viewModel.reloadItems()
@@ -2740,7 +2830,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testConfirmClearHistoryPurgesPreviewDirectoryFiles() throws {
+    func testConfirmClearHistoryPurgesPreviewDirectoryFiles() async throws {
         let directory = try makeDirectory()
         let previewDirectory = directory.appendingPathComponent("bufer-preview", isDirectory: true)
         try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
@@ -2759,7 +2849,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = try recordText("Clear me", source: nil, at: date(14, 0), in: harness.store)
         viewModel.reloadItems()
 
-        XCTAssertEqual(viewModel.confirmClearHistory(), 1)
+        let clearedConfirm = await viewModel.confirmClearHistory()
+        XCTAssertEqual(clearedConfirm, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: recentPreview.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: stalePreview.path))
     }
@@ -3254,7 +3345,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testConfirmRenameAndEditPreserveOverlayAndDraftOnStorageErrorAndOversizedText() throws {
+    func testConfirmRenameAndEditPreserveOverlayAndDraftOnStorageErrorAndOversizedText() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -3278,7 +3369,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.editDraft = oversizedDraft
         let focusBeforeOversized = viewModel.searchFocusRequestID
 
-        XCTAssertFalse(viewModel.confirmEditContent())
+        let editRejected1 = await viewModel.confirmEditContent()
+        XCTAssertFalse(editRejected1)
         XCTAssertEqual(viewModel.activeOverlay, .editContent)
         XCTAssertEqual(viewModel.editDraft, oversizedDraft)
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeOversized)
@@ -3291,7 +3383,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         try replaceHistoryFileWithDirectoryToFailWrites(at: historyURL)
 
         viewModel.editDraft = "Edited draft awaiting disk"
-        XCTAssertFalse(viewModel.confirmEditContent())
+        let editRejected2 = await viewModel.confirmEditContent()
+        XCTAssertFalse(editRejected2)
         XCTAssertEqual(viewModel.activeOverlay, .editContent)
         XCTAssertEqual(viewModel.editDraft, "Edited draft awaiting disk")
         XCTAssertEqual(
@@ -3300,7 +3393,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
 
         try FileManager.default.removeItem(at: historyURL)
-        XCTAssertTrue(viewModel.confirmEditContent())
+        let editAccepted = await viewModel.confirmEditContent()
+        XCTAssertTrue(editAccepted)
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.selectedItem?.plainText, "Edited draft awaiting disk")
 
@@ -3309,7 +3403,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         try replaceHistoryFileWithDirectoryToFailWrites(at: historyURL)
         let focusBeforeFailedRename = viewModel.searchFocusRequestID
 
-        XCTAssertFalse(viewModel.confirmRename())
+        let renameRejected = await viewModel.confirmRename()
+        XCTAssertFalse(renameRejected)
         XCTAssertEqual(viewModel.activeOverlay, .rename)
         XCTAssertEqual(viewModel.renameDraft, "Unsaved Title Draft")
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeFailedRename)
@@ -3319,7 +3414,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         )
 
         try FileManager.default.removeItem(at: historyURL)
-        XCTAssertTrue(viewModel.confirmRename())
+        let renameAccepted = await viewModel.confirmRename()
+        XCTAssertTrue(renameAccepted)
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(viewModel.selectedItem?.customTitle, "Unsaved Title Draft")
         XCTAssertEqual(viewModel.searchFocusRequestID, focusBeforeFailedRename + 1)
@@ -3368,7 +3464,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testDeleteRecentKeyboardTokenDisabledWindowsAndCountBanner() throws {
+    func testDeleteRecentKeyboardTokenDisabledWindowsAndCountBanner() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
@@ -3402,7 +3498,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
         XCTAssertEqual(viewModel.deleteRecentKeyboardScrollToken, tokenBefore + 3)
 
-        let removedOne = viewModel.confirmSelectedDeleteRecent()
+        let removedOne = await viewModel.confirmSelectedDeleteRecent()
         XCTAssertEqual(removedOne, 1)
         XCTAssertNil(viewModel.activeOverlay)
         XCTAssertEqual(
@@ -3416,7 +3512,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
         viewModel.clearStatusBanner()
         viewModel.requestDeleteRecent()
-        let removedTwo = viewModel.confirmDeleteRecent(.twentyFourHours)
+        let removedTwo = await viewModel.confirmDeleteRecent(.twentyFourHours)
         XCTAssertEqual(removedTwo, 2)
         XCTAssertEqual(
             viewModel.statusBannerMessage,
@@ -3427,7 +3523,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.clearStatusBanner()
         viewModel.requestDeleteRecent()
         XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
-        XCTAssertEqual(viewModel.confirmSelectedDeleteRecent(), 0)
+        let removedNone = await viewModel.confirmSelectedDeleteRecent()
+        XCTAssertEqual(removedNone, 0)
         XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
         XCTAssertNil(viewModel.statusBannerMessage)
         viewModel.cancelDeleteRecent()
@@ -4462,7 +4559,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testRenameAcceptsCommandReturnAndSuppressesRepeat() throws {
+    func testRenameAcceptsCommandReturnAndSuppressesRepeat() async throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
@@ -4480,6 +4577,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(vm.isRenameOverlayPresented)
 
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command))
+        await controller.waitForPendingHistoryAction()
         XCTAssertFalse(vm.isRenameOverlayPresented)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == item.id })?.customTitle, "Shortcut Title")
     }
@@ -4537,7 +4635,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     // MARK: - ClipboardPanelController keyboard, IME, and overlay state machine regression tests
 
     @MainActor
-    func testPanelControllerKeyboardOverlaysIMEMarkedTextAndShareDismissal() throws {
+    func testPanelControllerKeyboardOverlaysIMEMarkedTextAndShareDismissal() async throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
@@ -4566,6 +4664,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
         XCTAssertEqual(vm.activeOverlay, .rename)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        await controller.waitForPendingHistoryAction()
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == recent.id })?.customTitle, "Custom Recent")
 
@@ -4577,6 +4676,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command, isRepeat: true))
         XCTAssertEqual(vm.activeOverlay, .editContent)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: .command))
+        await controller.waitForPendingHistoryAction()
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(harness.store.items.first(where: { $0.id == recent.id })?.plainText, "Edited Recent\nLine 2")
 
@@ -4603,6 +4703,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
         XCTAssertEqual(vm.activeOverlay, .deleteRecent)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        await controller.waitForPendingHistoryAction()
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(Set(harness.store.items.map(\.id)), Set([pinned.id, older.id]))
 
@@ -4612,6 +4713,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: true))
         XCTAssertEqual(vm.activeOverlay, .clearConfirmation)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        await controller.waitForPendingHistoryAction()
         XCTAssertNil(vm.activeOverlay)
         XCTAssertEqual(harness.store.items.map(\.id), [pinned.id])
 
@@ -4956,7 +5058,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    func testUnpinUnderDegradedConfigKeepsOldUnpinnedHistory() throws {
+    func testUnpinUnderDegradedConfigKeepsOldUnpinnedHistory() async throws {
         let harness = try makeHarness(
             directory: try makeDirectory(),
             configProvider: { BuferConfigStore.degradedDefault }
@@ -4977,7 +5079,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.reloadItems()
         viewModel.selectItem(pinned.id)
 
-        XCTAssertTrue(viewModel.performTogglePin())
+        let degradedToggle = await viewModel.performTogglePin()
+        XCTAssertTrue(degradedToggle)
         XCTAssertEqual(harness.store.items.count, 3)
         XCTAssertEqual(harness.store.unpinnedItemCount, 3)
     }
@@ -5022,28 +5125,28 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.releaseFullImageCache()
         let removedText = await loadFileTextPreview(for: recopied, in: viewModel)
         XCTAssertNil(removedText)
-        XCTAssertNil(viewModel.fileIcon(for: recopied))
+        checkNil(await loadFileIcon(for: recopied, in: viewModel))
 
         try Data("restored".utf8).write(to: fileURL)
         viewModel.releaseFullImageCache()
         let restoredText = await loadFileTextPreview(for: recopied, in: viewModel)
         XCTAssertEqual(restoredText, "restored")
-        XCTAssertNotNil(viewModel.fileIcon(for: recopied))
+        checkNotNil(await loadFileIcon(for: recopied, in: viewModel))
     }
 
     @MainActor
-    func testReleaseFullImageCacheDropsCachedFileIcons() throws {
+    func testReleaseFullImageCacheDropsCachedFileIcons() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory)
         let viewModel = harness.viewModel
         let fileURL = directory.appendingPathComponent("cached-icon.txt")
         let item = try recordFile(named: "cached-icon.txt", in: directory, at: date(14, 0), store: harness.store)
 
-        XCTAssertNotNil(viewModel.fileIcon(for: item))
+        checkNotNil(await loadFileIcon(for: item, in: viewModel))
         try FileManager.default.removeItem(at: fileURL)
         viewModel.releaseFullImageCache()
 
-        XCTAssertNil(viewModel.fileIcon(for: item))
+        checkNil(await loadFileIcon(for: item, in: viewModel))
     }
 
     @MainActor
@@ -5502,12 +5605,109 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         for item: ClipboardItem,
         in viewModel: HistoryViewModel
     ) async throws -> NSImage {
-        let initial = try XCTUnwrap(viewModel.imagePreview(for: item))
-        XCTAssertTrue(initial.isThumbnailFallback)
-        await viewModel.imagePreviewTask(for: item.id)?.value
+        if viewModel.imagePreview(for: item)?.isThumbnailFallback != false {
+            await viewModel.imagePreviewTask(for: item.id)?.value
+        }
         let loaded = try XCTUnwrap(viewModel.imagePreview(for: item))
         XCTAssertFalse(loaded.isThumbnailFallback)
         return loaded.image
+    }
+
+    private func unwrapped<T>(
+        _ value: T?,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> T {
+        try XCTUnwrap(value, file: file, line: line)
+    }
+
+    private func checkNotNil<T>(
+        _ value: T?,
+        _ message: String = "",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertNotNil(value, message, file: file, line: line)
+    }
+
+    private func checkNil<T>(
+        _ value: T?,
+        _ message: String = "",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertNil(value, message, file: file, line: line)
+    }
+
+    @MainActor
+    private func loadThumbnail(
+        for item: ClipboardItem,
+        in viewModel: HistoryViewModel
+    ) async -> NSImage? {
+        if let cached = viewModel.thumbnailImage(for: item) { return cached }
+        await viewModel.thumbnailTask(for: item.id)?.value
+        return viewModel.thumbnailImage(for: item)
+    }
+
+    @MainActor
+    private func loadLinkPreviewImage(
+        for item: ClipboardItem,
+        in viewModel: HistoryViewModel
+    ) async -> NSImage? {
+        if let cached = viewModel.linkPreviewImage(for: item) { return cached }
+        await viewModel.linkPreviewImageTask(for: item.id)?.value
+        return viewModel.linkPreviewImage(for: item)
+    }
+
+    @MainActor
+    private func loadLinkFavicon(
+        for item: ClipboardItem,
+        in viewModel: HistoryViewModel
+    ) async -> NSImage? {
+        if let cached = viewModel.linkFavicon(for: item) { return cached }
+        await viewModel.linkFaviconTask(for: item.id)?.value
+        return viewModel.linkFavicon(for: item)
+    }
+
+    @MainActor
+    private func loadFileIcon(
+        for item: ClipboardItem,
+        in viewModel: HistoryViewModel
+    ) async -> NSImage? {
+        if let cached = viewModel.fileIcon(for: item) { return cached }
+        guard let path = item.files.first?.path else { return nil }
+        await viewModel.fileIconTask(forPath: path)?.value
+        return viewModel.fileIcon(for: item)
+    }
+
+    @MainActor
+    private func loadThumbnail(
+        _ cache: HistoryMediaCache,
+        for item: ClipboardItem
+    ) async -> NSImage? {
+        if let cached = cache.thumbnailImage(for: item) { return cached }
+        await cache.thumbnailTask(for: item.id)?.value
+        return cache.thumbnailImage(for: item)
+    }
+
+    @MainActor
+    private func loadLinkPreviewImage(
+        _ cache: HistoryMediaCache,
+        for item: ClipboardItem
+    ) async -> NSImage? {
+        if let cached = cache.linkPreviewImage(for: item) { return cached }
+        await cache.linkPreviewImageTask(for: item.id)?.value
+        return cache.linkPreviewImage(for: item)
+    }
+
+    @MainActor
+    private func loadLinkFavicon(
+        _ cache: HistoryMediaCache,
+        for item: ClipboardItem
+    ) async -> NSImage? {
+        if let cached = cache.linkFavicon(for: item) { return cached }
+        await cache.linkFaviconTask(for: item.id)?.value
+        return cache.linkFavicon(for: item)
     }
 
     @MainActor

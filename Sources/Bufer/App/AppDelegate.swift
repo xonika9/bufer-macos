@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updaterStartupID: UUID?
     private var hasRepliedToTermination = false
     private(set) var isTerminating = false
+    private var pendingContextClearHistoryTask: Task<Void, Never>?
     private(set) var terminationTask: Task<Void, Never>?
     private(set) var maintenanceTimer: Timer?
     private(set) var maintenanceTask: Task<Void, Never>?
@@ -793,10 +794,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             confirmed = alert.runModal() == .alertFirstButtonReturn
         }
         guard confirmed else { return }
-        _ = settings.clearUnpinnedHistory()
-        if settings.configErrorMessage != nil {
-            showSettings()
+        pendingContextClearHistoryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await settings.clearUnpinnedHistory()
+            if settings.configErrorMessage != nil {
+                showSettings()
+            }
         }
+    }
+
+    func waitForPendingContextClearHistory() async {
+        await pendingContextClearHistoryTask?.value
     }
 
     func makeClearHistoryAlert() -> NSAlert {

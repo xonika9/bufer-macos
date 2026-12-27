@@ -328,7 +328,7 @@ final class SettingsViewModel {
 
     // MARK: - History and storage
 
-    func setHistoryLimit(_ option: HistoryLimitOption) {
+    func setHistoryLimit(_ option: HistoryLimitOption) async {
         guard option != historyLimit else {
             return
         }
@@ -338,10 +338,10 @@ final class SettingsViewModel {
             return
         }
         monitor.config = config
-        applyRetentionToHistory()
+        await applyRetentionToHistory()
     }
 
-    func setRetentionPeriod(_ option: RetentionPeriodOption) {
+    func setRetentionPeriod(_ option: RetentionPeriodOption) async {
         guard option != retentionPeriod else {
             return
         }
@@ -351,13 +351,13 @@ final class SettingsViewModel {
             return
         }
         monitor.config = config
-        applyRetentionToHistory()
+        await applyRetentionToHistory()
     }
 
-    private func applyRetentionToHistory() {
+    private func applyRetentionToHistory() async {
         let removed: Int
         do {
-            removed = try historyStore.applyRetention(config: config)
+            removed = try await historyStore.applyRetentionAsync(config: config)
         } catch {
             refreshHistoryStatus()
             configErrorMessage = appLocalized(
@@ -373,10 +373,10 @@ final class SettingsViewModel {
     }
 
     @discardableResult
-    func clearUnpinnedHistory() -> Int {
+    func clearUnpinnedHistory() async -> Int {
         let removed: Int
         do {
-            removed = try historyStore.clearUnpinned()
+            removed = try await historyStore.clearUnpinnedAsync()
         } catch {
             refreshHistoryStatus()
             configErrorMessage = appLocalized(

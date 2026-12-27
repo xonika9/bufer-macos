@@ -118,7 +118,7 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(resumedItems[2].title, "Pause Tracking")
     }
 
-    func testClearHistoryAlertAndConfirmedMenuActionPreservesPinnedEntries() throws {
+    func testClearHistoryAlertAndConfirmedMenuActionPreservesPinnedEntries() async throws {
         let context = try makeContext()
         defer { cleanUp(context) }
         let delegate = context.delegate
@@ -154,12 +154,13 @@ final class AppDelegateTests: XCTestCase {
 
         context.confirmationBox.result = true
         delegate.contextClearHistory()
+        await delegate.waitForPendingContextClearHistory()
         XCTAssertEqual(context.confirmationBox.confirmCount, 2)
         XCTAssertEqual(context.historyStore.items.map(\.id), [pinned.id])
         XCTAssertEqual(delegate.historyViewModel.totalItemCount, 1)
     }
 
-    func testContextClearHistoryFailureOpensSettingsPopover() throws {
+    func testContextClearHistoryFailureOpensSettingsPopover() async throws {
         let context = try makeContext()
         defer { cleanUp(context) }
         let delegate = context.delegate
@@ -175,6 +176,7 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertFalse(delegate.panelController.isVisible)
         context.confirmationBox.result = true
         delegate.contextClearHistory()
+        await delegate.waitForPendingContextClearHistory()
 
         XCTAssertNotNil(delegate.settings.configErrorMessage)
         XCTAssertTrue(delegate.panelController.isVisible)
@@ -741,7 +743,7 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(delegate.historyViewModel.totalItemCount, 0)
     }
 
-    func testMonitorAndHistoryClearCallbacksReloadHistoryViewModel() throws {
+    func testMonitorAndHistoryClearCallbacksReloadHistoryViewModel() async throws {
         let context = try makeContext()
         defer { cleanUp(context) }
         let delegate = context.delegate
@@ -755,7 +757,8 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(delegate.historyViewModel.totalItemCount, 1)
         XCTAssertEqual(delegate.historyViewModel.flatItems.map(\.plainText), ["observed"])
 
-        XCTAssertEqual(delegate.settings.clearUnpinnedHistory(), 1)
+        let cleared = await delegate.settings.clearUnpinnedHistory()
+        XCTAssertEqual(cleared, 1)
         XCTAssertEqual(delegate.historyViewModel.totalItemCount, 0)
         XCTAssertTrue(delegate.historyViewModel.sections.isEmpty)
     }
@@ -1104,7 +1107,7 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: targetFile.path))
     }
 
-    func testClearHistoryPurgesAllPreviewFiles() throws {
+    func testClearHistoryPurgesAllPreviewFiles() async throws {
         let context = try makeContext()
         defer { cleanUp(context) }
 
@@ -1120,6 +1123,7 @@ final class AppDelegateTests: XCTestCase {
         )
         context.confirmationBox.result = true
         context.delegate.contextClearHistory()
+        await context.delegate.waitForPendingContextClearHistory()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: staleFile.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: recentFile.path))
@@ -1353,7 +1357,7 @@ final class AppDelegateTests: XCTestCase {
         _ = await context.delegate.runMaintenance()
         XCTAssertEqual(directoryEntryNames(at: context.previewDirectory), ["recent.png"])
 
-        context.delegate.settings.clearUnpinnedHistory()
+        _ = await context.delegate.settings.clearUnpinnedHistory()
         XCTAssertEqual(directoryEntryNames(at: context.previewDirectory), [])
     }
 
