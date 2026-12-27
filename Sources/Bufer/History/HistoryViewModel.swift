@@ -346,6 +346,7 @@ final class HistoryViewModel {
     private var editingItemID: UUID?
     private(set) var editingItemIsFormattedText = false
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingStorageErrorBannerOnNextPresentation = false
     @ObservationIgnored private var suppressesFilterReload = false
     @ObservationIgnored private var suppressesSelectionLinkFetch = false
     @ObservationIgnored private var suppressesOverlayFocusRestore = false
@@ -700,6 +701,10 @@ final class HistoryViewModel {
         refreshAccessibility()
         dismissOverlays()
         clearStatusBanner()
+        if pendingStorageErrorBannerOnNextPresentation {
+            pendingStorageErrorBannerOnNextPresentation = false
+            showStorageErrorBanner()
+        }
         suppressesFilterReload = true
         if selectedFilter != .all {
             selectedFilter = .all
@@ -1174,11 +1179,18 @@ final class HistoryViewModel {
 
     // MARK: - Action execution
 
-    private func promoteItemAfterClipboardWrite(id: UUID, scrollToSelection: Bool) -> Bool {
+    private func promoteItemAfterClipboardWrite(
+        id: UUID,
+        scrollToSelection: Bool,
+        hidesPanel: Bool
+    ) -> Bool {
         let promoted: ClipboardItem?
         do {
             promoted = try store.markCopied(id: id, now: now())
         } catch {
+            if hidesPanel {
+                pendingStorageErrorBannerOnNextPresentation = true
+            }
             showStorageErrorBanner()
             return true
         }
@@ -1202,6 +1214,7 @@ final class HistoryViewModel {
         of item: ClipboardItem,
         checksMissingFiles: Bool = false,
         scrollToSelection: Bool = false,
+        hidesPanel: Bool = true,
         using write: @MainActor (
             ClipboardItem,
             TargetApplication?,
@@ -1219,7 +1232,8 @@ final class HistoryViewModel {
         if didWriteToPasteboard {
             showedStorageError = promoteItemAfterClipboardWrite(
                 id: item.id,
-                scrollToSelection: scrollToSelection
+                scrollToSelection: scrollToSelection,
+                hidesPanel: hidesPanel
             )
         }
         if outcome == .failed {
@@ -1249,6 +1263,7 @@ final class HistoryViewModel {
             of: item,
             checksMissingFiles: true,
             scrollToSelection: true,
+            hidesPanel: false,
             using: pasteDispatcher.pasteAndKeepOpen(item:target:onDidWriteToPasteboard:)
         )
         if !result.showedStorageError {

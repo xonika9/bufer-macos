@@ -3609,6 +3609,38 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testHiddenPanelStorageErrorResurfacesOnNextPresentationOnce() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let viewModel = harness.viewModel
+        let item = try recordText("Hidden storage error item", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(item.id)
+        try replaceHistoryFileWithDirectoryToFailWrites(
+            at: BuferConstants.historyFileURL(in: directory)
+        )
+        let expectedStorageError = appLocalized(
+            "status.storageError",
+            fallback: "Couldn't update history on disk"
+        )
+
+        let copyOutcome = await viewModel.performCopy()
+        XCTAssertEqual(copyOutcome, .copiedOnly)
+        viewModel.prepareForPresentation(target: nil)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedStorageError)
+        viewModel.prepareForPresentation(target: nil)
+        XCTAssertNil(viewModel.statusBannerMessage)
+
+        viewModel.selectItem(item.id)
+        let primaryOutcome = await viewModel.performPrimaryAction()
+        XCTAssertEqual(primaryOutcome, .copiedOnly)
+        viewModel.prepareForPresentation(target: nil)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedStorageError)
+        viewModel.prepareForPresentation(target: nil)
+        XCTAssertNil(viewModel.statusBannerMessage)
+    }
+
+    @MainActor
     func testDeletedFileItemBlocksPasteCopyRevealAndShareWithMissingFileBanner() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
@@ -4296,6 +4328,105 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             )
         )
         XCTAssertTrue(vm.isFilterMenuOpen)
+    }
+
+    @MainActor
+    func testQuickLookDoesNotPassEditShortcutsThroughToSearchField() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+        let item = try recordText("Quick look item", source: nil, at: date(14, 0), in: harness.store)
+        vm.reloadItems()
+        vm.selectItem(item.id)
+        vm.activeOverlay = .quickLook
+
+        let searchField = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        searchField.setAccessibilityIdentifier("history.searchField")
+        controller.panel.contentView?.addSubview(searchField)
+        defer { searchField.removeFromSuperview() }
+        XCTAssertTrue(controller.panel.makeFirstResponder(searchField))
+        XCTAssertTrue(controller.panel.firstResponder is NSTextView)
+
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_A), modifiers: .command))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_C), modifiers: .command))
+    }
+
+    @MainActor
+    func testCommandWClosesPanelAcrossOverlaysWhileMenuShortcutsPassThrough() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+        _ = try recordText("Overlay item", source: nil, at: date(14, 0), in: harness.store)
+        vm.reloadItems()
+
+        func makeEvent(
+            _ keyCode: UInt16,
+            _ character: String,
+            modifiers: NSEvent.ModifierFlags,
+            isRepeat: Bool = false
+        ) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: controller.panel.windowNumber,
+                    context: nil,
+                    characters: character,
+                    charactersIgnoringModifiers: character,
+                    isARepeat: isRepeat,
+                    keyCode: keyCode
+                )
+            )
+        }
+
+        for overlay: HistoryOverlay in [.clearConfirmation, .deleteRecent, .filterMenu, .quickLook] {
+            controller.show(previousApplication: nil)
+            XCTAssertTrue(controller.isVisible)
+            vm.activeOverlay = overlay
+
+            let commandQ = try makeEvent(UInt16(kVK_ANSI_Q), "q", modifiers: .command)
+            XCTAssertTrue(controller.handleKeyDown(commandQ) === commandQ, "⌘Q should pass through in \(overlay)")
+            XCTAssertTrue(controller.isVisible)
+
+            let commandComma = try makeEvent(UInt16(kVK_ANSI_Comma), ",", modifiers: .command)
+            XCTAssertTrue(
+                controller.handleKeyDown(commandComma) === commandComma,
+                "⌘, should pass through in \(overlay)"
+            )
+            XCTAssertTrue(controller.isVisible)
+
+            let repeatW = try makeEvent(UInt16(kVK_ANSI_W), "w", modifiers: .command, isRepeat: true)
+            XCTAssertNil(controller.handleKeyDown(repeatW))
+            XCTAssertTrue(controller.isVisible)
+
+            let commandW = try makeEvent(UInt16(kVK_ANSI_W), "w", modifiers: .command)
+            XCTAssertNil(controller.handleKeyDown(commandW))
+            XCTAssertFalse(controller.isVisible, "⌘W should close the panel in \(overlay)")
+        }
     }
 
     @MainActor
