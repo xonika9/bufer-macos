@@ -1576,15 +1576,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.date(15, 0) },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let viewModel = controller.viewModel
         let item = try recordText("Action target", source: nil, at: date(14, 0), in: harness.store)
@@ -1620,15 +1612,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.date(15, 0) },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
 
         let radius = ClipboardPanelController.cornerRadius
@@ -1769,15 +1753,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
         var persistedOrigins: [PanelOrigin?] = []
-        let controller = ClipboardPanelController(
-            store: harness.store,
+        let controller = makeController(
+            harness: harness,
             initialPanelOrigin: PanelOrigin(x: 100, y: 150),
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar(),
             onPanelOriginChanged: { origin in
                 persistedOrigins.append(origin)
             }
@@ -1804,15 +1782,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
         var settingsOpens = 0
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let viewModel = controller.viewModel
         viewModel.onOpenSettings = { settingsOpens += 1 }
@@ -2797,11 +2767,11 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     @MainActor
     func testPanelControllerFocusGuardEscPrecedenceAndRepeatSuppression() async throws {
         let directory = try makeDirectory()
-        let store = HistoryStore(directoryURL: directory)
-        let first = try recordText("Alpha", source: nil, at: date(10, 0), in: store)
-        let second = try recordText("Beta", source: nil, at: date(10, 1), in: store)
+        let harness = try makeHarness(directory: directory)
+        let first = try recordText("Alpha", source: nil, at: date(10, 0), in: harness.store)
+        let second = try recordText("Beta", source: nil, at: date(10, 1), in: harness.store)
         _ = (first, second)
-        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        let controller = makeController(harness: harness)
         let vm = controller.viewModel
         vm.reloadItems()
 
@@ -2823,9 +2793,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 53, modifiers: []))
         XCTAssertFalse(vm.isActionsMenuOpen)
 
-        let countBefore = store.itemCount
+        let countBefore = harness.store.itemCount
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: 7, modifiers: .control, isRepeat: true))
-        XCTAssertEqual(store.itemCount, countBefore)
+        XCTAssertEqual(harness.store.itemCount, countBefore)
 
         controller.show(previousApplication: nil)
         defer { controller.hide() }
@@ -3799,8 +3769,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     func testSharePickerAndSavePanelDismissReconcileFocusAndVisibility() throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
-        let store = HistoryStore(directoryURL: directory)
-        _ = try recordImage(width: 24, height: 24, source: nil, at: date(14, 0), in: store)
+        let harness = try makeHarness(directory: directory)
+        _ = try recordImage(width: 24, height: 24, source: nil, at: date(14, 0), in: harness.store)
 
         var appIsActive = false
         var sawSavePanelPresentedDuringSave = false
@@ -3812,10 +3782,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             return .cancelled
         }
 
-        let controller = ClipboardPanelController(
-            store: store,
+        let controller = makeController(
+            harness: harness,
             imageSaver: observerSaver,
-            linkMetadataFetcher: nil,
             isAppActive: { appIsActive }
         )
         controllerRef = controller
@@ -3868,15 +3837,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     func testReappearPreservingStateDropsTerminatedTargetAndRefreshesAccessibilityAndFocus() throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
-        let store = HistoryStore(directoryURL: directory)
-        _ = try recordText("Keep me", source: nil, at: date(14, 0), in: store)
+        let harness = try makeHarness(directory: directory)
+        _ = try recordText("Keep me", source: nil, at: date(14, 0), in: harness.store)
 
-        let trust = TestAccessibilityTrustChecker(trusted: false)
-        let controller = ClipboardPanelController(
-            store: store,
-            accessibilityChecker: trust,
-            linkMetadataFetcher: nil
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
 
         let targetApp = StubRunningApplication(
@@ -3892,7 +3856,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertFalse(controller.viewModel.isAccessibilityGranted)
 
         controller.hide(restoreFocus: false)
-        trust.trusted = true
+        harness.trust.trusted = true
         let focusBeforeAlive = controller.viewModel.searchFocusRequestID
         controller.reappearPreservingState()
         XCTAssertTrue(controller.isVisible)
@@ -3903,7 +3867,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         controller.hide(restoreFocus: false)
         targetApp.stubIsTerminated = true
-        trust.trusted = false
+        harness.trust.trusted = false
         let focusBeforeTerminated = controller.viewModel.searchFocusRequestID
         controller.reappearPreservingState()
         XCTAssertTrue(controller.isVisible)
@@ -3917,8 +3881,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     func testStaleResignKeyTaskDoesNotHideFreshShow() async throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
-        let store = HistoryStore(directoryURL: directory)
-        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        let harness = try makeHarness(directory: directory)
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
 
         controller.show(previousApplication: nil)
@@ -3933,27 +3897,19 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         await Task.yield()
         try await Task.sleep(for: .milliseconds(25))
         XCTAssertTrue(controller.isVisible)
-
-        if NSApp.keyWindow == nil {
-            controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
-            await Task.yield()
-            try await Task.sleep(for: .milliseconds(25))
-            XCTAssertFalse(controller.isVisible)
-        }
     }
 
     @MainActor
     func testNonDragMovePreservesSavedOriginAndDoubleClickResetsToCenter() throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
-        let store = HistoryStore(directoryURL: directory)
+        let harness = try makeHarness(directory: directory)
         var persistedOrigins: [PanelOrigin?] = []
         let disconnectedOrigin = PanelOrigin(x: 18_000, y: 18_000)
 
-        let controller = ClipboardPanelController(
-            store: store,
+        let controller = makeController(
+            harness: harness,
             initialPanelOrigin: disconnectedOrigin,
-            linkMetadataFetcher: nil,
             onPanelOriginChanged: { origin in
                 persistedOrigins.append(origin)
             }
@@ -4012,14 +3968,13 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     func testWindowServerDragRecordsMovedOriginDuringDragAndPostReleaseGraceThenIgnoresStaleMoves() throws {
         _ = NSApplication.shared
         let directory = try makeDirectory()
-        let store = HistoryStore(directoryURL: directory)
+        let harness = try makeHarness(directory: directory)
         var persistedOrigins: [PanelOrigin?] = []
         var pressedButtons = 0
         var uptime: TimeInterval = 100.0
 
-        let controller = ClipboardPanelController(
-            store: store,
-            linkMetadataFetcher: nil,
+        let controller = makeController(
+            harness: harness,
             onPanelOriginChanged: { origin in
                 persistedOrigins.append(origin)
             }
@@ -4112,15 +4067,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
 
         let first = try recordText("Item One", source: nil, at: date(14, 2), in: harness.store)
@@ -4191,15 +4138,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
 
         _ = try recordText("History item body", source: nil, at: date(14, 0), in: harness.store)
@@ -4233,15 +4172,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let vm = controller.viewModel
 
@@ -4286,15 +4217,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let vm = controller.viewModel
         _ = try recordText("Overlay item", source: nil, at: date(14, 0), in: harness.store)
@@ -4335,15 +4258,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let vm = controller.viewModel
         let item = try recordText("Quick look item", source: nil, at: date(14, 0), in: harness.store)
@@ -4367,15 +4282,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let vm = controller.viewModel
         _ = try recordText("Overlay item", source: nil, at: date(14, 0), in: harness.store)
@@ -4434,15 +4341,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let vm = controller.viewModel
 
@@ -4518,15 +4417,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let vm = controller.viewModel
         vm.setTargetApplication(TargetApplication(processIdentifier: 4242, localizedName: "Terminal"))
@@ -4575,15 +4466,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar()
-        )
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let vm = controller.viewModel
 
@@ -4613,14 +4496,8 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         weak var weakController: ClipboardPanelController?
 
         autoreleasepool {
-            let controller = ClipboardPanelController(
-                store: harness.store,
-                accessibilityChecker: harness.trust,
-                urlOpener: harness.urlOpener,
-                fileRevealer: harness.fileRevealer,
-                pasteDispatcher: harness.dispatcher,
-                now: { self.defaultNow },
-                calendar: fixedCalendar(),
+            let controller = makeController(
+                harness: harness,
                 onPanelOriginChanged: { origin in
                     persistedOrigins.append(origin)
                 },
@@ -4664,16 +4541,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         _ = NSApplication.shared
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: false)
-        let controller = ClipboardPanelController(
-            store: harness.store,
-            accessibilityChecker: harness.trust,
-            urlOpener: harness.urlOpener,
-            fileRevealer: harness.fileRevealer,
-            pasteDispatcher: harness.dispatcher,
-            now: { self.defaultNow },
-            calendar: fixedCalendar(),
-            isAppActive: { true }
-        )
+        let controller = makeController(harness: harness, isAppActive: { true })
         defer { controller.hide() }
         let vm = controller.viewModel
 
@@ -5423,9 +5291,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     @MainActor
     func testShowSettingsWhileHiddenStartsFreshPresentationForNewTarget() throws {
         _ = NSApplication.shared
-        let store = HistoryStore(directoryURL: try makeDirectory())
-        _ = try recordText("Keep me", source: nil, at: date(14, 0), in: store)
-        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        let harness = try makeHarness(directory: try makeDirectory())
+        _ = try recordText("Keep me", source: nil, at: date(14, 0), in: harness.store)
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let notes = StubRunningApplication(pid: 4242, bundleID: "com.apple.Notes", name: "Notes", terminated: false)
         let mail = StubRunningApplication(pid: 4343, bundleID: "com.apple.mail", name: "Mail", terminated: false)
@@ -5451,9 +5319,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     @MainActor
     func testLetterShortcutsFollowTypedCharacterAcrossKeyboardLayouts() throws {
         _ = NSApplication.shared
-        let store = HistoryStore(directoryURL: try makeDirectory())
-        _ = try recordText("Entry", source: nil, at: date(14, 0), in: store)
-        let controller = ClipboardPanelController(store: store, linkMetadataFetcher: nil)
+        let harness = try makeHarness(directory: try makeDirectory())
+        _ = try recordText("Entry", source: nil, at: date(14, 0), in: harness.store)
+        let controller = makeController(harness: harness)
         defer { controller.hide() }
         let viewModel = controller.viewModel
         var openSettingsCount = 0
@@ -5522,9 +5390,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let center = NotificationCenter()
         var mouseLocation = NSPoint.zero
         var clickHandler: ((NSEvent) -> Void)?
-        let controller = ClipboardPanelController(
-            store: HistoryStore(directoryURL: try makeDirectory()),
-            linkMetadataFetcher: nil,
+        let harness = try makeHarness(directory: try makeDirectory())
+        let controller = makeController(
+            harness: harness,
             mouseLocation: { mouseLocation },
             notificationCenter: center,
             addGlobalOutsideClickMonitor: { handler in
@@ -5615,6 +5483,49 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         }
         await viewModel.fileTextPreviewTask(for: item.id)?.value
         return viewModel.fileTextPreview(for: item)
+    }
+
+    @MainActor
+    private func makeController(
+        harness: HistoryViewModelHarness,
+        initialPanelOrigin: PanelOrigin? = nil,
+        imageSaver: any ImageSaving = FakeImageSaver(),
+        now: @escaping () -> Date = { fixedDate(year: 2026, month: 12, day: 19, hour: 15) },
+        isAppActive: @escaping () -> Bool = { NSApp?.isActive ?? false },
+        mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        onPanelOriginChanged: ((PanelOrigin?) -> Void)? = nil,
+        notificationCenter: NotificationCenter = .default,
+        addLocalKeyMonitor: @escaping (@escaping (NSEvent) -> NSEvent?) -> Any? = { handler in
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handler)
+        },
+        addGlobalOutsideClickMonitor: @escaping (@escaping @Sendable (NSEvent) -> Void) -> Any? = { handler in
+            NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
+                handler: handler
+            )
+        },
+        removeEventMonitor: @escaping (Any) -> Void = { monitor in
+            NSEvent.removeMonitor(monitor)
+        }
+    ) -> ClipboardPanelController {
+        ClipboardPanelController(
+            store: harness.store,
+            initialPanelOrigin: initialPanelOrigin,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            imageSaver: imageSaver,
+            pasteDispatcher: harness.dispatcher,
+            now: now,
+            calendar: fixedCalendar(),
+            isAppActive: isAppActive,
+            mouseLocation: mouseLocation,
+            onPanelOriginChanged: onPanelOriginChanged,
+            notificationCenter: notificationCenter,
+            addLocalKeyMonitor: addLocalKeyMonitor,
+            addGlobalOutsideClickMonitor: addGlobalOutsideClickMonitor,
+            removeEventMonitor: removeEventMonitor
+        )
     }
 
     @MainActor

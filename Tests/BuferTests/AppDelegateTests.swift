@@ -943,55 +943,21 @@ final class AppDelegateTests: XCTestCase {
     }
 
     func testCorruptConfigSkipsDestructiveStartupMaintenanceAndKeepsTrackingPaused() async throws {
-        let directory = try makeTestDirectory(prefix: "BuferCorruptConfig")
-        defer { removeTestDirectory(directory) }
-        let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
-        let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
-        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
-        let configURL = configDirectory.appendingPathComponent("config.json")
-        try Data("{corrupt".utf8).write(to: configURL)
-
-        let historyStore = HistoryStore(directoryURL: historyDirectory)
-        let oldDate = Date(timeIntervalSince1970: 1_577_836_800)
-        var unlimited = BuferConfig.default
-        unlimited.retentionPeriod = .forever
-        let preservedItem = try XCTUnwrap(
-            try historyStore.record(
-                snapshot: PasteboardSnapshot(plainText: "keep old history"),
-                config: unlimited,
-                now: oldDate
-            )
+        let fixture = try makeCorruptConfigContext(
+            prefix: "BuferCorruptConfig",
+            preservedText: "keep old history"
         )
-
-        let configStore = BuferConfigStore(fileURL: configURL)
-        let monitor = ClipboardMonitor(
-            reader: TestPasteboardReader(),
-            frontmostAppProvider: TestFrontmostAppProvider(),
-            store: historyStore
+        defer { removeTestDirectory(fixture.directory) }
+        let context = try makeContext(
+            environment: [
+                AppDelegate.disableUpdaterEnvironmentKey: "1",
+                AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
+            ],
+            directory: fixture.directory,
+            historyStore: fixture.historyStore,
+            savesInitialConfig: false
         )
-        let updaterFactory = AppDelegateUpdaterFactoryStub()
-        let delegate = AppDelegate(
-            configStore: configStore,
-            historyStore: historyStore,
-            clipboardMonitor: monitor,
-            hotkeyManager: HotkeyManager(
-                registrar: TestHotkeyRegistrar(),
-                notificationCenter: NotificationCenter(),
-                wakeNotificationName: Notification.Name("BuferCorruptConfig.wake")
-            ),
-            updates: UpdateViewModel(installedVersion: "26.12.19.1", canonicalVersion: "26.12.19.1"),
-            accessibilityChecker: TestAccessibilityTrustChecker(),
-            urlOpener: TestURLOpener(),
-            loginItem: LoginItemController(service: TestLoginItemService()),
-            singleInstanceGate: SingleInstanceGate(
-                lock: InstanceLock(url: directory.appendingPathComponent("instance.lock")),
-                channel: AppDelegateActivationChannel(),
-                sleep: { _ in }
-            ),
-            environment: [AppDelegate.disableUpdaterEnvironmentKey: "1", AppDelegate.disableLinkPreviewsEnvironmentKey: "1"],
-            makeUpdater: { updaterFactory.make(report: $0) },
-            previewDirectoryURL: directory.appendingPathComponent("bufer-preview", isDirectory: true)
-        )
+        let delegate = context.delegate
 
         XCTAssertTrue(delegate.settings.hasUnreadableConfig)
         XCTAssertTrue(delegate.settings.isTrackingPaused)
@@ -1001,35 +967,23 @@ final class AppDelegateTests: XCTestCase {
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         await delegate.maintenanceTask?.value
 
-        XCTAssertFalse(monitor.isRunning)
-        XCTAssertEqual(historyStore.items.map(\.id), [preservedItem.id])
+        XCTAssertFalse(delegate.clipboardMonitor.isRunning)
+        XCTAssertEqual(fixture.historyStore.items.map(\.id), [fixture.preservedItem.id])
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
     func testProductionBootstrapLoadsCorruptConfigOnceAndPreservesDegradedMode() async throws {
         _ = NSApplication.shared
-        let directory = try makeTestDirectory(prefix: "BuferProductionBootstrapCorruptConfig")
-        defer { removeTestDirectory(directory) }
-        let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
-        let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
-        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
-        let configURL = configDirectory.appendingPathComponent("config.json")
-        let corruptPayload = Data("{corrupt".utf8)
-        try corruptPayload.write(to: configURL)
-
-        let historyStore = HistoryStore(directoryURL: historyDirectory)
-        let oldDate = Date().addingTimeInterval(-90 * 24 * 60 * 60)
-        var unlimited = BuferConfig.default
-        unlimited.retentionPeriod = .forever
-        let preservedItem = try XCTUnwrap(
-            try historyStore.record(
-                snapshot: PasteboardSnapshot(plainText: "keep old history across production bootstrap"),
-                config: unlimited,
-                now: oldDate
-            )
+        let fixture = try makeCorruptConfigContext(
+            prefix: "BuferProductionBootstrapCorruptConfig",
+            preservedText: "keep old history across production bootstrap",
+            recordedAt: Date().addingTimeInterval(-90 * 24 * 60 * 60)
         )
-
-        let configStore = BuferConfigStore(fileURL: configURL)
+        defer { removeTestDirectory(fixture.directory) }
+        let directory = fixture.directory
+        let configDirectory = fixture.configDirectory
+        let historyStore = fixture.historyStore
+        let configStore = fixture.configStore
         let updaterFactory = AppDelegateUpdaterFactoryStub()
         var monitorBootstrapConfig: BuferConfig?
         let delegate = AppDelegate(
@@ -1086,7 +1040,7 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertFalse(delegate.clipboardMonitor.isRunning)
         let removed = await delegate.runMaintenance()
         XCTAssertEqual(removed, 0)
-        XCTAssertEqual(historyStore.items.map(\.id), [preservedItem.id])
+        XCTAssertEqual(fixture.historyStore.items.map(\.id), [fixture.preservedItem.id])
 
         let entries = try FileManager.default.contentsOfDirectory(atPath: configDirectory.path)
         let backups = entries.filter {
@@ -1095,31 +1049,23 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(backups.count, 1)
         XCTAssertFalse(entries.contains("config.json"))
         let backupURL = configDirectory.appendingPathComponent(try XCTUnwrap(backups.first))
-        XCTAssertEqual(try Data(contentsOf: backupURL), corruptPayload)
+        XCTAssertEqual(try Data(contentsOf: backupURL), fixture.corruptPayload)
     }
 
     func testMaintenanceCleansStalePreviewFilesAndKeepsRecentOnes() async throws {
         let context = try makeContext()
         defer { cleanUp(context) }
 
-        try FileManager.default.createDirectory(
-            at: context.previewDirectory,
-            withIntermediateDirectories: true
+        let (staleFile, recentFile) = try seedPreviewFiles(
+            in: context.previewDirectory,
+            staleName: "stale-shot.png",
+            recentName: "recent-shot.png"
         )
-        let staleFile = context.previewDirectory.appendingPathComponent("stale-shot.png")
-        let recentFile = context.previewDirectory.appendingPathComponent("recent-shot.png")
         let externalFile = context.directory.appendingPathComponent("outside.png")
-        try Data("stale".utf8).write(to: staleFile)
-        try Data("recent".utf8).write(to: recentFile)
         try Data("outside".utf8).write(to: externalFile)
 
         let symlinkInside = context.previewDirectory.appendingPathComponent("link-to-outside.png")
         try FileManager.default.createSymbolicLink(at: symlinkInside, withDestinationURL: externalFile)
-
-        let staleDate = Date().addingTimeInterval(-25 * 60 * 60)
-        let recentDate = Date().addingTimeInterval(-60 * 60)
-        try FileManager.default.setAttributes([.modificationDate: staleDate], ofItemAtPath: staleFile.path)
-        try FileManager.default.setAttributes([.modificationDate: recentDate], ofItemAtPath: recentFile.path)
 
         _ = await context.delegate.runMaintenance()
 
@@ -1162,17 +1108,10 @@ final class AppDelegateTests: XCTestCase {
         let context = try makeContext()
         defer { cleanUp(context) }
 
-        try FileManager.default.createDirectory(
-            at: context.previewDirectory,
-            withIntermediateDirectories: true
-        )
-        let staleFile = context.previewDirectory.appendingPathComponent("old.png")
-        let recentFile = context.previewDirectory.appendingPathComponent("new.png")
-        try Data("old".utf8).write(to: staleFile)
-        try Data("new".utf8).write(to: recentFile)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date().addingTimeInterval(-30 * 60 * 60)],
-            ofItemAtPath: staleFile.path
+        let (staleFile, recentFile) = try seedPreviewFiles(
+            in: context.previewDirectory,
+            staleName: "old.png",
+            recentName: "new.png"
         )
 
         _ = try context.historyStore.record(
@@ -1191,20 +1130,10 @@ final class AppDelegateTests: XCTestCase {
         defer { removeTestDirectory(directory) }
 
         let previewDirectory = directory.appendingPathComponent("bufer-preview", isDirectory: true)
-        try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
-        let staleFile = previewDirectory.appendingPathComponent("stale.png")
-        let recentFile = previewDirectory.appendingPathComponent("recent.png")
-        try Data("stale".utf8).write(to: staleFile)
-        try Data("recent".utf8).write(to: recentFile)
-
         let fixedNow = Date(timeIntervalSince1970: 1_766_000_000)
-        try FileManager.default.setAttributes(
-            [.modificationDate: fixedNow.addingTimeInterval(-25 * 60 * 60)],
-            ofItemAtPath: staleFile.path
-        )
-        try FileManager.default.setAttributes(
-            [.modificationDate: fixedNow.addingTimeInterval(-60 * 60)],
-            ofItemAtPath: recentFile.path
+        let (staleFile, recentFile) = try seedPreviewFiles(
+            in: previewDirectory,
+            now: fixedNow
         )
 
         var openedURLs: [URL] = []
@@ -1289,21 +1218,12 @@ final class AppDelegateTests: XCTestCase {
     // MARK: - Helpers
 
     func testCorruptConfigStaysDegradedAcrossLaunchesUntilSettingsAreSaved() async throws {
-        let directory = try makeTestDirectory(prefix: "BuferCorruptRelaunch")
-        defer { removeTestDirectory(directory) }
-        let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
-        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
-        try Data("{corrupt".utf8).write(to: configDirectory.appendingPathComponent("config.json"))
-
-        var unlimited = BuferConfig.default
-        unlimited.retentionPeriod = .forever
-        let oldItem = try XCTUnwrap(
-            try HistoryStore(directoryURL: directory.appendingPathComponent("history", isDirectory: true)).record(
-                snapshot: PasteboardSnapshot(plainText: "older than default retention"),
-                config: unlimited,
-                now: Date().addingTimeInterval(-90 * 24 * 60 * 60)
-            )
+        let fixture = try makeCorruptConfigContext(
+            prefix: "BuferCorruptRelaunch",
+            preservedText: "older than default retention",
+            recordedAt: Date().addingTimeInterval(-90 * 24 * 60 * 60)
         )
+        defer { removeTestDirectory(fixture.directory) }
 
         func launch() async throws -> AppDelegateTestContext {
             let context = try makeContext(
@@ -1311,7 +1231,7 @@ final class AppDelegateTests: XCTestCase {
                     AppDelegate.disableUpdaterEnvironmentKey: "1",
                     AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
                 ],
-                directory: directory,
+                directory: fixture.directory,
                 savesInitialConfig: false
             )
             context.delegate.applicationDidFinishLaunching(
@@ -1329,7 +1249,7 @@ final class AppDelegateTests: XCTestCase {
             XCTAssertEqual(context.delegate.settings.configLoadStatus, .corruptPreserved, "Launch \(launchNumber)")
             XCTAssertTrue(context.delegate.settings.isTrackingPaused, "Launch \(launchNumber)")
             XCTAssertFalse(context.delegate.clipboardMonitor.isRunning, "Launch \(launchNumber)")
-            XCTAssertEqual(context.historyStore.items.map(\.id), [oldItem.id], "Launch \(launchNumber)")
+            XCTAssertEqual(context.historyStore.items.map(\.id), [fixture.preservedItem.id], "Launch \(launchNumber)")
             if launchNumber == 2 {
                 context.delegate.settings.setTrackingPaused(false)
             }
@@ -1428,15 +1348,7 @@ final class AppDelegateTests: XCTestCase {
             usesDefaultPreviewDirectory: true
         )
         defer { cleanUp(context) }
-        try FileManager.default.createDirectory(at: context.previewDirectory, withIntermediateDirectories: true)
-        let stale = context.previewDirectory.appendingPathComponent("stale.png")
-        let recent = context.previewDirectory.appendingPathComponent("recent.png")
-        try Data("stale".utf8).write(to: stale)
-        try Data("recent".utf8).write(to: recent)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date().addingTimeInterval(-3 * 24 * 60 * 60)],
-            ofItemAtPath: stale.path
-        )
+        try seedPreviewFiles(in: context.previewDirectory)
 
         _ = await context.delegate.runMaintenance()
         XCTAssertEqual(directoryEntryNames(at: context.previewDirectory), ["recent.png"])
@@ -1478,6 +1390,72 @@ final class AppDelegateTests: XCTestCase {
             "SUFeedURL": "https://github.com/xonika9/bufer-macos/releases/latest/download/appcast.xml",
             "SUPublicEDKey": Data(repeating: 0x11, count: 32).base64EncodedString()
         ]
+    }
+
+    private struct CorruptConfigContext {
+        let directory: URL
+        let configDirectory: URL
+        let configURL: URL
+        let corruptPayload: Data
+        let configStore: BuferConfigStore
+        let historyStore: HistoryStore
+        let preservedItem: ClipboardItem
+    }
+
+    private func makeCorruptConfigContext(
+        prefix: String,
+        preservedText: String,
+        recordedAt: Date = Date(timeIntervalSince1970: 1_577_836_800)
+    ) throws -> CorruptConfigContext {
+        let directory = try makeTestDirectory(prefix: prefix)
+        let historyDirectory = directory.appendingPathComponent("history", isDirectory: true)
+        let configDirectory = directory.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
+        let corruptPayload = Data("{corrupt".utf8)
+        let configURL = configDirectory.appendingPathComponent("config.json")
+        try corruptPayload.write(to: configURL)
+        let historyStore = HistoryStore(directoryURL: historyDirectory)
+        var unlimited = BuferConfig.default
+        unlimited.retentionPeriod = .forever
+        let preservedItem = try XCTUnwrap(
+            try historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: preservedText),
+                config: unlimited,
+                now: recordedAt
+            )
+        )
+        return CorruptConfigContext(
+            directory: directory,
+            configDirectory: configDirectory,
+            configURL: configURL,
+            corruptPayload: corruptPayload,
+            configStore: BuferConfigStore(fileURL: configURL),
+            historyStore: historyStore,
+            preservedItem: preservedItem
+        )
+    }
+
+    @discardableResult
+    private func seedPreviewFiles(
+        in previewDirectory: URL,
+        staleName: String = "stale.png",
+        recentName: String = "recent.png",
+        now: Date = Date()
+    ) throws -> (stale: URL, recent: URL) {
+        try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
+        let staleFile = previewDirectory.appendingPathComponent(staleName)
+        let recentFile = previewDirectory.appendingPathComponent(recentName)
+        try Data("stale".utf8).write(to: staleFile)
+        try Data("recent".utf8).write(to: recentFile)
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-25 * 60 * 60)],
+            ofItemAtPath: staleFile.path
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-60 * 60)],
+            ofItemAtPath: recentFile.path
+        )
+        return (staleFile, recentFile)
     }
 
     private func makeContext(

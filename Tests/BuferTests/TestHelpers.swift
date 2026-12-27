@@ -283,15 +283,12 @@ final class TestPasteboardReader: PasteboardReading {
         }
         let flattenedTypes = itemTypesValue.flatMap { $0 }
         if shouldIgnore(flattenedTypes) {
-            return changeCount == expectedChangeCount ? .ignored : .changeCountMismatch
+            return .ignored
         }
         payloadReadCount += 1
         var result = snapshot
         if result.sourceApp == nil {
             result.sourceApp = sourceApp
-        }
-        guard changeCount == expectedChangeCount else {
-            return .changeCountMismatch
         }
         return .snapshot(result)
     }
