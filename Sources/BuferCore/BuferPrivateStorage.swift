@@ -379,6 +379,78 @@ public enum BuferPrivateStorage {
         }
     }
 
+    struct PreservedCorruptFileInfo: Equatable {
+        let name: String
+        let timestamp: Int?
+    }
+
+    /// Extracts the Unix timestamp from `<backupPrefix>.corrupt-<timestamp>[-<suffix>].json`.
+    /// Returns `nil` for names that do not follow the format written by `preserveCorruptFile`.
+    static func corruptBackupTimestamp(fromFileName name: String, backupPrefix: String) -> Int? {
+        let prefix = "\(backupPrefix).corrupt-"
+        let suffix = ".json"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else {
+            return nil
+        }
+        let start = name.index(name.startIndex, offsetBy: prefix.count)
+        let end = name.index(name.endIndex, offsetBy: -suffix.count)
+        guard start < end else {
+            return nil
+        }
+        let middle = name[start..<end]
+        let timestampPart = middle.split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
+        guard !timestampPart.isEmpty,
+              timestampPart.unicodeScalars.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              let timestamp = Int(timestampPart) else {
+            return nil
+        }
+        return timestamp
+    }
+
+    /// Lists preserved corrupt backups directly inside a verified private directory.
+    /// Returns `nil` when the directory is missing, a symlink, not owned by `getuid()`, or unreadable.
+    static func listPreservedCorruptFiles(
+        in directoryURL: URL,
+        backupPrefix: String
+    ) -> [PreservedCorruptFileInfo]? {
+        guard let entries = listDirectoryEntriesWithoutFollowingSymlinks(at: directoryURL) else {
+            return nil
+        }
+        let prefix = "\(backupPrefix).corrupt-"
+        return entries.compactMap { name in
+            guard name.hasPrefix(prefix), name.hasSuffix(".json") else {
+                return nil
+            }
+            return PreservedCorruptFileInfo(
+                name: name,
+                timestamp: corruptBackupTimestamp(fromFileName: name, backupPrefix: backupPrefix)
+            )
+        }
+    }
+
+    /// Unlinks a regular file owned by `getuid()` inside a verified private directory without
+    /// following symlinks. Rejects missing directories, symlinks, and non-regular entries.
+    @discardableResult
+    static func removeRegularFile(named fileName: String, in directoryURL: URL) -> Bool {
+        guard isPlainFileName(fileName),
+              let path = normalizedDirectoryPath(for: directoryURL),
+              let directoryDescriptor = openOwnedDirectory(path) else {
+            return false
+        }
+        defer { close(directoryDescriptor) }
+
+        var fileStat = stat()
+        guard fstatat(directoryDescriptor, fileName, &fileStat, AT_SYMLINK_NOFOLLOW) == 0,
+              (fileStat.st_mode & S_IFMT) == S_IFREG,
+              fileStat.st_uid == getuid() else {
+            return false
+        }
+        if unlinkat(directoryDescriptor, fileName, 0) == 0 {
+            return true
+        }
+        return errno == ENOENT
+    }
+
     /// Lists entry names directly inside a verified private directory without following symlinks.
     /// Returns `nil` when the path is missing, a symlink, not owned by `getuid()`, or unreadable.
     public static func listDirectoryEntriesWithoutFollowingSymlinks(at directoryURL: URL) -> [String]? {

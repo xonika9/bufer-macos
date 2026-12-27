@@ -2338,6 +2338,378 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertGreaterThan(store.readImageData(for: second)?.count ?? 0, HistoryStore.maxThumbnailBlobBytes)
     }
 
+    // MARK: - Async mutation APIs, dedup policy, and corrupt backup retention
+
+    func testAsyncMutationsPersistAndHonorClearGeneration() async throws {
+        let (store, directory) = try makeStore()
+        let t0 = fixedDate(hour: 10)
+        let sourceOne = ClipboardSourceApp(bundleIdentifier: "com.example.one", name: "One")
+
+        let first = try unwrapped(
+            try await store.recordAsync(
+                snapshot: PasteboardSnapshot(plainText: "first entry", sourceApp: sourceOne),
+                config: .default,
+                now: t0
+            )
+        )
+        let second = try unwrapped(
+            try await store.recordAsync(
+                snapshot: PasteboardSnapshot(plainText: "second entry"),
+                config: .default,
+                now: t0.addingTimeInterval(1)
+            )
+        )
+        XCTAssertEqual(Set(store.items.map(\.id)), Set([first.id, second.id]))
+
+        let copied = try await store.markCopiedAsync(id: first.id, now: t0.addingTimeInterval(2))
+        XCTAssertEqual(copied?.timesCopied, 2)
+        XCTAssertEqual(store.items.first?.id, first.id)
+
+        let renamed = try await store.renameAsync(id: first.id, customTitle: "Renamed")
+        XCTAssertEqual(renamed?.customTitle, "Renamed")
+
+        let toggled = try await store.togglePinAsync(id: first.id, now: t0.addingTimeInterval(3))
+        XCTAssertEqual(toggled?.isPinned, true)
+
+        let edited = try await store.updateContentAsync(id: first.id, newText: "edited entry")
+        XCTAssertEqual(edited?.plainText, "edited entry")
+        XCTAssertEqual(edited?.customTitle, "Renamed")
+        XCTAssertEqual(edited?.isPinned, true)
+
+        let removedRecent = try await store.deleteRecentUnpinnedAsync(since: t0.addingTimeInterval(1))
+        XCTAssertEqual(removedRecent, 1)
+        XCTAssertNil(store.items.first(where: { $0.id == second.id }))
+
+        let third = try unwrapped(
+            try await store.recordAsync(
+                snapshot: PasteboardSnapshot(plainText: "third entry"),
+                config: .default,
+                now: t0.addingTimeInterval(4)
+            )
+        )
+        let deleted = try await store.deleteAsync(id: third.id)
+        XCTAssertEqual(deleted?.id, third.id)
+        XCTAssertNil(store.items.first(where: { $0.id == third.id }))
+
+        _ = try unwrapped(
+            try await store.recordAsync(
+                snapshot: PasteboardSnapshot(plainText: "fourth entry"),
+                config: .default,
+                now: t0.addingTimeInterval(5)
+            )
+        )
+        let generationBeforeClear = store.currentClearGeneration()
+        let cleared = try await store.clearUnpinnedAsync()
+        XCTAssertEqual(cleared, 1)
+        XCTAssertEqual(store.currentClearGeneration(), generationBeforeClear + 1)
+        XCTAssertEqual(store.items.map(\.id), [first.id])
+
+        let stale = try await store.recordAsync(
+            snapshot: PasteboardSnapshot(plainText: "late arrival"),
+            config: .default,
+            now: t0.addingTimeInterval(6),
+            expectedClearGeneration: generationBeforeClear
+        )
+        XCTAssertNil(stale)
+        XCTAssertNil(store.items.first(where: { $0.plainText == "late arrival" }))
+
+        _ = try unwrapped(
+            try await store.recordAsync(
+                snapshot: PasteboardSnapshot(plainText: "fifth entry"),
+                config: .default,
+                now: t0.addingTimeInterval(7)
+            )
+        )
+        var shortRetention = BuferConfig.default
+        shortRetention.retentionPeriod = .sevenDays
+        let expired = try await store.applyRetentionAsync(
+            config: shortRetention,
+            now: t0.addingTimeInterval(8 * 24 * 60 * 60)
+        )
+        XCTAssertEqual(expired, 1)
+        XCTAssertEqual(store.items.map(\.id), [first.id])
+
+        let reloaded = HistoryStore(directoryURL: directory)
+        let persisted = try XCTUnwrap(reloaded.items.first(where: { $0.id == first.id }))
+        XCTAssertEqual(persisted.plainText, "edited entry")
+        XCTAssertEqual(persisted.customTitle, "Renamed")
+        XCTAssertEqual(persisted.sourceApp, sourceOne)
+        XCTAssertTrue(persisted.isPinned)
+        XCTAssertEqual(persisted.timesCopied, 2)
+    }
+
+    func testAsyncMutationPropagatesStorageErrorWithoutMutatingState() async throws {
+        let directory = try makeDirectory()
+        let blobsFile = directory.appendingPathComponent("blobs")
+        try Data("not-a-directory".utf8).write(to: blobsFile)
+        let store = HistoryStore(directoryURL: directory)
+        XCTAssertTrue(store.isStorageDegraded)
+
+        do {
+            _ = try await store.recordAsync(
+                snapshot: PasteboardSnapshot(plainText: "blocked"),
+                config: .default,
+                now: fixedDate()
+            )
+            XCTFail("Expected async record to throw")
+        } catch {
+            XCTAssertEqual(error as? HistoryStoreError, .unreadableHistoryPreserved)
+        }
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: blobsFile), Data("not-a-directory".utf8))
+    }
+
+    func testUpdateContentDeduplicatesIntoExistingEntryAndMergesFields() throws {
+        let (store, directory) = try makeStore()
+        let now = fixedDate(hour: 10)
+        let canonicalSource = ClipboardSourceApp(bundleIdentifier: "com.example.canonical", name: "Canonical")
+        let editedSource = ClipboardSourceApp(bundleIdentifier: "com.example.edited", name: "Edited")
+        let sharedURL = "https://example.com/shared"
+
+        let canonical = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: sharedURL,
+                    urlString: sharedURL,
+                    sourceApp: canonicalSource,
+                    pasteboardTypes: ["public.utf8-plain-text", "public.url"]
+                ),
+                config: .default,
+                now: now
+            )
+        )
+        _ = try store.markCopied(id: canonical.id, now: now.addingTimeInterval(20))
+        _ = try store.rename(id: canonical.id, customTitle: "Canonical Title")
+        let canonicalWithMetadata = try XCTUnwrap(
+            try store.updateLinkMetadata(
+                id: canonical.id,
+                pageTitle: "Old canonical",
+                previewImageData: makeTestPNG(width: 40, height: 24),
+                faviconData: makeTestPNG(width: 16, height: 16),
+                fetchedAt: now.addingTimeInterval(1)
+            )
+        )
+        let previewName = try XCTUnwrap(canonicalWithMetadata.linkMetadata?.previewImageFilename)
+        let faviconName = try XCTUnwrap(canonicalWithMetadata.linkMetadata?.faviconFilename)
+
+        let edited = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(
+                    plainText: "draft text",
+                    rtfData: Data("{\\rtf1\\ansi draft}".utf8),
+                    sourceApp: editedSource,
+                    pasteboardTypes: ["public.utf8-plain-text", "public.rtf"]
+                ),
+                config: .default,
+                now: now.addingTimeInterval(30)
+            )
+        )
+        _ = try store.togglePin(id: edited.id, now: now.addingTimeInterval(40))
+        _ = try store.rename(id: edited.id, customTitle: "Edited Title")
+
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        XCTAssertGreaterThan(directoryEntryNames(at: blobsDirectory).count, 2)
+
+        let updated = try XCTUnwrap(try store.updateContent(id: edited.id, newText: sharedURL))
+        XCTAssertEqual(updated.id, canonical.id)
+        XCTAssertNil(store.items.first(where: { $0.id == edited.id }))
+        XCTAssertEqual(store.items.count, 1)
+
+        let merged = try XCTUnwrap(store.items.first)
+        XCTAssertEqual(merged.id, canonical.id)
+        XCTAssertEqual(merged.type, .link)
+        XCTAssertEqual(merged.contentHash, canonical.contentHash)
+        XCTAssertEqual(merged.plainText, sharedURL)
+        XCTAssertEqual(merged.urlString, sharedURL)
+        XCTAssertEqual(merged.customTitle, "Edited Title")
+        XCTAssertTrue(merged.isPinned)
+        XCTAssertEqual(merged.pinnedAt, now.addingTimeInterval(40))
+        XCTAssertEqual(merged.timesCopied, 3)
+        XCTAssertEqual(merged.firstCopiedAt, now)
+        XCTAssertEqual(merged.lastCopiedAt, now.addingTimeInterval(30))
+        XCTAssertEqual(merged.sourceApp, editedSource)
+        XCTAssertEqual(merged.linkMetadata?.pageTitle, "Old canonical")
+        XCTAssertEqual(Set(directoryEntryNames(at: blobsDirectory)), Set([previewName, faviconName]))
+
+        let reloadedStore = HistoryStore(directoryURL: directory)
+        let reloaded = try XCTUnwrap(reloadedStore.items.first)
+        XCTAssertEqual(reloaded.id, canonical.id)
+        XCTAssertEqual(reloaded.customTitle, "Edited Title")
+        XCTAssertTrue(reloaded.isPinned)
+        XCTAssertEqual(reloaded.pinnedAt, now.addingTimeInterval(40))
+        XCTAssertEqual(reloaded.timesCopied, 3)
+        XCTAssertEqual(reloaded.firstCopiedAt, now)
+        XCTAssertEqual(reloaded.lastCopiedAt, now.addingTimeInterval(30))
+        XCTAssertEqual(reloaded.sourceApp, editedSource)
+        XCTAssertEqual(reloaded.linkMetadata?.pageTitle, "Old canonical")
+    }
+
+    func testUpdateContentDedupKeepsPinnedCanonicalMetadataAndTitle() throws {
+        let (store, _) = try makeStore()
+        let t0 = fixedDate(hour: 11)
+        let canonicalSource = ClipboardSourceApp(bundleIdentifier: "com.example.canonical", name: "Canonical")
+        let editedSource = ClipboardSourceApp(bundleIdentifier: "com.example.edited", name: "Edited")
+        let sharedText = "shared body"
+
+        let canonical = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: sharedText, sourceApp: canonicalSource),
+                config: .default,
+                now: t0
+            )
+        )
+        _ = try store.markCopied(id: canonical.id, now: t0.addingTimeInterval(10))
+        _ = try store.togglePin(id: canonical.id, now: t0.addingTimeInterval(11))
+        _ = try store.rename(id: canonical.id, customTitle: "Canonical Title")
+
+        let edited = try XCTUnwrap(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "draft", sourceApp: editedSource),
+                config: .default,
+                now: t0.addingTimeInterval(5)
+            )
+        )
+
+        let updated = try XCTUnwrap(try store.updateContent(id: edited.id, newText: sharedText))
+        XCTAssertEqual(updated.id, canonical.id)
+        XCTAssertEqual(store.items.count, 1)
+        let merged = try XCTUnwrap(store.items.first)
+        XCTAssertEqual(merged.id, canonical.id)
+        XCTAssertEqual(merged.customTitle, "Canonical Title")
+        XCTAssertTrue(merged.isPinned)
+        XCTAssertEqual(merged.pinnedAt, t0.addingTimeInterval(11))
+        XCTAssertEqual(merged.timesCopied, 3)
+        XCTAssertEqual(merged.firstCopiedAt, t0)
+        XCTAssertEqual(merged.lastCopiedAt, t0.addingTimeInterval(10))
+        XCTAssertEqual(merged.sourceApp, canonicalSource)
+    }
+
+    func testExpiredCorruptBackupsArePrunedAndOrphanCleanupResumes() throws {
+        let (store, directory) = try makeStore()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let orphanURL = blobsDirectory.appendingPathComponent("orphan.bin")
+        try Data("orphan".utf8).write(to: orphanURL)
+
+        let now = fixedDate()
+        let expiredTimestamp = Int(now.timeIntervalSince1970) - Int(HistoryStore.corruptBackupRetentionInterval) - 60
+        let expiredName = "history.corrupt-\(expiredTimestamp).json"
+        try writeCorruptBackup(named: expiredName, in: directory)
+        let backupURL = directory.appendingPathComponent(expiredName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+
+        XCTAssertEqual(store.cleanupOrphanBlobs(now: now), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanURL.path))
+        XCTAssertFalse(store.hasPreservedCorruptManifest(now: now))
+    }
+
+    func testLaunchPrunesExpiredCorruptBackups() throws {
+        let directory = try makeDirectory()
+        _ = HistoryStore(directoryURL: directory)
+        let expiredTimestamp = Int(Date().timeIntervalSince1970)
+            - Int(HistoryStore.corruptBackupRetentionInterval) - 60
+        let expiredName = "history.corrupt-\(expiredTimestamp).json"
+        try writeCorruptBackup(named: expiredName, in: directory)
+
+        let store = HistoryStore(directoryURL: directory)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(expiredName).path))
+        XCTAssertFalse(store.hasPreservedCorruptManifest)
+    }
+
+    func testRecentCorruptBackupsBlockOrphanCleanupUntilExpired() throws {
+        let (store, directory) = try makeStore()
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let orphanURL = blobsDirectory.appendingPathComponent("orphan.bin")
+        try Data("orphan".utf8).write(to: orphanURL)
+
+        let now = fixedDate()
+        let recentTimestamp = Int(now.timeIntervalSince1970) - 60
+        let recentName = "history.corrupt-\(recentTimestamp).json"
+        try writeCorruptBackup(named: recentName, in: directory)
+        let backupURL = directory.appendingPathComponent(recentName)
+
+        XCTAssertTrue(store.hasPreservedCorruptManifest(now: now))
+        XCTAssertEqual(store.cleanupOrphanBlobs(now: now), 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphanURL.path))
+
+        let afterExpiry = now.addingTimeInterval(HistoryStore.corruptBackupRetentionInterval + 120)
+        XCTAssertFalse(store.hasPreservedCorruptManifest(now: afterExpiry))
+        XCTAssertEqual(store.cleanupOrphanBlobs(now: afterExpiry), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanURL.path))
+    }
+
+    func testCorruptBackupRetentionBoundsCountAndKeepsMalformedNamesConservatively() throws {
+        let (store, directory) = try makeStore()
+        let now = fixedDate()
+        let baseTimestamp = Int(now.timeIntervalSince1970)
+        var names: [String] = []
+        for offset in 1...8 {
+            let name = "history.corrupt-\(baseTimestamp - offset * 60).json"
+            names.append(name)
+            try writeCorruptBackup(named: name, in: directory)
+        }
+        let malformedName = "history.corrupt-not-a-timestamp.json"
+        try writeCorruptBackup(named: malformedName, in: directory)
+
+        _ = store.cleanupOrphanBlobs(now: now)
+        let remaining = Set(directoryEntryNames(at: directory).filter { $0.hasPrefix("history.corrupt-") })
+        XCTAssertEqual(remaining, Set(names.prefix(5) + [malformedName]))
+        XCTAssertTrue(store.hasPreservedCorruptManifest(now: now))
+
+        let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
+        let orphanURL = blobsDirectory.appendingPathComponent("orphan.bin")
+        try Data("orphan".utf8).write(to: orphanURL)
+        let muchLater = now.addingTimeInterval(HistoryStore.corruptBackupRetentionInterval * 2)
+        XCTAssertTrue(store.hasPreservedCorruptManifest(now: muchLater))
+        XCTAssertEqual(store.cleanupOrphanBlobs(now: muchLater), 0)
+        XCTAssertEqual(
+            Set(directoryEntryNames(at: directory).filter { $0.hasPrefix("history.corrupt-") }),
+            [malformedName]
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphanURL.path))
+    }
+
+    func testCorruptBackupSymlinkIsNeverRemovedByRetention() throws {
+        let (store, directory) = try makeStore()
+        let now = fixedDate()
+        let outside = try makeDirectory()
+        defer { removeTestDirectory(outside) }
+        let sentinelURL = outside.appendingPathComponent("sentinel.txt")
+        try Data("sentinel".utf8).write(to: sentinelURL)
+        let expiredTimestamp = Int(now.timeIntervalSince1970)
+            - Int(HistoryStore.corruptBackupRetentionInterval) - 60
+        let linkName = "history.corrupt-\(expiredTimestamp).json"
+        let linkURL = directory.appendingPathComponent(linkName)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: sentinelURL)
+
+        _ = store.cleanupOrphanBlobs(now: now)
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: linkURL.path),
+            sentinelURL.path
+        )
+        XCTAssertEqual(try Data(contentsOf: sentinelURL), Data("sentinel".utf8))
+    }
+
+    private func unwrapped<T>(
+        _ value: T?,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> T {
+        try XCTUnwrap(value, file: file, line: line)
+    }
+
+    private func writeCorruptBackup(
+        named name: String,
+        in directory: URL,
+        contents: Data = Data("{broken".utf8)
+    ) throws {
+        let url = directory.appendingPathComponent(name)
+        try contents.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
     private func makeNoisePNG(side: Int) -> Data {
         var state: UInt32 = 0x1234_5678
         var pixels = [UInt8](repeating: 255, count: side * side * 4)

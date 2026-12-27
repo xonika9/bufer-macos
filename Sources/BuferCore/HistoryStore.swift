@@ -1,4 +1,5 @@
 import Darwin
+import Dispatch
 import Foundation
 
 private struct HistoryManifest: Codable {
@@ -15,6 +16,10 @@ public final class HistoryStore: @unchecked Sendable {
     public static let currentSchemaVersion = 1
     private static let corruptBackupPrefix = "history"
     internal static let maxThumbnailBlobBytes = 2 * 1024 * 1024
+    /// Corrupt manifest backups are kept only for a bounded window and count so they cannot
+    /// block orphan-blob cleanup forever.
+    internal static let corruptBackupRetentionInterval: TimeInterval = 30 * 24 * 60 * 60
+    internal static let maxCorruptBackupCount = 5
 
     private struct LoadResult {
         let items: [ClipboardItem]
@@ -28,6 +33,12 @@ public final class HistoryStore: @unchecked Sendable {
     private let fileManager: FileManager
     private let maxManifestBytes: Int
     private let lock = NSLock()
+    /// Serial queue for UI mutations so manifest encoding, atomic writes and `fsync` never block
+    /// the main actor, while preserving call order and the existing lock/rollback semantics.
+    private let persistenceQueue = DispatchQueue(
+        label: "dev.gotacat.Bufer.HistoryStore.persistence",
+        qos: .userInitiated
+    )
     private let manifestEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -87,6 +98,21 @@ public final class HistoryStore: @unchecked Sendable {
         self.storedItems = loadResult.items
         self.hasUnreadableManifest = loadResult.hasUnreadableManifest
         self.preservedCorruptManifest = loadResult.didPreserveCorruptManifest
+        _ = pruneCorruptManifests(now: Date())
+    }
+
+    private func performOffMain<T: Sendable>(
+        _ operation: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            persistenceQueue.async {
+                do {
+                    continuation.resume(returning: try operation())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     public var isStorageDegraded: Bool {
@@ -97,10 +123,20 @@ public final class HistoryStore: @unchecked Sendable {
         preservedCorruptManifest
     }
 
-    /// Whether a backup of a damaged history file, from this or an earlier launch, still sits
-    /// beside `history.json`. Reads the support directory on every call.
+    /// Whether an active (unexpired and within the retained count) backup of a damaged history
+    /// file still sits beside `history.json`. Reads the support directory on every call.
     public var hasPreservedCorruptManifest: Bool {
-        preservedCorruptManifestExists() ?? false
+        hasPreservedCorruptManifest(now: Date())
+    }
+
+    internal func hasPreservedCorruptManifest(now: Date) -> Bool {
+        guard let backups = BuferPrivateStorage.listPreservedCorruptFiles(
+            in: directoryURL,
+            backupPrefix: Self.corruptBackupPrefix
+        ) else {
+            return false
+        }
+        return !Self.activeCorruptBackups(backups, now: now).isEmpty
     }
 
     public var items: [ClipboardItem] {
@@ -152,6 +188,24 @@ public final class HistoryStore: @unchecked Sendable {
             now: now,
             expectedClearGeneration: expectedClearGeneration
         )
+    }
+
+    /// Off-main async variant of `record(snapshot:config:now:expectedClearGeneration:)` for UI callers.
+    @discardableResult
+    public func recordAsync(
+        snapshot: PasteboardSnapshot,
+        config: BuferConfig = .default,
+        now: Date = Date(),
+        expectedClearGeneration: UInt64? = nil
+    ) async throws -> ClipboardItem? {
+        try await performOffMain {
+            try self.record(
+                snapshot: snapshot,
+                config: config,
+                now: now,
+                expectedClearGeneration: expectedClearGeneration
+            )
+        }
     }
 
     private struct StagedBlobSlot {
@@ -549,6 +603,14 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Off-main async variant of `markCopied(id:now:)` for UI callers.
+    @discardableResult
+    public func markCopiedAsync(id: UUID, now: Date = Date()) async throws -> ClipboardItem? {
+        try await performOffMain {
+            try self.markCopied(id: id, now: now)
+        }
+    }
+
     @discardableResult
     public func togglePin(
         id: UUID,
@@ -582,6 +644,18 @@ public final class HistoryStore: @unchecked Sendable {
         return updatedItem
     }
 
+    /// Off-main async variant of `togglePin(id:config:now:)` for UI callers.
+    @discardableResult
+    public func togglePinAsync(
+        id: UUID,
+        config: BuferConfig? = nil,
+        now: Date = Date()
+    ) async throws -> ClipboardItem? {
+        try await performOffMain {
+            try self.togglePin(id: id, config: config, now: now)
+        }
+    }
+
     /// Sets or clears a user-assigned display name for an entry.
     @discardableResult
     public func rename(id: UUID, customTitle: String?) throws -> ClipboardItem? {
@@ -599,8 +673,22 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Off-main async variant of `rename(id:customTitle:)` for UI callers.
+    @discardableResult
+    public func renameAsync(id: UUID, customTitle: String?) async throws -> ClipboardItem? {
+        try await performOffMain {
+            try self.rename(id: id, customTitle: customTitle)
+        }
+    }
+
     /// Replaces the text content of an editable entry (`.text`, `.link`, `.email`, `.color`),
     /// re-classifying type, metrics, and color/URL payloads while preserving pinning and custom title.
+    ///
+    /// Deduplication policy: when the edited content matches another entry's `(type, contentHash)`,
+    /// the pre-existing matching entry stays canonical and absorbs the edited entry's pin state,
+    /// custom title, copy count, timestamps, and most recent source/metadata; the edited duplicate
+    /// is removed and any blobs it no longer references are deleted. The surviving item is returned
+    /// so callers can keep selection on it.
     @discardableResult
     public func updateContent(id: UUID, newText: String) throws -> ClipboardItem? {
         let (updatedItem, blobsToRemove): (ClipboardItem?, [String]) = try lock.withLock {
@@ -640,13 +728,79 @@ public final class HistoryStore: @unchecked Sendable {
                 updated.linkMetadata = nil
             }
 
-            storedItems[index] = updated
+            guard let duplicateIndex = storedItems.firstIndex(where: {
+                $0.id != existing.id
+                    && $0.type == updated.type
+                    && $0.contentHash == updated.contentHash
+            }) else {
+                storedItems[index] = updated
+                try persistOrRollbackLocked(previousItems: previousItems)
+                let blobsToRemove = unreferencedBlobNamesLocked(for: [previousItem])
+                return (updated, blobsToRemove)
+            }
+
+            let duplicate = storedItems[duplicateIndex]
+            var merged = duplicate
+            merged.type = updated.type
+            merged.contentHash = updated.contentHash
+            merged.title = updated.title
+            merged.plainText = updated.plainText
+            merged.urlString = updated.urlString
+            merged.color = updated.color
+            merged.characterCount = updated.characterCount
+            merged.wordCount = updated.wordCount
+            merged.customTitle = updated.customTitle ?? duplicate.customTitle
+            merged.isPinned = duplicate.isPinned || existing.isPinned
+            if duplicate.isPinned {
+                merged.pinnedAt = duplicate.pinnedAt
+            } else if existing.isPinned {
+                merged.pinnedAt = existing.pinnedAt
+            } else {
+                merged.pinnedAt = nil
+            }
+            merged.timesCopied = duplicate.timesCopied + existing.timesCopied
+            merged.firstCopiedAt = min(duplicate.firstCopiedAt, existing.firstCopiedAt)
+            merged.lastCopiedAt = max(duplicate.lastCopiedAt, existing.lastCopiedAt)
+            if existing.lastCopiedAt > duplicate.lastCopiedAt {
+                merged.sourceApp = existing.sourceApp ?? duplicate.sourceApp
+            } else {
+                merged.sourceApp = duplicate.sourceApp ?? existing.sourceApp
+            }
+            merged.linkMetadata = Self.fresherLinkMetadata(updated.linkMetadata, duplicate.linkMetadata)
+
+            storedItems.remove(at: index)
+            if let survivingIndex = storedItems.firstIndex(where: { $0.id == merged.id }) {
+                storedItems[survivingIndex] = merged
+            }
             try persistOrRollbackLocked(previousItems: previousItems)
-            let blobsToRemove = unreferencedBlobNamesLocked(for: [previousItem])
-            return (updated, blobsToRemove)
+            let blobsToRemove = unreferencedBlobNamesLocked(for: [previousItem, duplicate])
+            let result = storedItems.first(where: { $0.id == merged.id }) ?? merged
+            return (result, blobsToRemove)
         }
         removeBlobs(blobsToRemove)
         return updatedItem
+    }
+
+    private static func fresherLinkMetadata(
+        _ lhs: LinkPreviewMetadata?,
+        _ rhs: LinkPreviewMetadata?
+    ) -> LinkPreviewMetadata? {
+        switch (lhs, rhs) {
+        case (nil, let rhs):
+            return rhs
+        case (let lhs, nil):
+            return lhs
+        case let (lhs?, rhs?):
+            return rhs.fetchedAt > lhs.fetchedAt ? rhs : lhs
+        }
+    }
+
+    /// Off-main async variant of `updateContent(id:newText:)` for UI callers.
+    @discardableResult
+    public func updateContentAsync(id: UUID, newText: String) async throws -> ClipboardItem? {
+        try await performOffMain {
+            try self.updateContent(id: id, newText: newText)
+        }
     }
 
     /// Attaches fetched website metadata (title, preview image, favicon) to a `.link` entry.
@@ -814,10 +968,26 @@ public final class HistoryStore: @unchecked Sendable {
         return removedItem
     }
 
+    /// Off-main async variant of `delete(id:)` for UI callers.
+    @discardableResult
+    public func deleteAsync(id: UUID) async throws -> ClipboardItem? {
+        try await performOffMain {
+            try self.delete(id: id)
+        }
+    }
+
     /// Removes every unpinned entry and its blobs, preserving pinned entries.
     @discardableResult
     public func clearUnpinned() throws -> Int {
         try removeUnpinned { _ in true }
+    }
+
+    /// Off-main async variant of `clearUnpinned()` for UI callers.
+    @discardableResult
+    public func clearUnpinnedAsync() async throws -> Int {
+        try await performOffMain {
+            try self.clearUnpinned()
+        }
     }
 
     /// Counts unpinned entries copied at or after `cutoff`.
@@ -831,6 +1001,14 @@ public final class HistoryStore: @unchecked Sendable {
     @discardableResult
     public func deleteRecentUnpinned(since cutoff: Date) throws -> Int {
         try removeUnpinned { $0.lastCopiedAt >= cutoff }
+    }
+
+    /// Off-main async variant of `deleteRecentUnpinned(since:)` for UI callers.
+    @discardableResult
+    public func deleteRecentUnpinnedAsync(since cutoff: Date) async throws -> Int {
+        try await performOffMain {
+            try self.deleteRecentUnpinned(since: cutoff)
+        }
     }
 
     private func removeUnpinned(where shouldRemove: (ClipboardItem) -> Bool) throws -> Int {
@@ -881,13 +1059,30 @@ public final class HistoryStore: @unchecked Sendable {
         return removedCount
     }
 
+    /// Off-main async variant of `applyRetention(config:now:)` for UI callers.
+    @discardableResult
+    public func applyRetentionAsync(
+        config: BuferConfig = .default,
+        now: Date = Date()
+    ) async throws -> Int {
+        try await performOffMain {
+            try self.applyRetention(config: config, now: now)
+        }
+    }
+
     /// Deletes blob files on disk that are not referenced by any stored item.
-    /// Skips deletion whenever an unreadable or preserved corrupt manifest exists so
-    /// blobs needed to recover a broken history file are never wiped automatically.
+    /// Expired or excess corrupt manifest backups are pruned first; deletion is skipped while an
+    /// active unexpired backup exists (or the support directory cannot be verified) so blobs
+    /// needed to recover a broken history file are never wiped automatically.
     @discardableResult
     public func cleanupOrphanBlobs() -> Int {
+        cleanupOrphanBlobs(now: Date())
+    }
+
+    @discardableResult
+    internal func cleanupOrphanBlobs(now: Date) -> Int {
         guard !hasUnreadableManifest,
-              preservedCorruptManifestExists() == false else {
+              pruneCorruptManifests(now: now) else {
             return 0
         }
         guard let entries = BuferPrivateStorage.listDirectoryEntriesWithoutFollowingSymlinks(at: blobsDirectoryURL),
@@ -909,8 +1104,47 @@ public final class HistoryStore: @unchecked Sendable {
         return removed
     }
 
-    private func preservedCorruptManifestExists() -> Bool? {
-        BuferPrivateStorage.containsPreservedCorruptFile(in: directoryURL, backupPrefix: Self.corruptBackupPrefix)
+    /// Deletes expired and excess corrupt backups safely. Returns `true` only when the support
+    /// directory was readable and no active unexpired backup remains.
+    private func pruneCorruptManifests(now: Date) -> Bool {
+        guard let backups = BuferPrivateStorage.listPreservedCorruptFiles(
+            in: directoryURL,
+            backupPrefix: Self.corruptBackupPrefix
+        ) else {
+            return false
+        }
+        let activeNames = Set(Self.activeCorruptBackups(backups, now: now).map(\.name))
+        for backup in backups where !activeNames.contains(backup.name) {
+            _ = BuferPrivateStorage.removeRegularFile(named: backup.name, in: directoryURL)
+        }
+        guard let remaining = BuferPrivateStorage.listPreservedCorruptFiles(
+            in: directoryURL,
+            backupPrefix: Self.corruptBackupPrefix
+        ) else {
+            return false
+        }
+        return Self.activeCorruptBackups(remaining, now: now).isEmpty
+    }
+
+    private static func activeCorruptBackups(
+        _ backups: [BuferPrivateStorage.PreservedCorruptFileInfo],
+        now: Date
+    ) -> [BuferPrivateStorage.PreservedCorruptFileInfo] {
+        let cutoff = now.timeIntervalSince1970 - corruptBackupRetentionInterval
+        var undated: [BuferPrivateStorage.PreservedCorruptFileInfo] = []
+        var dated: [BuferPrivateStorage.PreservedCorruptFileInfo] = []
+        for backup in backups {
+            if let timestamp = backup.timestamp {
+                if Double(timestamp) > cutoff {
+                    dated.append(backup)
+                }
+            } else {
+                // Unknown backup names are kept conservatively so cleanup fails closed.
+                undated.append(backup)
+            }
+        }
+        dated.sort { ($0.timestamp ?? 0) > ($1.timestamp ?? 0) }
+        return undated + Array(dated.prefix(maxCorruptBackupCount))
     }
 
     // MARK: - Blob reads
