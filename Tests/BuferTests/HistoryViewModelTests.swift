@@ -5385,6 +5385,55 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testShortcutKeyMatchingUsesLayoutCharacterInsteadOfRawKeyCode() throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(directory: try makeDirectory())
+        let controller = makeController(harness: harness)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        _ = try recordText("Entry", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        controller.show(previousApplication: nil)
+        viewModel.activeOverlay = .quickLook
+
+        XCTAssertFalse(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_W),
+                modifiers: .command,
+                charactersIgnoringModifiers: ","
+            ),
+            "Dvorak ⌘, should pass through as a menu shortcut"
+        )
+        XCTAssertTrue(controller.isVisible)
+
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_W),
+                modifiers: .command,
+                charactersIgnoringModifiers: "z"
+            ),
+            "AZERTY ⌘Z should not be treated as ⌘W"
+        )
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(viewModel.activeOverlay, .quickLook)
+
+        let searchField = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        searchField.setAccessibilityIdentifier("history.searchField")
+        controller.panel.contentView?.addSubview(searchField)
+        defer { searchField.removeFromSuperview() }
+        XCTAssertTrue(controller.panel.makeFirstResponder(searchField))
+
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_Q),
+                modifiers: .command,
+                charactersIgnoringModifiers: "a"
+            ),
+            "AZERTY ⌘A should reach the focused search field rather than pass through as ⌘Q"
+        )
+    }
+
+    @MainActor
     func testOutsideClickAndAppDeactivationDismissPanelUnlessSuppressed() throws {
         _ = NSApplication.shared
         let center = NotificationCenter()

@@ -1033,9 +1033,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         let isMoveDown = (modifiers.isEmpty && keyCode == UInt16(kVK_DownArrow))
             || (modifiers == .control && shortcutKey == UInt16(kVK_ANSI_N))
         let passesThroughMenuShortcut = modifiers == .command
-            && Self.isCommandMenuShortcut(keyCode: keyCode, shortcutKey: shortcutKey)
+            && Self.isCommandMenuShortcut(shortcutKey: shortcutKey)
         let isCommandW = modifiers == .command
-            && (shortcutKey == UInt16(kVK_ANSI_W) || keyCode == UInt16(kVK_ANSI_W))
+            && shortcutKey == UInt16(kVK_ANSI_W)
 
         if let overlay = viewModel.activeOverlay {
             switch overlay {
@@ -1127,9 +1127,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 }
                 if modifiers == .command
                     && (shortcutKey == UInt16(kVK_ANSI_C)
-                        || shortcutKey == UInt16(kVK_ANSI_A)
-                        || keyCode == UInt16(kVK_ANSI_C)
-                        || keyCode == UInt16(kVK_ANSI_A)) {
+                        || shortcutKey == UInt16(kVK_ANSI_A)) {
                     return isSearchFieldFirstResponder
                 }
                 let quickLookNavigationKeys: [UInt16] = [
@@ -1291,11 +1289,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         ",": kVK_ANSI_Comma
     ]
 
-    private static func isCommandMenuShortcut(keyCode: UInt16, shortcutKey: UInt16) -> Bool {
+    private static func isCommandMenuShortcut(shortcutKey: UInt16) -> Bool {
         let menuKeys: [UInt16] = [
             UInt16(kVK_ANSI_Q), UInt16(kVK_ANSI_Comma), UInt16(kVK_ANSI_H)
         ]
-        return menuKeys.contains(keyCode) || menuKeys.contains(shortcutKey)
+        return menuKeys.contains(shortcutKey)
     }
 
     private var isSearchFieldFirstResponder: Bool {
