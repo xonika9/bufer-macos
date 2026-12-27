@@ -652,9 +652,13 @@ final class HistoryViewModel {
         flatItemIndexByID = indexByID
 
         if selectedItemID.flatMap({ flatItemIndexByID[$0] }) == nil {
+            let hadSelection = selectedItemID != nil
             suppressesSelectionLinkFetch = true
             selectedItemID = flattened.first?.id
             suppressesSelectionLinkFetch = false
+            if hadSelection {
+                selectionKeyboardScrollToken &+= 1
+            }
         }
         invalidateCachedActions()
         switch activeOverlay {
@@ -1204,14 +1208,27 @@ final class HistoryViewModel {
 
     // MARK: - Action execution
 
-    private func promoteItemAfterClipboardWrite(id: UUID, scrollToSelection: Bool) {
-        guard (try? store.markCopied(id: id, now: now())) != nil else {
-            return
+    private func promoteItemAfterClipboardWrite(id: UUID, scrollToSelection: Bool) -> Bool {
+        let promoted: ClipboardItem?
+        do {
+            promoted = try store.markCopied(id: id, now: now())
+        } catch {
+            showStorageErrorBanner()
+            return true
+        }
+        guard promoted != nil else {
+            return false
         }
         syncFromStore(prefetchLinks: false)
         if scrollToSelection {
             selectionKeyboardScrollToken &+= 1
         }
+        return false
+    }
+
+    private struct ClipboardWriteResult {
+        let outcome: PasteOutcome
+        let showedStorageError: Bool
     }
 
     /// Runs a clipboard write for `item`; a successful write promotes the entry before any banner is shown.
@@ -1224,21 +1241,25 @@ final class HistoryViewModel {
             TargetApplication?,
             (@MainActor () -> Void)?
         ) async -> PasteOutcome
-    ) async -> PasteOutcome {
+    ) async -> ClipboardWriteResult {
         closeActionsMenu()
         if checksMissingFiles, hasMissingFilePayload(for: item) {
             showMissingFileBanner()
-            return .failed
+            return ClipboardWriteResult(outcome: .failed, showedStorageError: false)
         }
         var didWriteToPasteboard = false
         let outcome = await write(item, targetApplication) { didWriteToPasteboard = true }
+        var showedStorageError = false
         if didWriteToPasteboard {
-            promoteItemAfterClipboardWrite(id: item.id, scrollToSelection: scrollToSelection)
+            showedStorageError = promoteItemAfterClipboardWrite(
+                id: item.id,
+                scrollToSelection: scrollToSelection
+            )
         }
         if outcome == .failed {
             showPasteFailedBanner()
         }
-        return outcome
+        return ClipboardWriteResult(outcome: outcome, showedStorageError: showedStorageError)
     }
 
     @discardableResult
@@ -1250,7 +1271,7 @@ final class HistoryViewModel {
             of: item,
             checksMissingFiles: true,
             using: pasteDispatcher.paste(item:target:onDidWriteToPasteboard:)
-        )
+        ).outcome
     }
 
     @discardableResult
@@ -1258,21 +1279,23 @@ final class HistoryViewModel {
         guard let item = selectedItem else {
             return nil
         }
-        let outcome = await performClipboardWrite(
+        let result = await performClipboardWrite(
             of: item,
             checksMissingFiles: true,
             scrollToSelection: true,
             using: pasteDispatcher.pasteAndKeepOpen(item:target:onDidWriteToPasteboard:)
         )
-        switch outcome {
-        case .copiedOnly:
-            showStatusBanner(appLocalized("history.action.copyDone", fallback: "Copied"))
-        case .cancelled:
-            showStatusBanner(appLocalized("status.paste.copiedManual", fallback: "Copied — paste with ⌘V"))
-        case .pasted, .failed:
-            break
+        if !result.showedStorageError {
+            switch result.outcome {
+            case .copiedOnly:
+                showStatusBanner(appLocalized("history.action.copyDone", fallback: "Copied"))
+            case .cancelled:
+                showStatusBanner(appLocalized("status.paste.copiedManual", fallback: "Copied — paste with ⌘V"))
+            case .pasted, .failed:
+                break
+            }
         }
-        return outcome
+        return result.outcome
     }
 
     @discardableResult
@@ -1338,8 +1361,9 @@ final class HistoryViewModel {
         }
         return await performClipboardWrite(
             of: item,
+            checksMissingFiles: true,
             using: pasteDispatcher.pastePlainText(item:target:onDidWriteToPasteboard:)
-        )
+        ).outcome
     }
 
     @discardableResult
@@ -1350,7 +1374,7 @@ final class HistoryViewModel {
         return await performClipboardWrite(
             of: item,
             using: pasteDispatcher.pastePNG(item:target:onDidWriteToPasteboard:)
-        )
+        ).outcome
     }
 
     @discardableResult
@@ -1362,7 +1386,7 @@ final class HistoryViewModel {
             of: item,
             checksMissingFiles: true,
             using: pasteDispatcher.copy(item:target:onDidWriteToPasteboard:)
-        )
+        ).outcome
     }
 
     @discardableResult
@@ -1444,6 +1468,9 @@ final class HistoryViewModel {
         emptyMessage: String,
         extract: (Data) async -> String?
     ) async -> String? {
+        guard !Task.isCancelled else {
+            return nil
+        }
         guard let item = selectedItem, item.type == .image else {
             return nil
         }
@@ -1456,6 +1483,9 @@ final class HistoryViewModel {
         let cacheKey = ImageExtractionCacheKey(contentHash: item.contentHash, mode: mode)
 
         if let cached = cachedImageExtraction(for: cacheKey) {
+            guard !Task.isCancelled else {
+                return nil
+            }
             switch cached {
             case .empty:
                 showStatusBanner(emptyMessage)
@@ -1466,7 +1496,10 @@ final class HistoryViewModel {
                     return nil
                 }
                 recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
-                _ = await pasteDispatcher.copyText(extracted, target: capturedTarget)
+                let outcome = await pasteDispatcher.copyText(extracted, target: capturedTarget)
+                if outcome == .failed {
+                    showPasteFailedBanner()
+                }
                 return extracted
             }
         }
@@ -1742,6 +1775,7 @@ final class HistoryViewModel {
             return false
         }
         reloadItems()
+        selectionKeyboardScrollToken &+= 1
         return true
     }
 

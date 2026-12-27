@@ -480,6 +480,11 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             writeError = errno
         } else if !BuferConstants.writeAll(data, to: descriptor) {
             writeError = errno
+        } else if BuferPrivateStorage.retryOnEINTR({ fsync(descriptor) }) != 0 {
+            let syncError = errno
+            if syncError != EINVAL && syncError != ENOTSUP {
+                writeError = syncError
+            }
         }
         if close(descriptor) != 0, writeError == nil {
             writeError = errno

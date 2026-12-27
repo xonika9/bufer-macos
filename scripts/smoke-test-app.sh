@@ -628,7 +628,15 @@ if [[ -n "${BUFER_SMOKE_DATA_DIR:-}" ]]; then
   if [[ "$bufer_data_dir" == "/" ]]; then
     fail "Refusing to use root directory as BUFER_SMOKE_DATA_DIR"
   fi
-  install -d -m 700 "$bufer_data_dir"
+  default_support_dir="${HOME}/Library/Application Support/Bufer"
+  default_support_dir=${default_support_dir:A}
+  if [[ "$default_support_dir" == "$bufer_data_dir" \
+     || "$default_support_dir" == "$bufer_data_dir"/* ]]; then
+    fail "Refusing to use default support directory or its parent as BUFER_SMOKE_DATA_DIR: $BUFER_SMOKE_DATA_DIR"
+  fi
+  if [[ ! -d "$bufer_data_dir" ]]; then
+    mkdir -m 700 "$bufer_data_dir"
+  fi
 else
   smoke_temp_root=$(mktemp -d "${TMPDIR:-/tmp}/bufer-smoke.XXXXXX")
   bufer_data_dir="$smoke_temp_root/data"

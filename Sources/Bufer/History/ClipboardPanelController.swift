@@ -1032,6 +1032,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             || (modifiers == .control && shortcutKey == UInt16(kVK_ANSI_P))
         let isMoveDown = (modifiers.isEmpty && keyCode == UInt16(kVK_DownArrow))
             || (modifiers == .control && shortcutKey == UInt16(kVK_ANSI_N))
+        let passesThroughMenuShortcut = modifiers == .command
+            && Self.isCommandMenuShortcut(keyCode: keyCode, shortcutKey: shortcutKey)
 
         if let overlay = viewModel.activeOverlay {
             switch overlay {
@@ -1040,6 +1042,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.cancelClearHistory()
                 } else if isReturn && modifiers.isEmpty && !isRepeat {
                     _ = viewModel.confirmClearHistory()
+                }
+                if passesThroughMenuShortcut {
+                    return false
                 }
                 return true
 
@@ -1059,6 +1064,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 if isReturn && modifiers.isEmpty && !isRepeat {
                     _ = viewModel.confirmSelectedDeleteRecent()
                     return true
+                }
+                if passesThroughMenuShortcut {
+                    return false
                 }
                 return true
 
@@ -1097,6 +1105,24 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.toggleQuickLook()
                     return true
                 }
+                if passesThroughMenuShortcut {
+                    return false
+                }
+                if modifiers == .command
+                    && (shortcutKey == UInt16(kVK_ANSI_C)
+                        || shortcutKey == UInt16(kVK_ANSI_A)
+                        || keyCode == UInt16(kVK_ANSI_C)
+                        || keyCode == UInt16(kVK_ANSI_A)) {
+                    return false
+                }
+                let quickLookNavigationKeys: [UInt16] = [
+                    UInt16(kVK_UpArrow), UInt16(kVK_DownArrow),
+                    UInt16(kVK_PageUp), UInt16(kVK_PageDown),
+                    UInt16(kVK_Home), UInt16(kVK_End), UInt16(kVK_Tab)
+                ]
+                if quickLookNavigationKeys.contains(keyCode) {
+                    return false
+                }
                 return true
 
             case .filterMenu:
@@ -1121,6 +1147,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     guard !isRepeat else { return true }
                     viewModel.confirmFilterSelection()
                     return true
+                }
+                if passesThroughMenuShortcut {
+                    return false
                 }
                 return true
 
@@ -1261,10 +1290,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         "a": kVK_ANSI_A,
         "c": kVK_ANSI_C,
         "e": kVK_ANSI_E,
+        "h": kVK_ANSI_H,
         "k": kVK_ANSI_K,
         "n": kVK_ANSI_N,
         "o": kVK_ANSI_O,
         "p": kVK_ANSI_P,
+        "q": kVK_ANSI_Q,
         "r": kVK_ANSI_R,
         "s": kVK_ANSI_S,
         "w": kVK_ANSI_W,
@@ -1272,6 +1303,14 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         "y": kVK_ANSI_Y,
         ",": kVK_ANSI_Comma
     ]
+
+    private static func isCommandMenuShortcut(keyCode: UInt16, shortcutKey: UInt16) -> Bool {
+        let menuKeys: [UInt16] = [
+            UInt16(kVK_ANSI_Q), UInt16(kVK_ANSI_W),
+            UInt16(kVK_ANSI_Comma), UInt16(kVK_ANSI_H)
+        ]
+        return menuKeys.contains(keyCode) || menuKeys.contains(shortcutKey)
+    }
 
     /// Maps the typed character to the ANSI key code used by letter and comma shortcuts, so they
     /// follow the printed keys on QWERTZ, AZERTY, and Dvorak. Layouts that type a non-ASCII

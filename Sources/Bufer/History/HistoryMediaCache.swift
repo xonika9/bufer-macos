@@ -209,7 +209,7 @@ final class HistoryMediaCache {
         fileImagePreviewTimestamps.removeAll()
         missingFileImagePreviewIDs.removeAll()
         fileTextPreviewCache.removeAll()
-        fileIconCache = fileIconCache.filter { $0.value != nil }
+        fileIconCache.removeAll()
         return interruptedLoad
     }
 
@@ -220,7 +220,6 @@ final class HistoryMediaCache {
         let interruptedLoad = releaseLargeImages()
         previewLogicalSizes.removeAll()
         appIconCache.removeAll()
-        fileIconCache.removeAll()
         return interruptedLoad
     }
 

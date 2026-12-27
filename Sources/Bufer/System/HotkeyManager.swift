@@ -202,7 +202,7 @@ final class HotkeyManager {
         }
         let installStatus = ensureHandlerInstalled()
         guard installStatus == noErr else {
-            if activeRegistration == nil && desiredDescriptor == nil {
+            if activeRegistration == nil {
                 desiredDescriptor = descriptor
             }
             updateState(.failed(descriptor, installStatus))
@@ -212,7 +212,7 @@ final class HotkeyManager {
         let newID = makeNextID()
         let status = registrar.registerHotKey(descriptor: descriptor, id: newID)
         guard status == noErr else {
-            if activeRegistration == nil && desiredDescriptor == nil {
+            if activeRegistration == nil {
                 desiredDescriptor = descriptor
             }
             let failureState = mapFailure(status, descriptor: descriptor)

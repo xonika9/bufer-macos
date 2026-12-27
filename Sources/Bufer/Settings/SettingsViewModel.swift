@@ -279,9 +279,26 @@ final class SettingsViewModel {
         let previousAppearance = config.appearanceMode
         let previousFetchLinkPreviews = config.fetchLinkPreviews
         let previousHotkey = hotkey
+        let previousActiveDescriptor = hotkeyManager.activeDescriptor
 
         let target = BuferConfig.default
+        let hotkeyChanged = previousHotkey != target.hotkey
+        if hotkeyChanged {
+            let state = hotkeyManager.register(target.hotkey)
+            hotkeyState = state
+            guard case let .registered(active) = state, active == target.hotkey else {
+                return false
+            }
+        }
         guard persist(target) else {
+            if hotkeyChanged {
+                if let previousActiveDescriptor {
+                    hotkeyState = hotkeyManager.register(previousActiveDescriptor)
+                } else {
+                    hotkeyManager.unregister()
+                    hotkeyState = hotkeyManager.state
+                }
+            }
             return false
         }
 
@@ -303,12 +320,8 @@ final class SettingsViewModel {
         if previousFetchLinkPreviews != config.fetchLinkPreviews {
             onFetchLinkPreviewsChanged?(config.fetchLinkPreviews)
         }
-        if previousHotkey != config.hotkey {
-            let state = hotkeyManager.register(config.hotkey)
-            hotkeyState = state
-            if case let .registered(active) = state {
-                hotkey = active
-            }
+        if hotkeyChanged {
+            hotkey = target.hotkey
         }
         return true
     }
@@ -342,7 +355,17 @@ final class SettingsViewModel {
     }
 
     private func applyRetentionToHistory() {
-        let removed = (try? historyStore.applyRetention(config: config)) ?? 0
+        let removed: Int
+        do {
+            removed = try historyStore.applyRetention(config: config)
+        } catch {
+            refreshHistoryStatus()
+            configErrorMessage = appLocalized(
+                "status.storageError",
+                fallback: "Couldn't update history on disk"
+            )
+            return
+        }
         refreshHistoryStatus()
         if removed > 0 {
             onHistoryCleared?()

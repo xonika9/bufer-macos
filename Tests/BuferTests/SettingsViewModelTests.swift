@@ -281,6 +281,58 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(sut.registrar.registerRequests.count, registrationCount)
     }
 
+    @MainActor
+    func testRestoreDefaultConfigConflictDoesNotPersistConflictingDefaultHotkey() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(directory: directory)
+        defer { sut.monitor.stop() }
+        let custom = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x0B,
+                carbonModifiers: HotkeyDescriptor.commandKey
+            )
+        )
+        sut.model.updateHotkey(custom)
+        XCTAssertEqual(sut.configStore.load().hotkey, custom)
+
+        sut.registrar.registerStatuses = [OSStatus(-9878)]
+        let restored = sut.model.restoreDefaultConfig()
+
+        XCTAssertFalse(restored)
+        XCTAssertEqual(sut.configStore.load().hotkey, custom)
+        XCTAssertEqual(sut.model.config.hotkey, custom)
+        XCTAssertEqual(sut.model.hotkey, custom)
+        XCTAssertEqual(sut.hotkeyManager.activeDescriptor, custom)
+        XCTAssertTrue(sut.model.hotkeyStatusIsError)
+    }
+
+    @MainActor
+    func testRestoreDefaultConfigPersistenceFailureKeepsCustomHotkeyAndShowsError() throws {
+        let directory = try makeDirectory()
+        let sut = try makeSUT(directory: directory)
+        defer { sut.monitor.stop() }
+        let custom = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x0B,
+                carbonModifiers: HotkeyDescriptor.commandKey
+            )
+        )
+        sut.model.updateHotkey(custom)
+        XCTAssertEqual(sut.hotkeyManager.activeDescriptor, custom)
+
+        let configURL = directory.appendingPathComponent("config/config.json")
+        try FileManager.default.removeItem(at: configURL)
+        try FileManager.default.createDirectory(at: configURL, withIntermediateDirectories: false)
+
+        XCTAssertFalse(sut.model.restoreDefaultConfig())
+
+        XCTAssertEqual(sut.model.hotkey, custom)
+        XCTAssertEqual(sut.model.config.hotkey, custom)
+        XCTAssertEqual(sut.hotkeyManager.activeDescriptor, custom)
+        XCTAssertEqual(sut.model.hotkeyState, .registered(custom))
+        XCTAssertNotNil(sut.model.configErrorMessage)
+    }
+
     // MARK: - History and storage
 
     @MainActor
@@ -335,6 +387,52 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(sut.model.config.retentionPeriod, .sevenDays)
         XCTAssertEqual(sut.configStore.load().retentionPeriod, .sevenDays)
         XCTAssertEqual(sut.historyStore.items.map(\.plainText), ["recent"])
+    }
+
+    @MainActor
+    func testSetHistoryLimitAndRetentionSurfaceHistoryWriteErrors() throws {
+        func failHistoryWrites(in directory: URL) throws {
+            let historyURL = directory.appendingPathComponent("history/history.json")
+            try FileManager.default.removeItem(at: historyURL)
+            try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+        }
+        func assertErrorSurfaced(_ model: SettingsViewModel) {
+            XCTAssertTrue(
+                model.hasHistoryStorageIssue || model.configErrorMessage != nil,
+                "Expected storage error to be surfaced"
+            )
+        }
+
+        let limitDirectory = try makeDirectory()
+        let limitSUT = try makeSUT(directory: limitDirectory)
+        defer { limitSUT.monitor.stop() }
+        let base = Date(timeIntervalSince1970: 4_102_444_800)
+        for index in 0..<105 {
+            try limitSUT.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "limit-\(index)"),
+                config: .default,
+                now: base.addingTimeInterval(TimeInterval(index))
+            )
+        }
+        try failHistoryWrites(in: limitDirectory)
+        limitSUT.model.setHistoryLimit(.items100)
+        XCTAssertEqual(limitSUT.configStore.load().historyLimit, .items100)
+        XCTAssertEqual(limitSUT.historyStore.itemCount, 105)
+        assertErrorSurfaced(limitSUT.model)
+
+        let retentionDirectory = try makeDirectory()
+        let retentionSUT = try makeSUT(directory: retentionDirectory)
+        defer { retentionSUT.monitor.stop() }
+        try retentionSUT.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "old"),
+            config: BuferConfig(historyLimit: .items1000, retentionPeriod: .forever),
+            now: Date(timeIntervalSince1970: 1_577_836_800)
+        )
+        try failHistoryWrites(in: retentionDirectory)
+        retentionSUT.model.setRetentionPeriod(.sevenDays)
+        XCTAssertEqual(retentionSUT.configStore.load().retentionPeriod, .sevenDays)
+        XCTAssertEqual(retentionSUT.historyStore.itemCount, 1)
+        assertErrorSurfaced(retentionSUT.model)
     }
 
     @MainActor

@@ -196,6 +196,34 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(manager.activeDescriptor, .default)
     }
 
+    func testSecondFailedRegistrationReplacesDesiredDescriptorForWakeRetry() throws {
+        let spy = HotkeyRegistrarSpy()
+        let manager = makeManager(registrar: spy)
+        let first = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x00,
+                carbonModifiers: HotkeyDescriptor.commandKey | HotkeyDescriptor.shiftKey
+            )
+        )
+        let second = try XCTUnwrap(
+            HotkeyDescriptor(
+                keyCode: 0x01,
+                carbonModifiers: HotkeyDescriptor.controlKey | HotkeyDescriptor.optionKey
+            )
+        )
+        XCTAssertNil(manager.activeDescriptor)
+
+        spy.registerStatuses = [OSStatus(-9878), OSStatus(-9878), noErr]
+        XCTAssertEqual(manager.register(first), .conflict(first))
+        XCTAssertEqual(manager.register(second), .conflict(second))
+        XCTAssertNil(manager.activeDescriptor)
+
+        manager.handleWake()
+        XCTAssertEqual(spy.registerRequests.map(\.descriptor), [first, second, second])
+        XCTAssertEqual(manager.activeDescriptor, second)
+        XCTAssertEqual(manager.state, .registered(second))
+    }
+
     func testTriggerOnlyFiresForActiveHotkeyID() async throws {
         let spy = HotkeyRegistrarSpy()
         let manager = makeManager(registrar: spy)

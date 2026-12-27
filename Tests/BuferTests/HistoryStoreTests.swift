@@ -2005,6 +2005,59 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(Set(HistoryStore(directoryURL: directory).items.map(\.id)), Set([justBefore.id, pinnedAtCutoff.id]))
     }
 
+    func testFailedClearAndDeleteRecentRollBackClearGeneration() throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let now = fixedDate()
+        let pinned = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "pinned"), config: .default, now: now)
+        )
+        _ = try store.togglePin(id: pinned.id, now: now)
+        _ = try store.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned-1"),
+            config: .default,
+            now: now.addingTimeInterval(1)
+        )
+        _ = try store.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned-2"),
+            config: .default,
+            now: now.addingTimeInterval(2)
+        )
+        let historyURL = directory.appendingPathComponent("history.json")
+        let generation = store.currentClearGeneration()
+
+        try FileManager.default.removeItem(at: historyURL)
+        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.clearUnpinned())
+        XCTAssertEqual(store.currentClearGeneration(), generation)
+
+        try? FileManager.default.removeItem(at: historyURL)
+        XCTAssertNotNil(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "after-clear"),
+                config: .default,
+                now: now.addingTimeInterval(3),
+                expectedClearGeneration: generation
+            )
+        )
+
+        let generationBeforeDelete = store.currentClearGeneration()
+        try? FileManager.default.removeItem(at: historyURL)
+        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.deleteRecentUnpinned(since: now.addingTimeInterval(1.5)))
+        XCTAssertEqual(store.currentClearGeneration(), generationBeforeDelete)
+
+        try? FileManager.default.removeItem(at: historyURL)
+        XCTAssertNotNil(
+            try store.record(
+                snapshot: PasteboardSnapshot(plainText: "after-delete"),
+                config: .default,
+                now: now.addingTimeInterval(4),
+                expectedClearGeneration: generationBeforeDelete
+            )
+        )
+    }
+
     func testLegacyArrayManifestLoadsCleanlyAndUpgradesOnFlush() throws {
         let directory = try makeDirectory()
         let now = fixedDate()

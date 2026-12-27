@@ -553,6 +553,35 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(pinAction.title, appLocalized("actions.pin", fallback: "Pin"))
     }
 
+    @MainActor
+    func testSelectionKeyboardScrollTokenAdvancesOnPinAndSelectionReplacement() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        let text = try recordText("Alpha note", source: nil, at: date(14, 0), in: harness.store)
+        let link = try recordLink("https://example.com/pin-scroll", source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        viewModel.selectItem(text.id)
+        let pinToken = viewModel.selectionKeyboardScrollToken
+        XCTAssertTrue(viewModel.performTogglePin())
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, pinToken + 1)
+
+        viewModel.selectedFilter = .all
+        viewModel.selectItem(link.id)
+        let filterToken = viewModel.selectionKeyboardScrollToken
+        viewModel.selectedFilter = .text
+        XCTAssertEqual(viewModel.selectedItemID, text.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, filterToken + 1)
+
+        viewModel.selectedFilter = .all
+        viewModel.selectItem(link.id)
+        let searchToken = viewModel.selectionKeyboardScrollToken
+        viewModel.searchQuery = "Alpha"
+        XCTAssertEqual(viewModel.selectedItemID, text.id)
+        XCTAssertEqual(viewModel.selectionKeyboardScrollToken, searchToken + 1)
+    }
+
     // MARK: - Open link / show in Finder
 
     @MainActor
@@ -2525,6 +2554,88 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testPreStartCancelledImageExtractionDoesNotRecordOrCopyCachedText() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Cached OCR", qrResult: nil)
+        let harness = try makeHarness(directory: directory, imageTextExtractor: extractor)
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let initial = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(initial, "Cached OCR")
+        let payloadCount = harness.writer.payloads.count
+        let itemsBefore = harness.store.items
+        viewModel.selectItem(image.id)
+        viewModel.clearStatusBanner()
+
+        let cancelledTask = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        cancelledTask.cancel()
+        let result = await cancelledTask.value
+
+        XCTAssertNil(result)
+        XCTAssertEqual(harness.writer.payloads.count, payloadCount)
+        XCTAssertEqual(harness.store.items, itemsBefore)
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+        XCTAssertNil(viewModel.statusBannerMessage)
+    }
+
+    @MainActor
+    func testPreStartCancelledImageExtractionDoesNotHijackInFlightGeneration() async throws {
+        let directory = try makeDirectory()
+        let gated = GatedImageTextExtractor()
+        let harness = try makeHarness(directory: directory, imageTextExtractor: gated)
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let inFlight = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await gated.waitForStart()
+        let cancelledTask = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        cancelledTask.cancel()
+        let cancelledResult = await cancelledTask.value
+        XCTAssertNil(cancelledResult)
+
+        gated.complete(with: "In-flight OCR")
+        let inFlightResult = await inFlight.value
+        XCTAssertEqual(inFlightResult, "In-flight OCR")
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "In-flight OCR")
+    }
+
+    @MainActor
+    func testCachedImageExtractionPasteboardFailureShowsPasteFailedBanner() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Cached OCR", qrResult: nil)
+        let harness = try makeHarness(directory: directory, imageTextExtractor: extractor)
+        let viewModel = harness.viewModel
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let initial = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(initial, "Cached OCR")
+        viewModel.selectItem(image.id)
+        viewModel.clearStatusBanner()
+        harness.writer.shouldFailWrite = true
+
+        let result = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(result, "Cached OCR")
+        XCTAssertEqual(
+            viewModel.statusBannerMessage,
+            appLocalized("status.paste.failed", fallback: "Couldn't copy to clipboard")
+        )
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+    }
+
+    @MainActor
     func testActionsMenuImageExtractionIsCancelledByCancelPendingImageExtraction() async throws {
         let directory = try makeDirectory()
         let gated = GatedImageTextExtractor()
@@ -3468,6 +3579,36 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testCopyAndPasteKeepOpenSurfaceStorageErrorWhenMarkCopiedFails() async throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 4242, localizedName: "Notes"))
+        let item = try recordText("Storage failure item", source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(item.id)
+        try replaceHistoryFileWithDirectoryToFailWrites(
+            at: BuferConstants.historyFileURL(in: directory)
+        )
+        let expectedStorageError = appLocalized(
+            "status.storageError",
+            fallback: "Couldn't update history on disk"
+        )
+
+        let copyOutcome = await viewModel.performCopy()
+        XCTAssertEqual(copyOutcome, .copiedOnly)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Storage failure item")
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedStorageError)
+
+        viewModel.clearStatusBanner()
+        let keepOpenOutcome = await viewModel.performPasteAndKeepOpen()
+        XCTAssertEqual(keepOpenOutcome, .copiedOnly)
+        XCTAssertEqual(harness.writer.payloads.count, 2)
+        XCTAssertEqual(harness.writer.payloads.last?.plainText, "Storage failure item")
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedStorageError)
+    }
+
+    @MainActor
     func testDeletedFileItemBlocksPasteCopyRevealAndShareWithMissingFileBanner() async throws {
         let directory = try makeDirectory()
         let harness = try makeHarness(directory: directory, trustInitially: true)
@@ -3507,6 +3648,12 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.clearStatusBanner()
         let copyOutcome = await viewModel.performCopy()
         XCTAssertEqual(copyOutcome, .failed)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
+
+        viewModel.clearStatusBanner()
+        let plainOutcome = await viewModel.performPasteWithoutFormatting()
+        XCTAssertEqual(plainOutcome, .failed)
         XCTAssertTrue(harness.writer.payloads.isEmpty)
         XCTAssertEqual(viewModel.statusBannerMessage, expectedMissing)
 
@@ -4100,6 +4247,55 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(vm.isQuickLookPresented)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Space), modifiers: []))
         XCTAssertFalse(vm.isQuickLookPresented)
+    }
+
+    @MainActor
+    func testOverlayKeyHandlersPassThroughMenuShortcutsAndQuickLookNavigation() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: false)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        defer { controller.hide() }
+        let vm = controller.viewModel
+        _ = try recordText("Overlay item", source: nil, at: date(14, 0), in: harness.store)
+        vm.reloadItems()
+
+        let menuShortcuts: [(UInt16, NSEvent.ModifierFlags)] = [
+            (UInt16(kVK_ANSI_Q), .command),
+            (UInt16(kVK_ANSI_Comma), .command)
+        ]
+        for overlay: HistoryOverlay in [.clearConfirmation, .deleteRecent, .filterMenu, .quickLook] {
+            vm.activeOverlay = overlay
+            for (keyCode, modifiers) in menuShortcuts {
+                XCTAssertFalse(
+                    controller.handlePanelKeyDown(keyCode: keyCode, modifiers: modifiers),
+                    "Expected menu shortcut to pass through in \(overlay)"
+                )
+            }
+        }
+
+        vm.activeOverlay = .quickLook
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_C), modifiers: .command))
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_UpArrow), modifiers: []))
+        XCTAssertFalse(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
+
+        vm.activeOverlay = .filterMenu
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(
+                keyCode: UInt16(kVK_ANSI_A),
+                modifiers: [],
+                charactersIgnoringModifiers: "a"
+            )
+        )
+        XCTAssertTrue(vm.isFilterMenuOpen)
     }
 
     @MainActor
@@ -4834,6 +5030,21 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         let restoredText = await loadFileTextPreview(for: recopied, in: viewModel)
         XCTAssertEqual(restoredText, "restored")
         XCTAssertNotNil(viewModel.fileIcon(for: recopied))
+    }
+
+    @MainActor
+    func testReleaseFullImageCacheDropsCachedFileIcons() throws {
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let viewModel = harness.viewModel
+        let fileURL = directory.appendingPathComponent("cached-icon.txt")
+        let item = try recordFile(named: "cached-icon.txt", in: directory, at: date(14, 0), store: harness.store)
+
+        XCTAssertNotNil(viewModel.fileIcon(for: item))
+        try FileManager.default.removeItem(at: fileURL)
+        viewModel.releaseFullImageCache()
+
+        XCTAssertNil(viewModel.fileIcon(for: item))
     }
 
     @MainActor

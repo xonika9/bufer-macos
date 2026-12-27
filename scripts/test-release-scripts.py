@@ -3697,6 +3697,23 @@ exit 0
             self.assertFalse((self.state / "events.log").exists())
             self.assertEqual(victim_lock.read_text(), "do-not-touch\n")
 
+    def test_smoke_test_rejects_default_support_dir_as_data_dir(self):
+        support_dir = self.home / "Library/Application Support/Bufer"
+        support_dir.mkdir(parents=True, mode=0o700)
+        candidates = (str(support_dir), str(support_dir) + "/", str(support_dir.parent))
+        for candidate in candidates:
+            with self.subTest(candidate=candidate):
+                events_log = self.state / "events.log"
+                events_log.unlink(missing_ok=True)
+                result = self.run_smoke(
+                    "normal", extra_env={"BUFER_SMOKE_DATA_DIR": candidate}
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("BUFER_SMOKE_DATA_DIR", result.stderr)
+                self.assertFalse(events_log.exists())
+                self.assertFalse((support_dir / "dev.gotacat.Bufer.instance.lock").exists())
+                self.assertTrue(support_dir.is_dir())
+
     def test_hung_second_instance_times_out_and_cleans_up_owned_processes(self):
         started = time.monotonic()
         result = self.run_smoke("hung_second")

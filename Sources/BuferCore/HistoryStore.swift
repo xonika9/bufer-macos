@@ -835,6 +835,7 @@ public final class HistoryStore: @unchecked Sendable {
 
     private func removeUnpinned(where shouldRemove: (ClipboardItem) -> Bool) throws -> Int {
         let (removedCount, blobsToRemove): (Int, [String]) = try lock.withLock {
+            let previousClearGeneration = clearGeneration
             clearGeneration &+= 1
             let previousItems = storedItems
             let removed = storedItems.filter { !$0.isPinned && shouldRemove($0) }
@@ -842,7 +843,12 @@ public final class HistoryStore: @unchecked Sendable {
                 return (0, [])
             }
             storedItems.removeAll { !$0.isPinned && shouldRemove($0) }
-            try persistOrRollbackLocked(previousItems: previousItems)
+            do {
+                try persistOrRollbackLocked(previousItems: previousItems)
+            } catch {
+                clearGeneration = previousClearGeneration
+                throw error
+            }
             let blobsToRemove = unreferencedBlobNamesLocked(for: removed)
             return (removed.count, blobsToRemove)
         }

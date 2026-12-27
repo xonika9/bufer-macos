@@ -344,6 +344,13 @@ struct ClipboardHistoryView: View {
                 )
             )
             .accessibilityIdentifier("history.list")
+            .onAppear {
+                guard let selectedID = model.selectedItemID,
+                      selectedID != model.flatItems.first?.id else {
+                    return
+                }
+                proxy.scrollTo(selectedID, anchor: nil)
+            }
             .onChange(of: model.selectionKeyboardScrollToken) { _, _ in
                 guard let selectedID = model.selectedItemID else {
                     return
@@ -394,11 +401,13 @@ struct ClipboardHistoryView: View {
         VStack(spacing: 0) {
             if let item = model.selectedItem {
                 EntryPreviewView(item: item, model: model)
+                    .id(item.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 ScrollView {
                     EntryInformationView(item: item, model: model)
                 }
+                .id(item.id)
                 .scrollIndicators(.hidden)
                 .frame(height: 196)
                 .mask(
