@@ -117,6 +117,15 @@ struct EditContentConfirmationRequest: Equatable {
     let overlayToken: UInt64
 }
 
+struct DeleteRecentConfirmationRequest: Equatable {
+    let window: RecentDeleteWindow
+    let overlayToken: UInt64
+}
+
+struct ClearHistoryConfirmationRequest: Equatable {
+    let overlayToken: UInt64
+}
+
 @Observable
 @MainActor
 final class HistoryViewModel {
@@ -197,6 +206,10 @@ final class HistoryViewModel {
             }
             if oldValue == .deleteRecent && activeOverlay != .deleteRecent {
                 deleteRecentCounts = [:]
+                deleteRecentOverlaySession &+= 1
+            }
+            if oldValue == .clearConfirmation && activeOverlay != .clearConfirmation {
+                clearHistoryOverlaySession &+= 1
             }
             if oldValue != nil && activeOverlay == nil && !suppressesOverlayFocusRestore {
                 requestSearchFocus()
@@ -357,6 +370,8 @@ final class HistoryViewModel {
     @ObservationIgnored private var renamingItemID: UUID?
     @ObservationIgnored private var renameOverlaySession: UInt64 = 0
     @ObservationIgnored private var editOverlaySession: UInt64 = 0
+    @ObservationIgnored private var deleteRecentOverlaySession: UInt64 = 0
+    @ObservationIgnored private var clearHistoryOverlaySession: UInt64 = 0
     @ObservationIgnored private let mutationTracker = PendingMutationTracker()
     @ObservationIgnored private var isHistoryConfirmationInFlight = false
     private var editingItemID: UUID?
@@ -2045,6 +2060,7 @@ final class HistoryViewModel {
         guard totalItemCount > 0 else {
             return
         }
+        deleteRecentOverlaySession &+= 1
         snapshotDeleteRecentCounts(from: store.items)
         let windows = RecentDeleteWindow.allCases
         selectedDeleteRecentIndex = windows.firstIndex(where: { deleteRecentCount(for: $0) > 0 }) ?? 0
@@ -2093,19 +2109,52 @@ final class HistoryViewModel {
         deleteRecentCounts = counts
     }
 
-    func makeDeleteRecentConfirmationRequest() -> RecentDeleteWindow? {
+    func makeDeleteRecentConfirmationRequest() -> DeleteRecentConfirmationRequest? {
         let windows = RecentDeleteWindow.allCases
         guard activeOverlay == .deleteRecent, windows.indices.contains(selectedDeleteRecentIndex) else {
             return nil
         }
-        return windows[selectedDeleteRecentIndex]
+        return DeleteRecentConfirmationRequest(
+            window: windows[selectedDeleteRecentIndex],
+            overlayToken: deleteRecentOverlaySession
+        )
     }
 
     @discardableResult
     func confirmDeleteRecent(_ window: RecentDeleteWindow) async -> Int {
         guard !isHistoryConfirmationInFlight else { return 0 }
+        return await performConfirmDeleteRecent(window, overlayToken: nil)
+    }
+
+    @discardableResult
+    func confirmDeleteRecentCaptured(_ request: DeleteRecentConfirmationRequest) async -> Int {
+        guard !isHistoryConfirmationInFlight else { return 0 }
+        guard activeOverlay == .deleteRecent,
+              deleteRecentOverlaySession == request.overlayToken else {
+            return 0
+        }
+        guard countRecentEntries(in: request.window) > 0 else {
+            return 0
+        }
+        return await performConfirmDeleteRecent(
+            request.window,
+            overlayToken: request.overlayToken
+        )
+    }
+
+    private func performConfirmDeleteRecent(
+        _ window: RecentDeleteWindow,
+        overlayToken: UInt64?
+    ) async -> Int {
+        guard !isHistoryConfirmationInFlight else { return 0 }
         mutationTracker.begin()
         defer { mutationTracker.end() }
+        if let overlayToken {
+            guard activeOverlay == .deleteRecent,
+                  deleteRecentOverlaySession == overlayToken else {
+                return 0
+            }
+        }
         activeOverlay = nil
         cancelPendingImageExtraction()
         isHistoryConfirmationInFlight = true
@@ -2130,20 +2179,13 @@ final class HistoryViewModel {
 
     @discardableResult
     func confirmSelectedDeleteRecent() async -> Int {
-        let windows = RecentDeleteWindow.allCases
-        guard windows.indices.contains(selectedDeleteRecentIndex) else {
-            activeOverlay = nil
+        guard let request = makeDeleteRecentConfirmationRequest() else {
+            if activeOverlay == .deleteRecent {
+                activeOverlay = nil
+            }
             return 0
         }
-        return await confirmDeleteRecentCaptured(windows[selectedDeleteRecentIndex])
-    }
-
-    @discardableResult
-    func confirmDeleteRecentCaptured(_ window: RecentDeleteWindow) async -> Int {
-        guard countRecentEntries(in: window) > 0 else {
-            return 0
-        }
-        return await confirmDeleteRecent(window)
+        return await confirmDeleteRecentCaptured(request)
     }
 
     func cancelDeleteRecent() {
@@ -2154,14 +2196,43 @@ final class HistoryViewModel {
         guard totalItemCount > 0 else {
             return
         }
+        clearHistoryOverlaySession &+= 1
         activeOverlay = .clearConfirmation
+    }
+
+    func makeClearHistoryConfirmationRequest() -> ClearHistoryConfirmationRequest? {
+        guard activeOverlay == .clearConfirmation else {
+            return nil
+        }
+        return ClearHistoryConfirmationRequest(overlayToken: clearHistoryOverlaySession)
     }
 
     @discardableResult
     func confirmClearHistory() async -> Int {
         guard !isHistoryConfirmationInFlight else { return 0 }
+        return await performConfirmClearHistory(overlayToken: nil)
+    }
+
+    @discardableResult
+    func confirmClearHistory(_ request: ClearHistoryConfirmationRequest) async -> Int {
+        guard !isHistoryConfirmationInFlight else { return 0 }
+        guard activeOverlay == .clearConfirmation,
+              clearHistoryOverlaySession == request.overlayToken else {
+            return 0
+        }
+        return await performConfirmClearHistory(overlayToken: request.overlayToken)
+    }
+
+    private func performConfirmClearHistory(overlayToken: UInt64?) async -> Int {
+        guard !isHistoryConfirmationInFlight else { return 0 }
         mutationTracker.begin()
         defer { mutationTracker.end() }
+        if let overlayToken {
+            guard activeOverlay == .clearConfirmation,
+                  clearHistoryOverlaySession == overlayToken else {
+                return 0
+            }
+        }
         activeOverlay = nil
         cancelPendingImageExtraction()
         isHistoryConfirmationInFlight = true

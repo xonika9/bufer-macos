@@ -1078,7 +1078,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 if isEscape {
                     viewModel.cancelClearHistory()
                 } else if isReturn && modifiers.isEmpty && !isRepeat {
-                    enqueueHistoryAction { [viewModel] in _ = await viewModel.confirmClearHistory() }
+                    if let request = viewModel.makeClearHistoryConfirmationRequest() {
+                        enqueueHistoryAction { [viewModel] in
+                            _ = await viewModel.confirmClearHistory(request)
+                        }
+                    }
                 }
                 if passesThroughMenuShortcut {
                     return false
@@ -1104,9 +1108,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     return true
                 }
                 if isReturn && modifiers.isEmpty && !isRepeat {
-                    if let window = viewModel.makeDeleteRecentConfirmationRequest() {
+                    if let request = viewModel.makeDeleteRecentConfirmationRequest() {
                         enqueueHistoryAction { [viewModel] in
-                            _ = await viewModel.confirmDeleteRecentCaptured(window)
+                            _ = await viewModel.confirmDeleteRecentCaptured(request)
                         }
                     }
                     return true

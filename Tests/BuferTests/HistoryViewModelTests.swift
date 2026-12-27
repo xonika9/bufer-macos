@@ -4919,6 +4919,200 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(viewModel.activeOverlay, .rename)
     }
 
+    @MainActor
+    func testQueuedClearConfirmationIgnoredAfterEscapeCancellation() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = makeController(harness: harness)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        let pinTarget = try recordText(
+            "Pin target",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-3600),
+            in: harness.store
+        )
+        let victim = try recordText(
+            "Victim",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-60),
+            in: harness.store
+        )
+        viewModel.reloadItems()
+        viewModel.selectItem(pinTarget.id)
+
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: [.command, .shift])
+        )
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.control, .shift])
+        )
+        XCTAssertEqual(viewModel.activeOverlay, .clearConfirmation)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(viewModel.activeOverlay)
+
+        gate.release()
+        await controller.waitForPendingHistoryAction()
+        harness.store.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), Set([pinTarget.id, victim.id]))
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == pinTarget.id })?.isPinned, true)
+    }
+
+    @MainActor
+    func testQueuedClearConfirmationIgnoredAfterOverlayReplacement() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = makeController(harness: harness)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        let pinTarget = try recordText(
+            "Pin target",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-3600),
+            in: harness.store
+        )
+        let victim = try recordText(
+            "Victim",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-60),
+            in: harness.store
+        )
+        viewModel.reloadItems()
+        viewModel.selectItem(pinTarget.id)
+
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: [.command, .shift])
+        )
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.control, .shift])
+        )
+        XCTAssertEqual(viewModel.activeOverlay, .clearConfirmation)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        viewModel.beginRename()
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+
+        gate.release()
+        await controller.waitForPendingHistoryAction()
+        harness.store.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), Set([pinTarget.id, victim.id]))
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == pinTarget.id })?.isPinned, true)
+    }
+
+    @MainActor
+    func testQueuedDeleteRecentIgnoredAfterEscapeCancellation() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = makeController(harness: harness)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        let pinTarget = try recordText(
+            "Pin target",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-3600),
+            in: harness.store
+        )
+        let victim = try recordText(
+            "Victim",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-60),
+            in: harness.store
+        )
+        viewModel.reloadItems()
+        viewModel.selectItem(pinTarget.id)
+
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: [.command, .shift])
+        )
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.shift, .command])
+        )
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 0)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(viewModel.activeOverlay)
+
+        gate.release()
+        await controller.waitForPendingHistoryAction()
+        harness.store.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), Set([pinTarget.id, victim.id]))
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == pinTarget.id })?.isPinned, true)
+    }
+
+    @MainActor
+    func testQueuedDeleteRecentIgnoredAfterOverlayReplacement() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory, trustInitially: true)
+        let controller = makeController(harness: harness)
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        let pinTarget = try recordText(
+            "Pin target",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-3600),
+            in: harness.store
+        )
+        let victim = try recordText(
+            "Victim",
+            source: nil,
+            at: defaultNow.addingTimeInterval(-60),
+            in: harness.store
+        )
+        viewModel.reloadItems()
+        viewModel.selectItem(pinTarget.id)
+
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_P), modifiers: [.command, .shift])
+        )
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+
+        XCTAssertTrue(
+            controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.shift, .command])
+        )
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 0)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        viewModel.beginRename()
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+
+        gate.release()
+        await controller.waitForPendingHistoryAction()
+        harness.store.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), Set([pinTarget.id, victim.id]))
+        XCTAssertEqual(viewModel.activeOverlay, .rename)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == pinTarget.id })?.isPinned, true)
+    }
+
     // MARK: - Helpers
 
     private let textEditSource = ClipboardSourceApp(
