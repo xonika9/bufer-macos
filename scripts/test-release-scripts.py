@@ -1719,6 +1719,20 @@ exit 1
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SUPublicEDKey", result.stderr)
 
+    def test_public_key_verification_runs_before_keychain_sign_update(self):
+        downloaded = self.root / "downloaded-before-keychain"
+        self.make_artifacts(downloaded)
+        verifier_ran = self.root / "sign-update-ran"
+        write_executable(
+            self.tools / "sign_update",
+            f"#!/bin/zsh\ntouch '{verifier_ran}'\nexit 0\n",
+        )
+        self.update_host_info(SUPublicEDKey=TEST_WRONG_PUBLIC_KEY)
+        result = self.run_script("verify-release-artifacts.sh", downloaded)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SUPublicEDKey", result.stderr)
+        self.assertFalse(verifier_ran.exists())
+
     def test_missing_public_key_verifier_blocks_verification(self):
         downloaded = self.root / "downloaded"
         self.make_artifacts(downloaded)

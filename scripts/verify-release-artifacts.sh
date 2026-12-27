@@ -178,20 +178,9 @@ PY
 ) || exit 1
 [[ -n "$signature" ]] || fail "Could not read the EdDSA signature"
 
-[[ -x "$sparkle_tools/sign_update" ]] || fail "Signature verifier is missing: sign_update. Run 'swift build' first."
-sign_verify_output=$(run_with_timeout "$keychain_timeout_seconds" "sign_update" \
-  "$sparkle_tools/sign_update" --verify "$dmg_path" "$signature" 2>&1) && sign_verify_status=0 || sign_verify_status=$?
-if (( sign_verify_status != 0 )); then
-  if (( sign_verify_status == 124 )) \
-    && [[ "$sign_verify_output" == *"Timed out waiting for sign_update after ${keychain_timeout_seconds}s"* ]]; then
-    print -u2 "Timed out waiting for sign_update after ${keychain_timeout_seconds}s (macOS Keychain may be waiting for interactive approval)"
-    fail "Timed out verifying the disk image signature with sign_update"
-  fi
-  fail "The disk image does not match the published signature"
-fi
-
-# Sparkle's sign_update --verify checks against the Keychain key pair, so also
-# check the published signature directly against the trusted source public key.
+# Verify the published signature directly against the trusted source public key first.
+# This check needs no local signing key in the Keychain, so a bad signature is rejected
+# without touching the Keychain or waiting on an authorization prompt.
 command -v swift >/dev/null 2>&1 || fail "Signature verifier is missing: swift"
 if ! swift - "$dmg_path" "$public_ed_key" "$signature" >/dev/null 2>&1 <<'SWIFT'
 import CryptoKit
@@ -210,6 +199,19 @@ exit(publicKey.isValidSignature(signatureData, for: message) ? 0 : 1)
 SWIFT
 then
   fail "The disk image does not match the trusted signature in SUPublicEDKey"
+fi
+
+# Cross-check with Sparkle's sign_update, which uses the local Keychain key pair.
+[[ -x "$sparkle_tools/sign_update" ]] || fail "Signature verifier is missing: sign_update. Run 'swift build' first."
+sign_verify_output=$(run_with_timeout "$keychain_timeout_seconds" "sign_update" \
+  "$sparkle_tools/sign_update" --verify "$dmg_path" "$signature" 2>&1) && sign_verify_status=0 || sign_verify_status=$?
+if (( sign_verify_status != 0 )); then
+  if (( sign_verify_status == 124 )) \
+    && [[ "$sign_verify_output" == *"Timed out waiting for sign_update after ${keychain_timeout_seconds}s"* ]]; then
+    print -u2 "Timed out waiting for sign_update after ${keychain_timeout_seconds}s (macOS Keychain may be waiting for interactive approval)"
+    fail "Timed out verifying the disk image signature with sign_update"
+  fi
+  fail "The disk image does not match the published signature"
 fi
 
 (

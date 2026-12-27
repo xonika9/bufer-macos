@@ -159,9 +159,11 @@ silently skip the signing step.
    directory, then run `scripts/verify-release-artifacts.sh <download-directory>`.
    The default invocation checks local `dist/release`, which cannot prove that
    the published files are correct. A downloaded set does not need
-   `RELEASE_NOTES.md`; local preparation still requires it. Missing
-   `sign_update` or a Keychain timeout blocks verification instead of skipping
-   the signature check.
+   `RELEASE_NOTES.md`; local preparation still requires it. The published
+   signature is first checked directly against `SUPublicEDKey`, which needs no
+   local signing key; Sparkle's Keychain-backed `sign_update` then cross-checks
+   it, and a missing `sign_update` or a Keychain timeout still blocks
+   verification instead of skipping the check.
 
 `appcast.xml` must be attached to **every** release. The feed address resolves
 to the newest release, so a release published without it breaks updating for
