@@ -192,15 +192,19 @@ final class HistoryViewModel {
         }
     }
 
-    var isActionsMenuOpen: Bool {
-        get { activeOverlay == .actionsMenu }
-        set {
-            if newValue {
-                activeOverlay = .actionsMenu
-            } else if activeOverlay == .actionsMenu {
-                activeOverlay = nil
-            }
+    private func overlayFlag(_ overlay: HistoryOverlay) -> Bool {
+        activeOverlay == overlay
+    }
+    private func setOverlayFlag(_ overlay: HistoryOverlay, _ isOn: Bool) {
+        if isOn {
+            activeOverlay = overlay
+        } else if activeOverlay == overlay {
+            activeOverlay = nil
         }
+    }
+    var isActionsMenuOpen: Bool {
+        get { overlayFlag(.actionsMenu) }
+        set { setOverlayFlag(.actionsMenu, newValue) }
     }
     var actionSearchQuery: String = "" {
         didSet {
@@ -219,57 +223,27 @@ final class HistoryViewModel {
     var selectedActionIndex: Int = 0
     private(set) var actionKeyboardScrollToken: Int = 0
     var isFilterMenuOpen: Bool {
-        get { activeOverlay == .filterMenu }
-        set {
-            if newValue {
-                activeOverlay = .filterMenu
-            } else if activeOverlay == .filterMenu {
-                activeOverlay = nil
-            }
-        }
+        get { overlayFlag(.filterMenu) }
+        set { setOverlayFlag(.filterMenu, newValue) }
     }
     var selectedFilterIndex: Int = 0
     var isClearConfirmationPresented: Bool {
-        get { activeOverlay == .clearConfirmation }
-        set {
-            if newValue {
-                activeOverlay = .clearConfirmation
-            } else if activeOverlay == .clearConfirmation {
-                activeOverlay = nil
-            }
-        }
+        get { overlayFlag(.clearConfirmation) }
+        set { setOverlayFlag(.clearConfirmation, newValue) }
     }
     var isDeleteRecentPresented: Bool {
-        get { activeOverlay == .deleteRecent }
-        set {
-            if newValue {
-                activeOverlay = .deleteRecent
-            } else if activeOverlay == .deleteRecent {
-                activeOverlay = nil
-            }
-        }
+        get { overlayFlag(.deleteRecent) }
+        set { setOverlayFlag(.deleteRecent, newValue) }
     }
     var selectedDeleteRecentIndex: Int = 0
     private(set) var deleteRecentKeyboardScrollToken: Int = 0
     var isQuickLookPresented: Bool {
-        get { activeOverlay == .quickLook }
-        set {
-            if newValue {
-                activeOverlay = .quickLook
-            } else if activeOverlay == .quickLook {
-                activeOverlay = nil
-            }
-        }
+        get { overlayFlag(.quickLook) }
+        set { setOverlayFlag(.quickLook, newValue) }
     }
     var isRenameOverlayPresented: Bool {
-        get { activeOverlay == .rename }
-        set {
-            if newValue {
-                activeOverlay = .rename
-            } else if activeOverlay == .rename {
-                activeOverlay = nil
-            }
-        }
+        get { overlayFlag(.rename) }
+        set { setOverlayFlag(.rename, newValue) }
     }
     var renameDraft: String = "" {
         didSet {
@@ -280,14 +254,8 @@ final class HistoryViewModel {
         }
     }
     var isEditOverlayPresented: Bool {
-        get { activeOverlay == .editContent }
-        set {
-            if newValue {
-                activeOverlay = .editContent
-            } else if activeOverlay == .editContent {
-                activeOverlay = nil
-            }
-        }
+        get { overlayFlag(.editContent) }
+        set { setOverlayFlag(.editContent, newValue) }
     }
     var editDraft: String = ""
     private(set) var isSavePanelPresented: Bool = false
@@ -912,34 +880,32 @@ final class HistoryViewModel {
                 return
             }
             var updatedItem: ClipboardItem?
-            if let fetched, !fetched.isEmpty || fetched.hasTransientAssetFailure {
-                let fetchedAt = await MainActor.run { self?.now() ?? Date() }
-                guard !Task.isCancelled else {
-                    await self?.finishLinkMetadataTask(id: itemID, token: taskToken)
-                    return
-                }
-                updatedItem = try? store.updateLinkMetadata(
-                    id: itemID,
-                    expectedURLString: urlString,
-                    pageTitle: fetched.pageTitle,
-                    previewImageData: fetched.previewImageData,
-                    faviconData: fetched.faviconData,
-                    hasTransientAssetFailure: fetched.hasTransientAssetFailure,
-                    fetchedAt: fetchedAt
-                )
+            let metadata: LinkMetadataResult? = if let fetched,
+                !fetched.isEmpty || fetched.hasTransientAssetFailure {
+                fetched
             } else if wasAwaitingPartialRetry {
-                let fetchedAt = await MainActor.run { self?.now() ?? Date() }
-                guard !Task.isCancelled else {
-                    await self?.finishLinkMetadataTask(id: itemID, token: taskToken)
-                    return
-                }
-                updatedItem = try? store.updateLinkMetadata(
-                    id: itemID,
-                    expectedURLString: urlString,
+                LinkMetadataResult(
                     pageTitle: nil,
                     previewImageData: nil,
                     faviconData: nil,
-                    hasTransientAssetFailure: true,
+                    hasTransientAssetFailure: true
+                )
+            } else {
+                nil
+            }
+            if let metadata {
+                let fetchedAt = await MainActor.run { self?.now() ?? Date() }
+                guard !Task.isCancelled else {
+                    await self?.finishLinkMetadataTask(id: itemID, token: taskToken)
+                    return
+                }
+                updatedItem = try? store.updateLinkMetadata(
+                    id: itemID,
+                    expectedURLString: urlString,
+                    pageTitle: metadata.pageTitle,
+                    previewImageData: metadata.previewImageData,
+                    faviconData: metadata.faviconData,
+                    hasTransientAssetFailure: metadata.hasTransientAssetFailure,
                     fetchedAt: fetchedAt
                 )
             }

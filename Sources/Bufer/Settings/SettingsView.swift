@@ -562,7 +562,7 @@ struct SettingsView: View {
 
     private var shortcutSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
-            sectionHeader(sectionTitle(for: .shortcut))
+            SectionLabel(sectionTitle(for: .shortcut))
 
             SettingsCard {
                 VStack(alignment: .leading, spacing: 6) {
@@ -659,7 +659,7 @@ struct SettingsView: View {
 
     private var historySection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
-            sectionHeader(sectionTitle(for: .storage))
+            SectionLabel(sectionTitle(for: .storage))
 
             SettingsCard {
                 labeledPicker(
@@ -816,7 +816,7 @@ struct SettingsView: View {
 
     private var excludedSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
-            sectionHeader(sectionTitle(for: .excluded))
+            SectionLabel(sectionTitle(for: .excluded))
 
             SettingsCard {
                 if model.excludedApps.isEmpty {
@@ -946,7 +946,7 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
-            sectionHeader(sectionTitle(for: .general))
+            SectionLabel(sectionTitle(for: .general))
 
             SettingsCard {
                 trackingRow
@@ -1132,7 +1132,7 @@ struct SettingsView: View {
 
     private var updatesSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.labelToCard) {
-            sectionHeader(sectionTitle(for: .updates))
+            SectionLabel(sectionTitle(for: .updates))
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1224,10 +1224,6 @@ struct SettingsView: View {
     }
 
     // MARK: - Helpers
-
-    private func sectionHeader(_ title: String) -> some View {
-        SectionLabel(title)
-    }
 
     private func settingsToggle(label: String, identifier: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {

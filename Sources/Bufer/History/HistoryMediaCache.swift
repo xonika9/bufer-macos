@@ -70,6 +70,8 @@ final class HistoryMediaCache {
         let text: String?
     }
 
+    private typealias FilePreviewLoad = (token: UUID, lastCopiedAt: Date, task: Task<Void, Never>)
+
     nonisolated static let maxFilePreviewDimension = 1600
 
     private nonisolated static let previewableTextExtensions: Set<String> = [
@@ -98,8 +100,8 @@ final class HistoryMediaCache {
     private let fileImageLoader: @Sendable (String) -> CGImage?
     private let fileTextLoader: @Sendable (String) -> String?
     private var imagePreviewLoads: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
-    private var fileImagePreviewLoads: [UUID: (token: UUID, lastCopiedAt: Date, task: Task<Void, Never>)] = [:]
-    private var fileTextPreviewLoads: [UUID: (token: UUID, lastCopiedAt: Date, task: Task<Void, Never>)] = [:]
+    private var fileImagePreviewLoads: [UUID: FilePreviewLoad] = [:]
+    private var fileTextPreviewLoads: [UUID: FilePreviewLoad] = [:]
     private var failedImagePreviewIDs: Set<UUID> = []
     /// Called when a background preview load finishes, so observers can refresh.
     var onImagePreviewLoaded: (() -> Void)?
@@ -223,49 +225,45 @@ final class HistoryMediaCache {
         return interruptedLoad
     }
 
-    func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
-        guard item.linkMetadata?.previewImageFilename != nil else {
-            return nil
-        }
-        if let cached = linkPreviewImageCache.image(for: item.id) {
+    private func cachedOrStoredImage(
+        in cache: TrackedImageCache,
+        for id: UUID,
+        data: () -> Data?
+    ) -> NSImage? {
+        if let cached = cache.image(for: id) {
             return cached
         }
-        guard let data = store.readLinkPreviewImageData(for: item),
+        guard let data = data(),
               let image = NSImage(data: data) else {
             return nil
         }
         let cost = Self.decodedByteCost(from: data, fallbackImage: image)
-        linkPreviewImageCache.insert(image, for: item.id, cost: cost)
+        cache.insert(image, for: id, cost: cost)
         return image
+    }
+
+    func linkPreviewImage(for item: ClipboardItem) -> NSImage? {
+        guard item.linkMetadata?.previewImageFilename != nil else {
+            return nil
+        }
+        return cachedOrStoredImage(in: linkPreviewImageCache, for: item.id) {
+            store.readLinkPreviewImageData(for: item)
+        }
     }
 
     func linkFavicon(for item: ClipboardItem) -> NSImage? {
         guard item.linkMetadata?.faviconFilename != nil else {
             return nil
         }
-        if let cached = linkFaviconCache.image(for: item.id) {
-            return cached
+        return cachedOrStoredImage(in: linkFaviconCache, for: item.id) {
+            store.readLinkFaviconData(for: item)
         }
-        guard let data = store.readLinkFaviconData(for: item),
-              let image = NSImage(data: data) else {
-            return nil
-        }
-        let cost = Self.decodedByteCost(from: data, fallbackImage: image)
-        linkFaviconCache.insert(image, for: item.id, cost: cost)
-        return image
     }
 
     private func cachedOrStoredThumbnailImage(for item: ClipboardItem) -> NSImage? {
-        if let cached = thumbnailCache.image(for: item.id) {
-            return cached
+        cachedOrStoredImage(in: thumbnailCache, for: item.id) {
+            store.readThumbnailData(for: item)
         }
-        if let thumbnailData = store.readThumbnailData(for: item),
-           let image = NSImage(data: thumbnailData) {
-            let cost = Self.decodedByteCost(from: thumbnailData, fallbackImage: image)
-            thumbnailCache.insert(image, for: item.id, cost: cost)
-            return image
-        }
-        return nil
     }
 
     func thumbnailImage(for item: ClipboardItem) -> NSImage? {
@@ -438,57 +436,64 @@ final class HistoryMediaCache {
         return nil
     }
 
-    private func startFileImagePreviewLoad(for item: ClipboardItem, path: String) {
-        if let existing = fileImagePreviewLoads[item.id] {
-            if existing.lastCopiedAt == item.lastCopiedAt {
-                return
-            }
-            fileImagePreviewLoads.removeValue(forKey: item.id)?.task.cancel()
+    private func startFilePreviewLoad<Value: Sendable>(
+        for item: ClipboardItem,
+        path: String,
+        loads keyPath: ReferenceWritableKeyPath<HistoryMediaCache, [UUID: FilePreviewLoad]>,
+        loader: @escaping @Sendable (String) -> Value,
+        finish: @escaping @MainActor @Sendable (UUID, UUID, Date, Value) -> Void
+    ) {
+        if let existing = self[keyPath: keyPath][item.id] {
+            if existing.lastCopiedAt == item.lastCopiedAt { return }
+            self[keyPath: keyPath].removeValue(forKey: item.id)?.task.cancel()
         }
-        let id = item.id
-        let lastCopiedAt = item.lastCopiedAt
-        let token = UUID()
-        let loader = fileImageLoader
-        let task = Task.detached(priority: .userInitiated) { [weak self] in
+        let id = item.id, lastCopiedAt = item.lastCopiedAt, token = UUID()
+        let task = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { return }
-            let cgImage = loader(path)
+            let value = loader(path)
             guard !Task.isCancelled else { return }
-            await self?.finishFileImagePreviewLoad(
-                id: id,
-                token: token,
-                lastCopiedAt: lastCopiedAt,
-                cgImage: cgImage
-            )
+            await finish(id, token, lastCopiedAt, value)
         }
-        fileImagePreviewLoads[id] = (token: token, lastCopiedAt: lastCopiedAt, task: task)
+        self[keyPath: keyPath][id] = (token: token, lastCopiedAt: lastCopiedAt, task: task)
     }
 
-    private func finishFileImagePreviewLoad(
-        id: UUID,
-        token: UUID,
-        lastCopiedAt: Date,
-        cgImage: CGImage?
+    private func finishFilePreviewLoad<Value>(
+        id: UUID, token: UUID, lastCopiedAt: Date,
+        loads keyPath: ReferenceWritableKeyPath<HistoryMediaCache, [UUID: FilePreviewLoad]>,
+        value: Value,
+        commit: @MainActor @Sendable (HistoryMediaCache, UUID, Date, Value) -> Void
     ) {
         // Cancelling or replacing a load drops its token, so a stale decode never reaches the cache.
-        guard fileImagePreviewLoads[id]?.token == token else {
-            return
-        }
-        fileImagePreviewLoads.removeValue(forKey: id)
-        guard store.items.first(where: { $0.id == id })?.lastCopiedAt == lastCopiedAt else {
-            return
-        }
-        fileImagePreviewTimestamps[id] = lastCopiedAt
-        if let cgImage {
-            let size = NSSize(width: cgImage.width, height: cgImage.height)
-            let image = NSImage(cgImage: cgImage, size: size)
-            let cost = Self.decodedByteCost(pixelWidth: cgImage.width, pixelHeight: cgImage.height)
-            missingFileImagePreviewIDs.remove(id)
-            fileImagePreviewCache.insert(image, for: id, cost: min(cost, fileImagePreviewCache.totalCostLimit))
-        } else {
-            fileImagePreviewCache.remove(id)
-            missingFileImagePreviewIDs.insert(id)
-        }
+        guard self[keyPath: keyPath][id]?.token == token else { return }
+        self[keyPath: keyPath].removeValue(forKey: id)
+        guard store.items.first(where: { $0.id == id })?.lastCopiedAt == lastCopiedAt else { return }
+        commit(self, id, lastCopiedAt, value)
         onImagePreviewLoaded?()
+    }
+
+    private func startFileImagePreviewLoad(for item: ClipboardItem, path: String) {
+        startFilePreviewLoad(
+            for: item, path: path, loads: \.fileImagePreviewLoads, loader: fileImageLoader
+        ) { [weak self] id, token, lastCopiedAt, cgImage in
+            self?.finishFilePreviewLoad(
+                id: id, token: token, lastCopiedAt: lastCopiedAt,
+                loads: \.fileImagePreviewLoads, value: cgImage
+            ) { cache, id, lastCopiedAt, cgImage in
+                cache.fileImagePreviewTimestamps[id] = lastCopiedAt
+                if let cgImage {
+                    let size = NSSize(width: cgImage.width, height: cgImage.height)
+                    let image = NSImage(cgImage: cgImage, size: size)
+                    let cost = Self.decodedByteCost(pixelWidth: cgImage.width, pixelHeight: cgImage.height)
+                    cache.missingFileImagePreviewIDs.remove(id)
+                    cache.fileImagePreviewCache.insert(
+                        image, for: id, cost: min(cost, cache.fileImagePreviewCache.totalCostLimit)
+                    )
+                } else {
+                    cache.fileImagePreviewCache.remove(id)
+                    cache.missingFileImagePreviewIDs.insert(id)
+                }
+            }
+        }
     }
 
     func fileIcon(for item: ClipboardItem) -> NSImage? {
@@ -536,46 +541,16 @@ final class HistoryMediaCache {
     }
 
     private func startFileTextPreviewLoad(for item: ClipboardItem, path: String) {
-        if let existing = fileTextPreviewLoads[item.id] {
-            if existing.lastCopiedAt == item.lastCopiedAt {
-                return
+        startFilePreviewLoad(
+            for: item, path: path, loads: \.fileTextPreviewLoads, loader: fileTextLoader
+        ) { [weak self] id, token, lastCopiedAt, text in
+            self?.finishFilePreviewLoad(
+                id: id, token: token, lastCopiedAt: lastCopiedAt,
+                loads: \.fileTextPreviewLoads, value: text
+            ) { cache, id, lastCopiedAt, text in
+                cache.fileTextPreviewCache[id] = FileTextPreview(lastCopiedAt: lastCopiedAt, text: text)
             }
-            fileTextPreviewLoads.removeValue(forKey: item.id)?.task.cancel()
         }
-        let id = item.id
-        let lastCopiedAt = item.lastCopiedAt
-        let token = UUID()
-        let loader = fileTextLoader
-        let task = Task.detached(priority: .userInitiated) { [weak self] in
-            guard !Task.isCancelled else { return }
-            let text = loader(path)
-            guard !Task.isCancelled else { return }
-            await self?.finishFileTextPreviewLoad(
-                id: id,
-                token: token,
-                lastCopiedAt: lastCopiedAt,
-                text: text
-            )
-        }
-        fileTextPreviewLoads[id] = (token: token, lastCopiedAt: lastCopiedAt, task: task)
-    }
-
-    private func finishFileTextPreviewLoad(
-        id: UUID,
-        token: UUID,
-        lastCopiedAt: Date,
-        text: String?
-    ) {
-        // Cancelling or replacing a load drops its token, so a stale read never reaches the cache.
-        guard fileTextPreviewLoads[id]?.token == token else {
-            return
-        }
-        fileTextPreviewLoads.removeValue(forKey: id)
-        guard store.items.first(where: { $0.id == id })?.lastCopiedAt == lastCopiedAt else {
-            return
-        }
-        fileTextPreviewCache[id] = FileTextPreview(lastCopiedAt: lastCopiedAt, text: text)
-        onImagePreviewLoaded?()
     }
 
     private func cachedFileIcon(forPath path: String) -> NSImage? {
@@ -650,24 +625,8 @@ final class HistoryMediaCache {
         from data: Data,
         maxPixelSize: Int
     ) -> (image: NSImage, cost: Int)? {
-        guard !data.isEmpty, maxPixelSize > 0 else {
-            return nil
-        }
-        let sourceOptions: [CFString: Any] = [
-            kCGImageSourceShouldCache: false
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
-              BuferImageCodec.validateHeader(of: source) != nil else {
-            return nil
-        }
-
-        let thumbnailOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary),
+        guard !data.isEmpty, maxPixelSize > 0,
+              let cgImage = BuferImageCodec.decodeBoundedImage(from: data, maxPixelSize: maxPixelSize),
               cgImage.width > 0,
               cgImage.height > 0,
               cgImage.width <= maxPixelSize,
@@ -684,7 +643,12 @@ final class HistoryMediaCache {
         return (image, cost)
     }
 
-    nonisolated static func readBoundedImageFile(atPath path: String) -> CGImage? {
+    private nonisolated static func readRegularFile(
+        atPath path: String,
+        maxFileSize: Int64,
+        readLimit: (Int64) -> Int,
+        stopAtLimit: Bool
+    ) -> (data: Data, fileSize: Int)? {
         let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
             return nil
@@ -695,24 +659,22 @@ final class HistoryMediaCache {
         guard fstat(fd, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFREG,
               info.st_size > 0,
-              info.st_size <= Int64(BuferConstants.maxImagePayloadBytes) else {
+              info.st_size <= maxFileSize else {
             return nil
         }
 
-        let maxBytes = BuferConstants.maxImagePayloadBytes
+        let limit = readLimit(info.st_size)
+        let maxBytes = stopAtLimit ? limit : limit + 1
         var data = Data()
-        data.reserveCapacity(Int(info.st_size))
-        var buffer = [UInt8](repeating: 0, count: 65_536)
-        while true {
+        data.reserveCapacity(min(Int(info.st_size), limit))
+        var buffer = [UInt8](repeating: 0, count: min(maxBytes, 65_536))
+        while data.count < maxBytes {
             if Task.isCancelled {
                 return nil
             }
-            let bytesRead = Darwin.read(fd, &buffer, buffer.count)
+            let bytesRead = Darwin.read(fd, &buffer, min(buffer.count, maxBytes - data.count))
             if bytesRead > 0 {
                 data.append(contentsOf: buffer[0..<bytesRead])
-                if data.count > maxBytes {
-                    return nil
-                }
             } else if bytesRead == 0 {
                 break
             } else if errno == EINTR {
@@ -721,12 +683,23 @@ final class HistoryMediaCache {
                 return nil
             }
         }
-        guard !Task.isCancelled else {
+        guard data.count <= limit, !Task.isCancelled else {
             return nil
         }
+        return (data, Int(info.st_size))
+    }
 
+    nonisolated static func readBoundedImageFile(atPath path: String) -> CGImage? {
+        guard let file = readRegularFile(
+            atPath: path,
+            maxFileSize: Int64(BuferConstants.maxImagePayloadBytes),
+            readLimit: { _ in BuferConstants.maxImagePayloadBytes },
+            stopAtLimit: false
+        ) else {
+            return nil
+        }
         return BuferImageCodec.decodeBoundedImage(
-            from: data,
+            from: file.data,
             maxPixelSize: Self.maxFilePreviewDimension
         )
     }
@@ -743,51 +716,20 @@ final class HistoryMediaCache {
     }
 
     nonisolated static func readTextFilePreview(atPath path: String) -> String? {
-        guard isPreviewableTextFile(atPath: path) else {
+        guard isPreviewableTextFile(atPath: path),
+              let file = readRegularFile(
+                  atPath: path,
+                  maxFileSize: 512 * 1024,
+                  readLimit: { min(Int($0), 8 * 1024) },
+                  stopAtLimit: true
+              ),
+              !file.data.isEmpty else {
             return nil
         }
-
-        let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else {
-            return nil
-        }
-        defer { Darwin.close(fd) }
-
-        var info = stat()
-        guard fstat(fd, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_size > 0,
-              info.st_size <= 512 * 1024 else {
-            return nil
-        }
-
-        let maxBytes = min(Int(info.st_size), 8 * 1024)
-        var buffer = [UInt8](repeating: 0, count: maxBytes)
-        var totalRead = 0
-        while totalRead < maxBytes {
-            if Task.isCancelled {
-                return nil
-            }
-            let chunkRead = buffer.withUnsafeMutableBytes { rawBuffer in
-                guard let base = rawBuffer.baseAddress else { return -1 }
-                return Darwin.read(fd, base.advanced(by: totalRead), maxBytes - totalRead)
-            }
-            if chunkRead > 0 {
-                totalRead += chunkRead
-            } else if chunkRead == 0 {
-                break
-            } else if errno == EINTR {
-                continue
-            } else {
-                return nil
-            }
-        }
-        guard totalRead > 0, !Task.isCancelled else {
-            return nil
-        }
-        var endIndex = totalRead
-        if totalRead < Int(info.st_size) {
-            endIndex = Self.utf8SafePrefixLength(in: buffer, count: totalRead)
+        let buffer = [UInt8](file.data)
+        var endIndex = buffer.count
+        if buffer.count < file.fileSize {
+            endIndex = Self.utf8SafePrefixLength(in: buffer, count: buffer.count)
         }
         let slice = buffer.prefix(endIndex)
         guard !slice.isEmpty, !slice.contains(0) else {

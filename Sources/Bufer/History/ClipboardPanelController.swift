@@ -1168,28 +1168,15 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     viewModel.toggleActionsMenu()
                     return true
                 }
-                if isMoveUp {
-                    viewModel.moveActionSelection(delta: -1)
-                    return true
-                }
-                if isMoveDown {
-                    viewModel.moveActionSelection(delta: 1)
-                    return true
-                }
-                if modifiers.isEmpty && keyCode == UInt16(kVK_PageUp) {
-                    viewModel.moveActionSelection(delta: -10)
-                    return true
-                }
-                if modifiers.isEmpty && keyCode == UInt16(kVK_PageDown) {
-                    viewModel.moveActionSelection(delta: 10)
-                    return true
-                }
-                if modifiers == .command && keyCode == UInt16(kVK_UpArrow) {
-                    viewModel.moveActionSelection(delta: -max(viewModel.filteredActions.count, 1))
-                    return true
-                }
-                if modifiers == .command && keyCode == UInt16(kVK_DownArrow) {
-                    viewModel.moveActionSelection(delta: max(viewModel.filteredActions.count, 1))
+                if handleListNavigation(
+                    keyCode: keyCode, modifiers: modifiers, isMoveUp: isMoveUp, isMoveDown: isMoveDown,
+                    move: viewModel.moveActionSelection(delta:),
+                    selectBoundary: { isFirst in
+                        viewModel.moveActionSelection(
+                            delta: (isFirst ? -1 : 1) * max(viewModel.filteredActions.count, 1)
+                        )
+                    }
+                ) {
                     return true
                 }
                 if isReturn && modifiers.isEmpty {
@@ -1199,41 +1186,20 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                     }
                     return true
                 }
-                if let command = actionCommand(
+                return handleActionCommand(
                     shortcutKey: shortcutKey,
                     modifiers: modifiers,
-                    isReturn: isReturn
-                ) {
-                    guard !isRepeat else { return true }
-                    execute(command)
-                    return true
-                }
-                return false
+                    isReturn: isReturn,
+                    isRepeat: isRepeat
+                )
             }
         }
 
-        if isMoveUp {
-            viewModel.moveSelection(delta: -1)
-            return true
-        }
-        if isMoveDown {
-            viewModel.moveSelection(delta: 1)
-            return true
-        }
-        if modifiers.isEmpty && keyCode == UInt16(kVK_PageUp) {
-            viewModel.moveSelection(delta: -10)
-            return true
-        }
-        if modifiers.isEmpty && keyCode == UInt16(kVK_PageDown) {
-            viewModel.moveSelection(delta: 10)
-            return true
-        }
-        if modifiers == .command && keyCode == UInt16(kVK_UpArrow) {
-            viewModel.selectFirstItem()
-            return true
-        }
-        if modifiers == .command && keyCode == UInt16(kVK_DownArrow) {
-            viewModel.selectLastItem()
+        if handleListNavigation(
+            keyCode: keyCode, modifiers: modifiers, isMoveUp: isMoveUp, isMoveDown: isMoveDown,
+            move: viewModel.moveSelection(delta:),
+            selectBoundary: { $0 ? viewModel.selectFirstItem() : viewModel.selectLastItem() }
+        ) {
             return true
         }
 
@@ -1249,13 +1215,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             return true
         }
 
-        if let command = actionCommand(
+        if handleActionCommand(
             shortcutKey: shortcutKey,
             modifiers: modifiers,
-            isReturn: isReturn
+            isReturn: isReturn,
+            isRepeat: isRepeat
         ) {
-            guard !isRepeat else { return true }
-            execute(command)
             return true
         }
 
@@ -1349,6 +1314,54 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         case kVK_ANSI_9, kVK_ANSI_Keypad9: return 9
         default: return nil
         }
+    }
+
+    private func handleListNavigation(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        isMoveUp: Bool,
+        isMoveDown: Bool,
+        move: (Int) -> Void,
+        selectBoundary: (Bool) -> Void
+    ) -> Bool {
+        let delta: Int? = if isMoveUp {
+            -1
+        } else if isMoveDown {
+            1
+        } else if modifiers.isEmpty && keyCode == UInt16(kVK_PageUp) {
+            -10
+        } else if modifiers.isEmpty && keyCode == UInt16(kVK_PageDown) {
+            10
+        } else {
+            nil
+        }
+        if let delta {
+            move(delta)
+            return true
+        }
+        if modifiers == .command && (keyCode == UInt16(kVK_UpArrow) || keyCode == UInt16(kVK_DownArrow)) {
+            selectBoundary(keyCode == UInt16(kVK_UpArrow))
+            return true
+        }
+        return false
+    }
+
+    private func handleActionCommand(
+        shortcutKey: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        isReturn: Bool,
+        isRepeat: Bool
+    ) -> Bool {
+        guard let command = actionCommand(
+            shortcutKey: shortcutKey,
+            modifiers: modifiers,
+            isReturn: isReturn
+        ) else {
+            return false
+        }
+        guard !isRepeat else { return true }
+        execute(command)
+        return true
     }
 
     private func actionCommand(

@@ -103,46 +103,51 @@ struct VisionImageExtractor: ImageTextExtracting {
         recognizeTextSync(from: imageData, cancellationBox: nil)
     }
 
-    private static func recognizeTextSync(
-        from imageData: Data,
-        cancellationBox: CancellableRequestBox?
-    ) -> String? {
+    private static func performRequest<Observation>(
+        on imageData: Data,
+        cancellationBox: CancellableRequestBox?,
+        makeRequest: () -> VNRequest,
+        results: (VNRequest) -> [Observation]?
+    ) -> [Observation]? {
         guard cancellationBox?.cancelled != true,
-              let cgImage = decodeCGImage(from: imageData) else {
-            return nil
-        }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.automaticallyDetectsLanguage = true
-        if let supported = try? request.supportedRecognitionLanguages() {
-            let languages = resolvedRecognitionLanguages(supportedLanguages: supported)
-            if !languages.isEmpty {
-                request.recognitionLanguages = languages
-            }
-        }
-
-        if let cancellationBox, !cancellationBox.register(request) {
-            return nil
-        }
+              let cgImage = decodeCGImage(from: imageData) else { return nil }
+        let request = makeRequest()
+        if let cancellationBox, !cancellationBox.register(request) { return nil }
         defer { cancellationBox?.clear() }
-
-        let handler = VNImageRequestHandler(
-            cgImage: cgImage,
-            orientation: .up,
-            options: [:]
-        )
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
         do {
             try handler.perform([request])
         } catch {
             return nil
         }
-
         guard cancellationBox?.cancelled != true,
-              let observations = request.results,
-              !observations.isEmpty else {
-            return nil
-        }
+              let observations = results(request),
+              !observations.isEmpty else { return nil }
+        return observations
+    }
+
+    private static func recognizeTextSync(
+        from imageData: Data,
+        cancellationBox: CancellableRequestBox?
+    ) -> String? {
+        guard let observations = performRequest(
+            on: imageData,
+            cancellationBox: cancellationBox,
+            makeRequest: {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.automaticallyDetectsLanguage = true
+                if let supported = try? request.supportedRecognitionLanguages() {
+                    let languages = resolvedRecognitionLanguages(supportedLanguages: supported)
+                    if !languages.isEmpty {
+                        request.recognitionLanguages = languages
+                    }
+                }
+                return request
+            },
+            results: { ($0 as? VNRecognizeTextRequest)?.results }
+        ) else { return nil }
         let lines = observations.compactMap { cleanRecognizedLine(from: $0) }
         guard !lines.isEmpty else {
             return nil
@@ -282,34 +287,16 @@ struct VisionImageExtractor: ImageTextExtracting {
         from imageData: Data,
         cancellationBox: CancellableRequestBox?
     ) -> String? {
-        guard cancellationBox?.cancelled != true,
-              let cgImage = decodeCGImage(from: imageData) else {
-            return nil
-        }
-        let request = VNDetectBarcodesRequest()
-        request.symbologies = [.qr]
-
-        if let cancellationBox, !cancellationBox.register(request) {
-            return nil
-        }
-        defer { cancellationBox?.clear() }
-
-        let handler = VNImageRequestHandler(
-            cgImage: cgImage,
-            orientation: .up,
-            options: [:]
-        )
-        do {
-            try handler.perform([request])
-        } catch {
-            return nil
-        }
-
-        guard cancellationBox?.cancelled != true,
-              let observations = request.results,
-              !observations.isEmpty else {
-            return nil
-        }
+        guard let observations = performRequest(
+            on: imageData,
+            cancellationBox: cancellationBox,
+            makeRequest: {
+                let request = VNDetectBarcodesRequest()
+                request.symbologies = [.qr]
+                return request
+            },
+            results: { ($0 as? VNDetectBarcodesRequest)?.results }
+        ) else { return nil }
         let entries: [(payload: String, boundingBox: CGRect)] = observations.compactMap { observation in
             guard let payload = observation.payloadStringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
