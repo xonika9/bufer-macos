@@ -1248,8 +1248,21 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 if isReturn && modifiers.isEmpty {
                     guard !isRepeat else { return true }
                     if let request = viewModel.makeSelectedMenuActionRequest() {
-                        enqueueHistoryAction { [viewModel] in
-                            _ = await viewModel.performSelectedMenuAction(request)
+                        let presentationGeneration = self.presentationGeneration
+                        let wasVisible = self.isVisible
+                        enqueueHistoryAction { [weak self, viewModel] in
+                            let canPresentOverlay: Bool
+                            if let self {
+                                canPresentOverlay = (!wasVisible || self.isVisible)
+                                    && self.presentationGeneration == presentationGeneration
+                                    && self.navigationState.mode == .history
+                            } else {
+                                canPresentOverlay = false
+                            }
+                            _ = await viewModel.performSelectedMenuAction(
+                                request,
+                                canPresentOverlay: canPresentOverlay
+                            )
                         }
                     }
                     return true

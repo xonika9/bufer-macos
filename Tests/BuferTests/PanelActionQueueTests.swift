@@ -288,6 +288,127 @@ final class PanelActionQueueTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testActionsMenuReturnOverlayActionDoesNotClobberNewerOverlayOrOpenOnHiddenPanel() async throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(trustInitially: true)
+        let controller = harness.controller
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+
+        let item = try recordText("Overlay target", at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(item.id)
+
+        // 1. Return on Rename followed synchronously by switching to Delete Recent must not clobber Delete Recent.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        viewModel.selectedActionIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .rename })
+        )
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_X), modifiers: [.shift, .command]))
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+
+        await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(viewModel.activeOverlay, .deleteRecent)
+        viewModel.cancelDeleteRecent()
+
+        // 2. Return on Rename followed synchronously by hiding the panel (Command-W) must not open Rename on a hidden panel.
+        controller.show(previousApplication: nil)
+        XCTAssertTrue(controller.isVisible)
+        viewModel.selectItem(item.id)
+
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        viewModel.selectedActionIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .rename })
+        )
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_W), modifiers: .command))
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertNil(viewModel.activeOverlay)
+
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertNil(viewModel.activeOverlay)
+    }
+
+    @MainActor
+    func testActionsMenuReturnQuickLookFollowedByEscapeAndCommandYDoesNotToggleQuickLookOff() async throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(trustInitially: true)
+        let controller = harness.controller
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+
+        let item = try recordText("Quick Look target", at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(item.id)
+
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        viewModel.selectedActionIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .quickLook })
+        )
+
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(viewModel.activeOverlay)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Y), modifiers: .command))
+        XCTAssertEqual(viewModel.activeOverlay, .quickLook)
+
+        await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(viewModel.activeOverlay, .quickLook)
+
+        // Direct item-targeted Quick Look open is also idempotent and never toggles Quick Look off.
+        await viewModel.performAction(.quickLook, itemID: item.id)
+        XCTAssertEqual(viewModel.activeOverlay, .quickLook)
+    }
+
+    @MainActor
+    func testActionsMenuReturnFollowedByReopeningActionsMenuDoesNotCloseNewSession() async throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(trustInitially: true)
+        let controller = harness.controller
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+
+        let first = try recordText("First entry", at: date(14, 0), in: harness.store)
+        let second = try recordText("Second entry", at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(first.id)
+
+        // 1. Committed non-overlay action (Toggle Pin) still executes, without closing a reopened ActionsMenu session.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        viewModel.selectedActionIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .togglePin })
+        )
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertFalse(viewModel.isActionsMenuOpen)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        XCTAssertTrue(viewModel.isActionsMenuOpen)
+
+        await controller.waitForPendingHistoryActions()
+        XCTAssertTrue(viewModel.isActionsMenuOpen)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.isPinned, true)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == second.id })?.isPinned, false)
+
+        // 2. Overlay action (Rename) does not clobber a newly reopened ActionsMenu session either.
+        viewModel.selectedActionIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .rename })
+        )
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        XCTAssertEqual(viewModel.activeOverlay, .actionsMenu)
+
+        await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(viewModel.activeOverlay, .actionsMenu)
+    }
+
+    @MainActor
     func testReturnCopyKeepOpenAndSecondaryShortcutsFollowedByDownArrowActOnCapturedItem() async throws {
         _ = NSApplication.shared
         let harness = try makeHarness(trustInitially: true)
@@ -317,6 +438,8 @@ final class PanelActionQueueTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
         XCTAssertEqual(viewModel.selectedItemID, imageItem.id)
         await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(harness.writer.payloads.count, 1)
+        XCTAssertEqual(harness.poster.postCount, 1)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "Formatted Alpha")
         XCTAssertNotNil(harness.writer.payloads.last?.rtfData)
 
@@ -327,6 +450,8 @@ final class PanelActionQueueTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
         XCTAssertEqual(viewModel.selectedItemID, gamma.id)
         await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(harness.writer.payloads.count, 2)
+        XCTAssertEqual(harness.poster.postCount, 1)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "Beta entry")
 
         // 3. Option-Return (.pasteAndKeepOpen) followed synchronously by Down Arrow.
@@ -337,6 +462,8 @@ final class PanelActionQueueTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
         XCTAssertEqual(viewModel.selectedItemID, nextAfterBeta)
         await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(harness.writer.payloads.count, 3)
+        XCTAssertEqual(harness.poster.postCount, 2)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "Beta entry")
 
         // 4. Shift-Return (.pasteSecondary on formatted text -> plain text) followed synchronously by Down Arrow onto image.
@@ -345,6 +472,8 @@ final class PanelActionQueueTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.hasPendingHistoryActions)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
         await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(harness.writer.payloads.count, 4)
+        XCTAssertEqual(harness.poster.postCount, 3)
         XCTAssertEqual(harness.writer.payloads.last?.plainText, "Formatted Alpha")
         XCTAssertNil(harness.writer.payloads.last?.rtfData)
         XCTAssertNil(harness.writer.payloads.last?.imagePNGData)
@@ -355,6 +484,8 @@ final class PanelActionQueueTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(controller.hasPendingHistoryActions)
         XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
         await controller.waitForPendingHistoryActions()
+        XCTAssertEqual(harness.writer.payloads.count, 5)
+        XCTAssertEqual(harness.poster.postCount, 4)
         XCTAssertNotNil(harness.writer.payloads.last?.imagePNGData)
         XCTAssertNil(harness.writer.payloads.last?.plainText)
         XCTAssertFalse(controller.hasPendingHistoryActions)
