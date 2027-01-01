@@ -348,6 +348,90 @@ final class PasteDispatcherTests: XCTestCase {
         XCTAssertEqual(pasteboard.changeCount, changeCountBefore)
     }
 
+    func testSystemPasteboardWriterMergesRichTypesAndWritesFileURLsAsSeparateItems() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("bufer.tests.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("seed", forType: .string)
+        let changeCountBefore = pasteboard.changeCount
+
+        let writer = SystemPasteboardWriter(pasteboard: pasteboard)
+        let png = makeTestPNG(width: 4, height: 4)
+        let rtf = Data("{\\rtf1 Merged}".utf8)
+        let html = Data("<b>Merged</b>".utf8)
+        let fileURL1 = URL(fileURLWithPath: "/tmp/first.txt")
+        let fileURL2 = URL(fileURLWithPath: "/tmp/second.png")
+        let nonFileHTTPS = try XCTUnwrap(URL(string: "https://example.com/not-a-file"))
+        let nonFileCustom = try XCTUnwrap(URL(string: "custom://resource"))
+        let payload = PasteboardPayload(
+            plainText: "Merged",
+            rtfData: rtf,
+            htmlData: html,
+            urlString: "https://example.com",
+            imagePNGData: png,
+            fileURLs: [fileURL1, nonFileHTTPS, nonFileCustom, fileURL2]
+        )
+
+        let returnedChangeCount = try XCTUnwrap(writer.write(payload))
+        XCTAssertGreaterThan(returnedChangeCount, changeCountBefore)
+        XCTAssertEqual(returnedChangeCount, pasteboard.changeCount)
+        XCTAssertEqual(writer.changeCount, pasteboard.changeCount)
+
+        let items = try XCTUnwrap(pasteboard.pasteboardItems)
+        XCTAssertEqual(items.count, 3, "Expected 1 merged main item plus 2 valid file URL items")
+
+        let mainItem = items[0]
+        XCTAssertEqual(mainItem.string(forType: .string), "Merged")
+        XCTAssertEqual(mainItem.data(forType: .rtf), rtf)
+        XCTAssertEqual(mainItem.data(forType: .html), html)
+        XCTAssertEqual(mainItem.string(forType: .URL), "https://example.com")
+        XCTAssertEqual(mainItem.data(forType: .png), png)
+        XCTAssertNil(mainItem.string(forType: .fileURL))
+
+        XCTAssertEqual(items[1].string(forType: .fileURL), fileURL1.absoluteString)
+        XCTAssertNil(items[1].string(forType: .string))
+        XCTAssertNil(items[1].data(forType: .rtf))
+        XCTAssertNil(items[1].data(forType: .html))
+        XCTAssertNil(items[1].string(forType: .URL))
+        XCTAssertNil(items[1].data(forType: .png))
+
+        XCTAssertEqual(items[2].string(forType: .fileURL), fileURL2.absoluteString)
+        XCTAssertNil(items[2].string(forType: .string))
+    }
+
+    func testSystemPasteboardWriterSkipsNonFileURLsAndHandlesFileOnlyPayload() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("bufer.tests.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("preserve me", forType: .string)
+        let changeCountBefore = pasteboard.changeCount
+        let writer = SystemPasteboardWriter(pasteboard: pasteboard)
+
+        let nonFileURL = try XCTUnwrap(URL(string: "https://example.com/file"))
+        let onlyUnwritable = PasteboardPayload(
+            plainText: "",
+            rtfData: Data(),
+            htmlData: Data(),
+            urlString: "",
+            imagePNGData: Data(),
+            fileURLs: [nonFileURL]
+        )
+        XCTAssertNil(writer.write(onlyUnwritable))
+        XCTAssertEqual(pasteboard.string(forType: .string), "preserve me")
+        XCTAssertEqual(pasteboard.changeCount, changeCountBefore)
+
+        let fileA = URL(fileURLWithPath: "/tmp/a.txt")
+        let fileB = URL(fileURLWithPath: "/tmp/b.txt")
+        let returnedChangeCount = try XCTUnwrap(
+            writer.write(PasteboardPayload(fileURLs: [fileA, nonFileURL, fileB]))
+        )
+        XCTAssertGreaterThan(returnedChangeCount, changeCountBefore)
+        XCTAssertEqual(returnedChangeCount, pasteboard.changeCount)
+        let items = try XCTUnwrap(pasteboard.pasteboardItems)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.map { $0.string(forType: .fileURL) }, [fileA.absoluteString, fileB.absoluteString])
+    }
+
     func testWriterRejectionReturnsFailedWithoutSuppressingChangeCountOrPosting() async {
         let system = DispatcherSystem()
         system.writer.returnsNil = true
@@ -853,6 +937,134 @@ final class PasteDispatcherTests: XCTestCase {
         let preWriteCancelled = await cancelledTask.value
         XCTAssertEqual(preWriteCancelled, .cancelled)
         XCTAssertEqual(writeCallbacks, 3)
+    }
+
+    func testCancelPendingDispatchDuringActivationModifierSettleAndPostPasteWaits() async {
+        let item = makeTextItem()
+
+        // 1. Activation wait
+        let activationSystem = DispatcherSystem(activationPollAttempts: 20, modifierWaitAttempts: 20)
+        activationSystem.activator.defaultFrontmost = false
+        activationSystem.onSleep = { [dispatcher = activationSystem.dispatcher] _ in
+            dispatcher.cancelPendingDispatch()
+        }
+        let activationOutcome = await activationSystem.dispatcher.pasteAndKeepOpen(
+            item: item,
+            target: activationSystem.target
+        )
+        XCTAssertEqual(activationOutcome, .cancelled)
+        XCTAssertEqual(activationSystem.poster.postCount, 0)
+        XCTAssertEqual(activationSystem.recorder.reopenedCount, 0)
+        XCTAssertEqual(activationSystem.activator.frontmostCallCount, 1)
+        XCTAssertEqual(activationSystem.sleeps.durations, [PasteDispatcher.activationPollInterval])
+
+        // 2. Post-activation settle wait
+        let settleSystem = DispatcherSystem(
+            activationPollAttempts: 4,
+            postActivationSettleDelay: .milliseconds(30)
+        )
+        settleSystem.activator.frontmostResponses = [false, true, true]
+        settleSystem.onSleep = { [dispatcher = settleSystem.dispatcher] duration in
+            if duration == .milliseconds(30) {
+                dispatcher.cancelPendingDispatch()
+            }
+        }
+        let settleOutcome = await settleSystem.dispatcher.pasteAndKeepOpen(
+            item: item,
+            target: settleSystem.target
+        )
+        XCTAssertEqual(settleOutcome, .cancelled)
+        XCTAssertEqual(settleSystem.poster.postCount, 0)
+        XCTAssertEqual(settleSystem.recorder.reopenedCount, 0)
+        XCTAssertEqual(
+            settleSystem.sleeps.durations,
+            [PasteDispatcher.activationPollInterval, .milliseconds(30)]
+        )
+
+        // 3. Modifier wait
+        let modifierSystem = DispatcherSystem(activationPollAttempts: 20, modifierWaitAttempts: 40)
+        modifierSystem.activator.defaultFrontmost = true
+        modifierSystem.modifiers.alwaysHeld = true
+        modifierSystem.onSleep = { [dispatcher = modifierSystem.dispatcher] _ in
+            dispatcher.cancelPendingDispatch()
+        }
+        let modifierOutcome = await modifierSystem.dispatcher.pasteAndKeepOpen(
+            item: item,
+            target: modifierSystem.target
+        )
+        XCTAssertEqual(modifierOutcome, .cancelled)
+        XCTAssertEqual(modifierSystem.poster.postCount, 0)
+        XCTAssertEqual(modifierSystem.recorder.reopenedCount, 0)
+        XCTAssertEqual(modifierSystem.modifiers.checkCount, 1)
+        XCTAssertEqual(modifierSystem.sleeps.durations, [PasteDispatcher.modifierPollInterval])
+
+        // 4. Post-paste wait (after synthetic ⌘V was posted, before reopenPanel)
+        let postPasteSystem = DispatcherSystem()
+        postPasteSystem.onSleep = { [dispatcher = postPasteSystem.dispatcher] duration in
+            if duration == .milliseconds(120) {
+                dispatcher.cancelPendingDispatch()
+            }
+        }
+        let postPasteOutcome = await postPasteSystem.dispatcher.pasteAndKeepOpen(
+            item: item,
+            target: postPasteSystem.target
+        )
+        XCTAssertEqual(postPasteOutcome, .cancelled)
+        XCTAssertEqual(postPasteSystem.poster.postCount, 1)
+        XCTAssertEqual(postPasteSystem.recorder.reopenedCount, 0)
+        XCTAssertEqual(postPasteSystem.sleeps.durations, [.milliseconds(120)])
+
+        // Cancellation is one-shot: a subsequent pasteAndKeepOpen completes and reopens normally.
+        postPasteSystem.onSleep = nil
+        let followUpOutcome = await postPasteSystem.dispatcher.pasteAndKeepOpen(
+            item: item,
+            target: postPasteSystem.target
+        )
+        XCTAssertEqual(followUpOutcome, .pasted)
+        XCTAssertEqual(postPasteSystem.poster.postCount, 2)
+        XCTAssertEqual(postPasteSystem.recorder.reopenedCount, 1)
+    }
+
+    func testCancelPendingDispatchWakesDefaultProductionSleepPromptly() async {
+        let recorder = DispatchRecorder()
+        let activator = ActivatorStub()
+        activator.defaultFrontmost = false
+        let poster = EventPosterStub()
+        let dispatcher = PasteDispatcher(
+            trustChecker: TestAccessibilityTrustChecker(),
+            pasteboard: PasteboardWriterStub(),
+            payloadLoader: PayloadLoaderStub(),
+            activator: activator,
+            modifierChecker: ModifierStateStub(),
+            eventPoster: poster,
+            closePanel: { recorder.closedCount += 1 },
+            reopenPanel: { recorder.reopenedCount += 1 },
+            activationPollAttempts: 2,
+            activationPollInterval: .seconds(10)
+        )
+        let target = TargetApplication(
+            processIdentifier: 4_242,
+            bundleIdentifier: "com.example.App",
+            localizedName: "Example"
+        )
+
+        let task = Task { @MainActor in
+            await dispatcher.pasteAndKeepOpen(item: makeTextItem(), target: target)
+        }
+        while recorder.closedCount == 0 {
+            await Task.yield()
+        }
+        await Task.yield()
+
+        let start = ContinuousClock.now
+        dispatcher.cancelPendingDispatch()
+        let outcome = await task.value
+        let elapsed = ContinuousClock.now - start
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(poster.postCount, 0)
+        XCTAssertEqual(recorder.reopenedCount, 0)
+        XCTAssertLessThan(elapsed, .seconds(2))
     }
 }
 

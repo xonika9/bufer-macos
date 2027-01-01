@@ -1659,6 +1659,190 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(context.reader.payloadReadCount, 1, "A later external copy must still be read")
     }
 
+    func testApplicationShouldTerminateCancelsInFlightPasteAndKeepOpenWithoutReopeningPanel() async throws {
+        let writer = AppDelegatePasteboardWriterStub(changeCount: 10)
+        let context = try makeContext(
+            shutdownFlushTimeout: .seconds(2),
+            pasteboardWriter: writer
+        )
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        let item = try XCTUnwrap(
+            try context.historyStore.record(snapshot: PasteboardSnapshot(plainText: "keep-open-shutdown"))
+        )
+        delegate.historyViewModel.reloadItems()
+        delegate.panelController.show(previousApplication: NSRunningApplication.current)
+        XCTAssertTrue(delegate.panelController.isVisible)
+
+        // Non-matching PID guarantees SystemTargetAppActivator never reports frontmost and never posts ⌘V.
+        let nonFrontmostTarget = TargetApplication(processIdentifier: -1)
+        let pasteTask = Task { @MainActor in
+            await delegate.pasteDispatcher.pasteAndKeepOpen(item: item, target: nonFrontmostTarget)
+        }
+        let closeDeadline = ContinuousClock.now + .seconds(1)
+        while delegate.panelController.isVisible && ContinuousClock.now < closeDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(delegate.panelController.isVisible)
+        let generationAfterClose = delegate.panelController.presentationGeneration
+
+        let start = ContinuousClock.now
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateLater)
+        let outcome = await pasteTask.value
+        let cancelElapsed = ContinuousClock.now - start
+
+        await delegate.terminationTask?.value
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertLessThan(cancelElapsed, .milliseconds(450))
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+        XCTAssertFalse(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.presentationGeneration, generationAfterClose)
+    }
+
+    func testAppDelegateManualShowCancelsInFlightPasteAndKeepOpen() async throws {
+        let writer = AppDelegatePasteboardWriterStub(changeCount: 10)
+        let context = try makeContext(pasteboardWriter: writer)
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        let item = try XCTUnwrap(
+            try context.historyStore.record(snapshot: PasteboardSnapshot(plainText: "keep-open-reopen"))
+        )
+        delegate.historyViewModel.reloadItems()
+        delegate.panelController.show(previousApplication: nil)
+
+        let nonFrontmostTarget = TargetApplication(processIdentifier: -1)
+        let pasteTask = Task { @MainActor in
+            await delegate.pasteDispatcher.pasteAndKeepOpen(item: item, target: nonFrontmostTarget)
+        }
+        let closeDeadline = ContinuousClock.now + .seconds(1)
+        while delegate.panelController.isVisible && ContinuousClock.now < closeDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(delegate.panelController.isVisible)
+
+        let start = ContinuousClock.now
+        delegate.panelController.show(previousApplication: NSRunningApplication.current)
+        let outcome = await pasteTask.value
+        let cancelElapsed = ContinuousClock.now - start
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertLessThan(cancelElapsed, .milliseconds(450))
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(
+            delegate.panelController.viewModel.targetApplication?.processIdentifier,
+            NSRunningApplication.current.processIdentifier
+        )
+    }
+
+    func testManualPanelRepresentationCancelsInFlightPasteAndKeepOpenWithoutClobberingTargetOrReopening() async throws {
+        let directory = try makeTestDirectory(prefix: "BuferPanelCancelDispatch")
+        defer { removeTestDirectory(directory) }
+        let store = HistoryStore(directoryURL: directory)
+        let item = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "reopen-guard"))
+        )
+
+        let closer = PanelCloser()
+        let trust = TestAccessibilityTrustChecker()
+        let writer = AppDelegatePasteboardWriterStub(changeCount: 20)
+        let activator = AppDelegateTargetActivatorStub()
+        let poster = AppDelegateEventPosterStub()
+        let sleepGate = AppDelegateSleepGate()
+        var reopenCount = 0
+
+        let dispatcher = PasteDispatcher(
+            trustChecker: trust,
+            pasteboard: writer,
+            payloadLoader: HistoryStorePastePayloadLoader(store: store),
+            activator: activator,
+            modifierChecker: AppDelegateModifierCheckerStub(),
+            eventPoster: poster,
+            closePanel: { closer.close() },
+            reopenPanel: {
+                reopenCount += 1
+                closer.reopen()
+            },
+            sleep: { _ in
+                await sleepGate.wait()
+            },
+            activationPollAttempts: 10,
+            modifierWaitAttempts: 10
+        )
+        let controller = ClipboardPanelController(
+            store: store,
+            accessibilityChecker: trust,
+            pasteDispatcher: dispatcher
+        )
+        closer.controller = controller
+
+        // 1. Normal pasteAndKeepOpen still reopens via reappearPreservingState().
+        activator.defaultFrontmost = true
+        let normalOutcome = await dispatcher.pasteAndKeepOpen(
+            item: item,
+            target: TargetApplication(runningApplication: .current)
+        )
+        XCTAssertEqual(normalOutcome, .pasted)
+        XCTAssertEqual(poster.postCount, 1)
+        XCTAssertEqual(reopenCount, 1)
+        XCTAssertTrue(controller.isVisible)
+
+        // 2. Manual show() during activation wait cancels stale pasteAndKeepOpen and keeps new target.
+        activator.defaultFrontmost = false
+        poster.reset()
+        reopenCount = 0
+        sleepGate.arm()
+        let staleTarget = TargetApplication(processIdentifier: 99_999, bundleIdentifier: "com.example.Old")
+        controller.show(previousApplication: nil)
+        let showTask = Task { @MainActor in
+            await dispatcher.pasteAndKeepOpen(item: item, target: staleTarget)
+        }
+        await sleepGate.waitUntilEntered()
+        XCTAssertFalse(controller.isVisible)
+
+        controller.show(previousApplication: .current)
+        let generationAfterShow = controller.presentationGeneration
+        sleepGate.release()
+        let showCancelledOutcome = await showTask.value
+
+        XCTAssertEqual(showCancelledOutcome, .cancelled)
+        XCTAssertEqual(poster.postCount, 0)
+        XCTAssertEqual(reopenCount, 0)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.presentationGeneration, generationAfterShow)
+        XCTAssertEqual(
+            controller.viewModel.targetApplication?.processIdentifier,
+            NSRunningApplication.current.processIdentifier
+        )
+
+        // 3. Manual showSettings() during activation wait cancels stale pasteAndKeepOpen and keeps settings mode.
+        sleepGate.arm()
+        controller.show(previousApplication: nil)
+        let settingsTask = Task { @MainActor in
+            await dispatcher.pasteAndKeepOpen(item: item, target: staleTarget)
+        }
+        await sleepGate.waitUntilEntered()
+        XCTAssertFalse(controller.isVisible)
+
+        controller.showSettings(previousApplication: .current)
+        let generationAfterSettings = controller.presentationGeneration
+        sleepGate.release()
+        let settingsCancelledOutcome = await settingsTask.value
+
+        XCTAssertEqual(settingsCancelledOutcome, .cancelled)
+        XCTAssertEqual(poster.postCount, 0)
+        XCTAssertEqual(reopenCount, 0)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.mode, .settings)
+        XCTAssertEqual(controller.presentationGeneration, generationAfterSettings)
+        XCTAssertEqual(
+            controller.viewModel.targetApplication?.processIdentifier,
+            NSRunningApplication.current.processIdentifier
+        )
+    }
+
     private static func validUpdaterInfo() -> [String: Any] {
         [
             "SUFeedURL": "https://github.com/xonika9/bufer-macos/releases/latest/download/appcast.xml",
@@ -2133,5 +2317,98 @@ private final class AppDelegatePasteboardWriterStub: PasteboardWriting {
         payloads.append(payload)
         changeCount += 1
         return changeCount
+    }
+}
+
+@MainActor
+private final class AppDelegateTargetActivatorStub: TargetAppActivating {
+    var defaultFrontmost = false
+
+    func yieldActivation(to target: TargetApplication) {}
+    func requestActivation(of target: TargetApplication) {}
+    func isTargetFrontmost(_ target: TargetApplication) -> Bool { defaultFrontmost }
+    func isTargetTerminated(_ target: TargetApplication) -> Bool { false }
+}
+
+@MainActor
+private final class AppDelegateModifierCheckerStub: ModifierStateChecking {
+    var hasHeldModifiers: Bool { false }
+}
+
+@MainActor
+private final class AppDelegateEventPosterStub: SyntheticPastePosting {
+    private(set) var postCount = 0
+
+    func postCommandV() {
+        postCount += 1
+    }
+
+    func reset() {
+        postCount = 0
+    }
+}
+
+private final class AppDelegateSleepGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var entered = false
+    private var released = false
+    private var enterWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func arm() {
+        lock.withLock {
+            armed = true
+            entered = false
+            released = false
+            enterWaiter = nil
+            releaseWaiter = nil
+        }
+    }
+
+    func wait() async {
+        let shouldSuspend = lock.withLock { armed && !released }
+        guard shouldSuspend else { return }
+        await withCheckedContinuation { continuation in
+            let waiterToResume = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                entered = true
+                if released {
+                    continuation.resume()
+                } else {
+                    releaseWaiter = continuation
+                }
+                let waiter = enterWaiter
+                enterWaiter = nil
+                return waiter
+            }
+            waiterToResume?.resume()
+        }
+    }
+
+    func waitUntilEntered() async {
+        let alreadyEntered = lock.withLock { entered }
+        if alreadyEntered { return }
+        await withCheckedContinuation { continuation in
+            lock.withLock {
+                if entered {
+                    continuation.resume()
+                } else {
+                    enterWaiter = continuation
+                }
+            }
+        }
+    }
+
+    func release() {
+        let waiters = lock.withLock { () -> (CheckedContinuation<Void, Never>?, CheckedContinuation<Void, Never>?) in
+            armed = false
+            released = true
+            let result = (enterWaiter, releaseWaiter)
+            enterWaiter = nil
+            releaseWaiter = nil
+            return result
+        }
+        waiters.0?.resume()
+        waiters.1?.resume()
     }
 }

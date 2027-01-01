@@ -242,6 +242,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     var isClickInsideStatusItem: ((NSPoint) -> Bool)?
 
     private let settingsViewModel: SettingsViewModel?
+    private let pasteDispatcher: PasteDispatcher
     private let rootActionRelay: PanelActionRelay
     private let visualEffectView: NSVisualEffectView
     private let panelCloser: PanelCloser?
@@ -341,6 +342,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             configProvider: configProvider
         )
         self.viewModel = model
+        self.pasteDispatcher = resolvedDispatcher
         self.panelCloser = closer
         self.panelSharer = defaultSharer
 
@@ -446,6 +448,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     /// Resets the search, selection, and paste target left over from the previous presentation.
     private func beginPresentation(previousApplication: NSRunningApplication?) {
+        pasteDispatcher.cancelPendingDispatch()
         self.previousApplication = previousApplication
         suspendedPreviousApplication = previousApplication
         viewModel.prepareForPresentation(
@@ -506,6 +509,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         guard panel.isVisible else {
             return
         }
+        pasteDispatcher.cancelPendingDispatch()
         presentationGeneration &+= 1
         applyAppearance(appearanceMode)
         if navigationState.mode == .settings {

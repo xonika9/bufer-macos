@@ -575,7 +575,7 @@ final class PasteDispatcher {
     private let closePanel: @MainActor () -> Void
     private let reopenPanel: @MainActor () -> Void
     private let suppressChangeCount: @MainActor (Int) -> Void
-    private let sleep: @Sendable (Duration) async -> Void
+    private let sleep: (@Sendable (Duration) async -> Void)?
     private let activationPollAttempts: Int
     private let activationPollInterval: Duration
     private let postActivationSettleDelay: Duration
@@ -592,9 +592,7 @@ final class PasteDispatcher {
         closePanel: @escaping @MainActor () -> Void = {},
         reopenPanel: @escaping @MainActor () -> Void = {},
         suppressChangeCount: @escaping @MainActor (Int) -> Void = { _ in },
-        sleep: @escaping @Sendable (Duration) async -> Void = { duration in
-            try? await Task.sleep(for: duration)
-        },
+        sleep: (@Sendable (Duration) async -> Void)? = nil,
         activationPollAttempts: Int = PasteDispatcher.activationPollAttempts,
         activationPollInterval: Duration = PasteDispatcher.activationPollInterval,
         postActivationSettleDelay: Duration = PasteDispatcher.postActivationSettleDelay,
@@ -630,8 +628,7 @@ final class PasteDispatcher {
         guard !Task.isCancelled else {
             return .cancelled
         }
-        dispatchGeneration &+= 1
-        let generation = dispatchGeneration
+        let generation = beginDispatch()
 
         let payload: PasteboardPayload
         if plainTextOnly {
@@ -709,8 +706,7 @@ final class PasteDispatcher {
         guard !Task.isCancelled else {
             return .cancelled
         }
-        dispatchGeneration &+= 1
-        let generation = dispatchGeneration
+        let generation = beginDispatch()
 
         let pngData = await payloadLoader.loadImagePNGDataAsync(for: item)
         guard isCurrent(generation) else {
@@ -756,8 +752,7 @@ final class PasteDispatcher {
         guard !Task.isCancelled else {
             return .cancelled
         }
-        dispatchGeneration &+= 1
-        let generation = dispatchGeneration
+        let generation = beginDispatch()
         return await dispatchPayload(
             PasteboardPayload(plainText: text),
             generation: generation,
@@ -768,7 +763,62 @@ final class PasteDispatcher {
         )
     }
 
+    private final class SleepGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var sleepTask: Task<Void, Never>?
+        private var isFinished = false
+
+        func attach(continuation: CheckedContinuation<Void, Never>, sleepTask: Task<Void, Never>) {
+            let shouldCancel: Bool
+            lock.lock()
+            if isFinished {
+                shouldCancel = true
+            } else {
+                self.continuation = continuation
+                self.sleepTask = sleepTask
+                shouldCancel = false
+            }
+            lock.unlock()
+            if shouldCancel {
+                sleepTask.cancel()
+                continuation.resume()
+            }
+        }
+
+        func finish() {
+            let continuationToResume: CheckedContinuation<Void, Never>?
+            let taskToCancel: Task<Void, Never>?
+            lock.lock()
+            guard !isFinished else {
+                lock.unlock()
+                return
+            }
+            isFinished = true
+            continuationToResume = continuation
+            taskToCancel = sleepTask
+            continuation = nil
+            sleepTask = nil
+            lock.unlock()
+            taskToCancel?.cancel()
+            continuationToResume?.resume()
+        }
+    }
+
     private var dispatchGeneration: UInt64 = 0
+    private var activeSleepGate: SleepGate?
+
+    func cancelPendingDispatch() {
+        dispatchGeneration &+= 1
+        let gate = activeSleepGate
+        activeSleepGate = nil
+        gate?.finish()
+    }
+
+    private func beginDispatch() -> UInt64 {
+        cancelPendingDispatch()
+        return dispatchGeneration
+    }
 
     private func isCurrent(_ generation: UInt64) -> Bool {
         dispatchGeneration == generation && !Task.isCancelled
@@ -777,6 +827,36 @@ final class PasteDispatcher {
     private func reopenIfCurrent(_ generation: UInt64) {
         if isCurrent(generation) {
             reopenPanel()
+        }
+    }
+
+    private func sleepForWait(_ duration: Duration, generation: UInt64) async {
+        guard isCurrent(generation) else {
+            return
+        }
+        if let sleep {
+            await sleep(duration)
+            return
+        }
+        let gate = SleepGate()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                guard isCurrent(generation) else {
+                    continuation.resume()
+                    return
+                }
+                let sleepTask = Task {
+                    try? await Task.sleep(for: duration)
+                    gate.finish()
+                }
+                activeSleepGate = gate
+                gate.attach(continuation: continuation, sleepTask: sleepTask)
+            }
+        } onCancel: {
+            gate.finish()
+        }
+        if activeSleepGate === gate {
+            activeSleepGate = nil
         }
     }
 
@@ -824,7 +904,7 @@ final class PasteDispatcher {
         }
 
         if activationResult == .becameFrontmost, postActivationSettleDelay > .zero {
-            await sleep(postActivationSettleDelay)
+            await sleepForWait(postActivationSettleDelay, generation: generation)
             guard isCurrent(generation) else {
                 return .cancelled
             }
@@ -846,8 +926,11 @@ final class PasteDispatcher {
 
         eventPoster.postCommandV()
         if keepPanelOpen {
-            await sleep(.milliseconds(120))
-            reopenIfCurrent(generation)
+            await sleepForWait(.milliseconds(120), generation: generation)
+            guard isCurrent(generation) else {
+                return .cancelled
+            }
+            reopenPanel()
         }
         return .pasted
     }
@@ -876,7 +959,7 @@ final class PasteDispatcher {
                 return attempt == 0 ? .alreadyFrontmost : .becameFrontmost
             }
             if attempt + 1 < attempts {
-                await sleep(activationPollInterval)
+                await sleepForWait(activationPollInterval, generation: generation)
                 guard isCurrent(generation) else {
                     return .cancelled
                 }
@@ -901,7 +984,7 @@ final class PasteDispatcher {
                 return true
             }
             if attempt + 1 < attempts {
-                await sleep(modifierPollInterval)
+                await sleepForWait(modifierPollInterval, generation: generation)
                 guard isCurrent(generation) else {
                     return false
                 }

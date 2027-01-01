@@ -329,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         maintenanceTimer = nil
         maintenanceTask?.cancel()
         maintenanceTask = nil
+        pasteDispatcher.cancelPendingDispatch()
         historyViewModel.cancelBackgroundWork()
         clipboardMonitor.stop()
         releaseHotkeys()
