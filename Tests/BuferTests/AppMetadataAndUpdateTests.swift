@@ -314,6 +314,163 @@ final class UpdateErrorMappingTests: XCTestCase {
             }
         }
     }
+
+    func testConnectivityErrorInsideMultipleUnderlyingErrorsMapsToDownloadGuidance() {
+        let connectivity = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        let benign = NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse)
+
+        for sparkleCode in [
+            Int(SUError.appcastError.rawValue),
+            Int(SUError.resumeAppcastError.rawValue),
+            Int(SUError.appcastParseError.rawValue),
+            Int(SUError.downloadError.rawValue)
+        ] {
+            let wrapped = NSError(
+                domain: SUSparkleErrorDomain,
+                code: sparkleCode,
+                userInfo: [NSMultipleUnderlyingErrorsKey: [benign, connectivity]]
+            )
+            XCTAssertEqual(UpdateErrorMapping.report(forError: wrapped), connectivityFailure)
+        }
+    }
+
+    func testSparkleAuthenticitySiblingWinsOverConnectivityError() {
+        let connectivity = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        let sparkleAuth = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.signatureError.rawValue)
+        )
+
+        for sparkleCode in [
+            Int(SUError.appcastError.rawValue),
+            Int(SUError.resumeAppcastError.rawValue),
+            Int(SUError.appcastParseError.rawValue),
+            Int(SUError.downloadError.rawValue)
+        ] {
+            let wrapped = NSError(
+                domain: SUSparkleErrorDomain,
+                code: sparkleCode,
+                userInfo: [NSMultipleUnderlyingErrorsKey: [connectivity, sparkleAuth]]
+            )
+            XCTAssertEqual(UpdateErrorMapping.report(forError: wrapped), authenticityFailure)
+        }
+
+        let nestedAuth = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotParseResponse,
+            userInfo: [NSUnderlyingErrorKey: sparkleAuth]
+        )
+        let nestedWrapped = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSMultipleUnderlyingErrorsKey: [connectivity, nestedAuth]]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: nestedWrapped), authenticityFailure)
+
+        let unrelatedAuthCode = NSError(
+            domain: "NSPOSIXErrorDomain",
+            code: Int(SUError.signatureError.rawValue)
+        )
+        let unrelatedWrapped = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSMultipleUnderlyingErrorsKey: [connectivity, unrelatedAuthCode]]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: unrelatedWrapped), connectivityFailure)
+    }
+
+    func testUnderlyingErrorTraversalRespectsDepthVisitedAndCycleBounds() {
+        func chain(depth: Int, leaf: NSError) -> NSError {
+            var current = leaf
+            for index in 1..<depth {
+                current = NSError(
+                    domain: NSURLErrorDomain,
+                    code: NSURLErrorBadServerResponse,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Wrapper \(index)",
+                        NSUnderlyingErrorKey: current
+                    ]
+                )
+            }
+            return current
+        }
+
+        let connectivity = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        let appcastAtDepth8 = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSUnderlyingErrorKey: chain(depth: 8, leaf: connectivity)]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: appcastAtDepth8), connectivityFailure)
+
+        let appcastAtDepth9 = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSUnderlyingErrorKey: chain(depth: 9, leaf: connectivity)]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: appcastAtDepth9), readDataFailure)
+
+        let benign31 = (0..<31).map { _ in
+            NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse)
+        }
+        let atVisitedLimit = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSMultipleUnderlyingErrorsKey: benign31 + [connectivity]]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: atVisitedLimit), connectivityFailure)
+
+        let beyondVisitedLimit = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [
+                NSMultipleUnderlyingErrorsKey: benign31 + [
+                    NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse),
+                    connectivity
+                ]
+            ]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: beyondVisitedLimit), readDataFailure)
+
+        let cycleA = CyclicError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse, userInfo: nil)
+        let cycleB = CyclicError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse, userInfo: nil)
+        defer {
+            cycleA.dynamicUserInfo.removeAll()
+            cycleB.dynamicUserInfo.removeAll()
+        }
+        cycleA.dynamicUserInfo = [NSUnderlyingErrorKey: cycleB]
+        cycleB.dynamicUserInfo = [NSUnderlyingErrorKey: cycleA]
+
+        let pureCycle = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSUnderlyingErrorKey: cycleA]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: pureCycle), readDataFailure)
+
+        let cycleThenConnectivity = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSMultipleUnderlyingErrorsKey: [cycleA, connectivity]]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: cycleThenConnectivity), connectivityFailure)
+
+        let sparkleAuth = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.signatureError.rawValue)
+        )
+        let cycleWithAuthSibling = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue),
+            userInfo: [NSMultipleUnderlyingErrorsKey: [connectivity, cycleA, sparkleAuth]]
+        )
+        XCTAssertEqual(UpdateErrorMapping.report(forError: cycleWithAuthSibling), authenticityFailure)
+    }
+}
+
+private final class CyclicError: NSError, @unchecked Sendable {
+    var dynamicUserInfo: [String: Any] = [:]
+    override var userInfo: [String: Any] { dynamicUserInfo }
 }
 
 @MainActor

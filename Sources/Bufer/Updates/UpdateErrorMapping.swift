@@ -42,7 +42,7 @@ enum UpdateErrorMapping {
         }
         if error.domain == sparkleErrorDomain,
            feedOrDownloadErrorCodes.contains(error.code) {
-            if hasUnderlyingTLSError(in: error) {
+            if hasUnderlyingAuthenticityError(in: error) {
                 return authenticityFailureReport()
             }
             if hasUnderlyingConnectivityError(in: error) {
@@ -146,21 +146,21 @@ enum UpdateErrorMapping {
         domain == NSURLErrorDomain && tlsCertificateURLErrorCodes.contains(code)
     }
 
+    private static func isSparkleAuthenticityError(code: Int, domain: String) -> Bool {
+        domain == sparkleErrorDomain && (3000...3999).contains(code)
+    }
+
     private static func hasUnderlyingTLSError(in error: NSError) -> Bool {
-        var stack: [(error: NSError, depth: Int)] = underlyingErrors(of: error).map { ($0, 1) }
-        var visited = 0
-        while let (current, depth) = stack.popLast(), visited < 32 {
-            visited += 1
-            if isTLSCertificateURLError(code: current.code, domain: current.domain) {
-                return true
-            }
-            if depth < 8 {
-                for next in underlyingErrors(of: current) {
-                    stack.append((next, depth + 1))
-                }
-            }
+        containsUnderlyingError(in: error) { current in
+            isTLSCertificateURLError(code: current.code, domain: current.domain)
         }
-        return false
+    }
+
+    private static func hasUnderlyingAuthenticityError(in error: NSError) -> Bool {
+        containsUnderlyingError(in: error) { current in
+            isTLSCertificateURLError(code: current.code, domain: current.domain)
+                || isSparkleAuthenticityError(code: current.code, domain: current.domain)
+        }
     }
 
     private static func underlyingErrors(of error: NSError) -> [NSError] {
@@ -175,17 +175,42 @@ enum UpdateErrorMapping {
     }
 
     private static func hasUnderlyingConnectivityError(in error: NSError) -> Bool {
-        var current = error.userInfo[NSUnderlyingErrorKey] as? NSError
-        var depth = 0
-        while let underlying = current, depth < 8 {
-            if underlying.domain == sparkleErrorDomain, (3000...3999).contains(underlying.code) {
-                return false
-            }
-            if isConnectivityURLError(code: underlying.code, domain: underlying.domain) {
+        var foundConnectivity = false
+        let foundAuthenticity = containsUnderlyingError(in: error) { current in
+            if isSparkleAuthenticityError(code: current.code, domain: current.domain) {
                 return true
             }
-            current = underlying.userInfo[NSUnderlyingErrorKey] as? NSError
-            depth += 1
+            if isConnectivityURLError(code: current.code, domain: current.domain) {
+                foundConnectivity = true
+            }
+            return false
+        }
+        return foundConnectivity && !foundAuthenticity
+    }
+
+    private static func containsUnderlyingError(
+        in error: NSError,
+        where predicate: (NSError) -> Bool
+    ) -> Bool {
+        var queue: [(error: NSError, depth: Int)] = underlyingErrors(of: error).map { ($0, 1) }
+        var seen: Set<ObjectIdentifier> = [ObjectIdentifier(error)]
+        var index = 0
+        var visited = 0
+        while index < queue.count, visited < 32 {
+            let (current, depth) = queue[index]
+            index += 1
+            guard seen.insert(ObjectIdentifier(current)).inserted else {
+                continue
+            }
+            visited += 1
+            if predicate(current) {
+                return true
+            }
+            if depth < 8 {
+                for next in underlyingErrors(of: current) {
+                    queue.append((next, depth + 1))
+                }
+            }
         }
         return false
     }
