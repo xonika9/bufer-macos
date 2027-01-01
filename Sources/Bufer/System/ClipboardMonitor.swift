@@ -499,10 +499,8 @@ final class ClipboardMonitor {
         at currentChangeCount: Int,
         sourceAppOverride: ClipboardSourceApp?
     ) {
-        guard let snapshot = readSnapshot(at: currentChangeCount, sourceAppOverride: sourceAppOverride) else {
-            return
-        }
-        if snapshot.hasReadablePayload {
+        if let snapshot = readSnapshot(at: currentChangeCount, sourceAppOverride: sourceAppOverride),
+           snapshot.hasReadablePayload {
             accessState = .allowed
             submitCapture(snapshot)
             return

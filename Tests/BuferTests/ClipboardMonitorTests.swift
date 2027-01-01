@@ -439,6 +439,91 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertTrue(store.items.isEmpty)
     }
 
+    func testDefaultBehaviorTransitionsOnNoItemsIgnoredAndMismatchWhenBehaviorFlips() async throws {
+        let cases: [(PasteboardReadOutcome, NSPasteboard.AccessBehavior, PasteboardAccessState, Int)] = [
+            (.noItems, .ask, .requiresApproval, 1),
+            (.noItems, .alwaysDeny, .denied, 1),
+            (.ignored, .ask, .requiresApproval, 1),
+            (.ignored, .alwaysDeny, .denied, 1),
+            (.changeCountMismatch, .ask, .requiresApproval, 0),
+            (.changeCountMismatch, .alwaysDeny, .denied, 0)
+        ]
+
+        for (outcome, behaviorAfterRead, expectedState, expectedChangeCountAfterFirstPoll) in cases {
+            let directory = try makeTestDirectory(prefix: "BuferMonitorDefaultOutcomeFlip")
+            defer { removeTestDirectory(directory) }
+            let store = makeStore(in: directory)
+            let reader = FakePasteboardReader()
+            reader.accessBehavior = .default
+            reader.behaviorAfterRead = behaviorAfterRead
+            reader.readOutcomeOverride = outcome
+            let monitor = makeMonitor(reader: reader, appProvider: TestFrontmostAppProvider(), store: store)
+            defer { monitor.stop() }
+
+            var transitions: [PasteboardAccessState] = []
+            monitor.onAccessStateChanged = { transitions.append($0) }
+            monitor.start()
+
+            reader.changeCount = 1
+            monitor.pollOnce()
+            await monitor.flushPendingCaptures()
+
+            XCTAssertEqual(monitor.accessState, expectedState, "Unexpected state for \(outcome) -> \(behaviorAfterRead)")
+            XCTAssertEqual(transitions, [expectedState], "Unexpected transitions for \(outcome) -> \(behaviorAfterRead)")
+            XCTAssertEqual(monitor.lastChangeCount, expectedChangeCountAfterFirstPoll, "Unexpected lastChangeCount for \(outcome)")
+            XCTAssertEqual(reader.readCallCount, 1)
+            XCTAssertEqual(reader.itemTypesCallCount, 1)
+            XCTAssertTrue(store.items.isEmpty)
+
+            monitor.pollOnce()
+            await monitor.flushPendingCaptures()
+            XCTAssertEqual(monitor.lastChangeCount, 1)
+            XCTAssertEqual(reader.readCallCount, 1, "Must not re-read after flipping to \(behaviorAfterRead) on \(outcome)")
+            XCTAssertEqual(reader.itemTypesCallCount, 1)
+            XCTAssertEqual(transitions, [expectedState])
+
+            reader.changeCount = 2
+            monitor.pollOnce()
+            await monitor.flushPendingCaptures()
+            XCTAssertEqual(monitor.lastChangeCount, 2)
+            XCTAssertEqual(reader.readCallCount, 1)
+            XCTAssertEqual(reader.itemTypesCallCount, 1)
+            XCTAssertTrue(store.items.isEmpty)
+            XCTAssertEqual(transitions, [expectedState])
+        }
+    }
+
+    func testDefaultBehaviorNoItemsAndIgnoredWithoutBehaviorFlipStayAllowedAndAdvanceChangeCount() async throws {
+        for outcome in [PasteboardReadOutcome.noItems, .ignored] {
+            let directory = try makeTestDirectory(prefix: "BuferMonitorDefaultOutcomeStay")
+            defer { removeTestDirectory(directory) }
+            let store = makeStore(in: directory)
+            let reader = FakePasteboardReader()
+            reader.accessBehavior = .default
+            reader.readOutcomeOverride = outcome
+            let monitor = makeMonitor(reader: reader, appProvider: TestFrontmostAppProvider(), store: store)
+            defer { monitor.stop() }
+
+            var transitions: [PasteboardAccessState] = []
+            monitor.onAccessStateChanged = { transitions.append($0) }
+            monitor.start()
+
+            reader.changeCount = 1
+            monitor.pollOnce()
+            await monitor.flushPendingCaptures()
+
+            XCTAssertEqual(monitor.accessState, .allowed)
+            XCTAssertTrue(transitions.isEmpty)
+            XCTAssertEqual(monitor.lastChangeCount, 1)
+            XCTAssertEqual(reader.readCallCount, 1)
+            XCTAssertTrue(store.items.isEmpty)
+
+            monitor.pollOnce()
+            await monitor.flushPendingCaptures()
+            XCTAssertEqual(reader.readCallCount, 1)
+        }
+    }
+
     func testImageCaptureRunsOffMainAndNotifiesObserverOnMainActor() async throws {
         let directory = try makeTestDirectory(prefix: "BuferMonitorImage")
         defer { removeTestDirectory(directory) }
@@ -1361,6 +1446,7 @@ private final class FakePasteboardReader: PasteboardReading {
     var itemTypesValue: [[String]] = [["public.utf8-plain-text"]]
     var snapshot = PasteboardSnapshot()
     var readResultOverride: PasteboardSnapshot?
+    var readOutcomeOverride: PasteboardReadOutcome?
     var behaviorAfterRead: NSPasteboard.AccessBehavior?
     var afterTypeInspection: (() -> Void)?
     private(set) var itemTypesCallCount = 0
@@ -1375,6 +1461,14 @@ private final class FakePasteboardReader: PasteboardReading {
         itemTypesCallCount += 1
         guard changeCount == expectedChangeCount else {
             return .changeCountMismatch
+        }
+        if let readOutcomeOverride {
+            readCallCount += 1
+            if let behaviorAfterRead {
+                accessBehavior = behaviorAfterRead
+                self.behaviorAfterRead = nil
+            }
+            return readOutcomeOverride
         }
         let flattenedTypes = itemTypesValue.flatMap { $0 }
         if shouldIgnore(flattenedTypes) {
