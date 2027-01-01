@@ -230,11 +230,19 @@ struct VisionImageExtractor: ImageTextExtracting {
         )
     }
 
+    private static func isValidHorizontalBox(_ box: CGRect) -> Bool {
+        !box.isNull
+            && box.origin.x.isFinite
+            && box.size.width.isFinite
+            && box.size.width > 0
+            && box.minX.isFinite
+            && box.maxX.isFinite
+    }
+
     /// Evaluates whether a leading single-glyph token is a hallucinated UI icon based on
-    /// line geometry. Preferring the full remaining text width keeps the character-width
-    /// reference accurate even when Vision absorbs the icon-to-label gap into the first
-    /// word's box, while incorporating `observationBox.minX` and the visual gap catches
-    /// narrow icons separated from menu labels.
+    /// line geometry. Preferring the remaining line's non-space character width keeps the
+    /// reference accurate when Vision folds the icon-to-label gap into the first word's
+    /// box, while preserving normal bullet lists and single-letter words.
     static func shouldStripLeadingToken(
         firstToken: String,
         tokenBox: CGRect,
@@ -242,56 +250,34 @@ struct VisionImageExtractor: ImageTextExtracting {
         nextWordCount: Int,
         restBox: CGRect? = nil,
         restNonSpaceCount: Int = 0,
-        observationBox: CGRect? = nil,
         isDisputed: Bool
     ) -> Bool {
         guard firstToken.count == 1,
               let firstScalar = firstToken.unicodeScalars.first,
-              !tokenBox.isNull,
-              tokenBox.width > 0,
-              tokenBox.width.isFinite,
-              tokenBox.minX.isFinite,
-              tokenBox.maxX.isFinite,
-              !nextWordBox.isNull,
-              nextWordBox.width > 0,
-              nextWordBox.width.isFinite,
-              nextWordBox.minX.isFinite,
+              isValidHorizontalBox(tokenBox),
+              isValidHorizontalBox(nextWordBox),
               nextWordCount > 0 else {
             return false
         }
 
         let averageCharacterWidth: Double
         if let restBox,
-           !restBox.isNull,
-           restBox.width > 0,
-           restBox.width.isFinite,
+           isValidHorizontalBox(restBox),
            restNonSpaceCount > 0 {
-            averageCharacterWidth = restBox.width / Double(restNonSpaceCount)
+            averageCharacterWidth = restBox.size.width / Double(restNonSpaceCount)
         } else {
-            averageCharacterWidth = nextWordBox.width / Double(nextWordCount)
+            averageCharacterWidth = nextWordBox.size.width / Double(nextWordCount)
         }
         guard averageCharacterWidth > 0, averageCharacterWidth.isFinite else {
             return false
         }
 
-        let leadingMinX: Double
-        if let observationBox,
-           !observationBox.isNull,
-           observationBox.width > 0,
-           observationBox.minX.isFinite {
-            leadingMinX = min(tokenBox.minX, observationBox.minX)
-        } else {
-            leadingMinX = tokenBox.minX
-        }
-
-        let effectiveTokenWidth = max(tokenBox.width, tokenBox.maxX - leadingMinX)
-        let widthRatio = effectiveTokenWidth / averageCharacterWidth
-        let spanRatio = max(0, nextWordBox.minX - leadingMinX) / averageCharacterWidth
-        let gapRatio = max(0, nextWordBox.minX - tokenBox.maxX) / averageCharacterWidth
+        let widthRatio = tokenBox.size.width / averageCharacterWidth
+        let spanRatio = max(0, nextWordBox.minX - tokenBox.minX) / averageCharacterWidth
 
         let isSymbolLike = !CharacterSet.alphanumerics.contains(firstScalar)
         return (widthRatio >= 1.80)
-            || ((widthRatio >= 1.42 || spanRatio >= 1.72 || gapRatio >= 1.15) && (isSymbolLike || isDisputed))
+            || ((widthRatio >= 1.42 || spanRatio >= 1.72) && (isSymbolLike || isDisputed))
     }
 
     /// Strips a leading UI icon that accurate neural OCR occasionally hallucinates as a
@@ -310,7 +296,8 @@ struct VisionImageExtractor: ImageTextExtracting {
         guard let parts = extractLeadingTokenParts(from: top.string),
               let tokenBox = try? top.boundingBox(for: parts.firstTokenRange)?.boundingBox,
               let nextWordBox = try? top.boundingBox(for: parts.nextWordRange)?.boundingBox,
-              nextWordBox.width > 0 else {
+              isValidHorizontalBox(tokenBox),
+              isValidHorizontalBox(nextWordBox) else {
             return trimmed
         }
 
@@ -345,7 +332,6 @@ struct VisionImageExtractor: ImageTextExtracting {
             nextWordCount: parts.nextWord.count,
             restBox: restBox,
             restNonSpaceCount: restNonSpaceCount,
-            observationBox: observation.boundingBox,
             isDisputed: isDisputed
         )
         return isHallucinatedIcon ? parts.rest : trimmed
