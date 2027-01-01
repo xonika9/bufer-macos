@@ -1708,6 +1708,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
             defer: false
         )
         window.isReleasedWhenClosed = false
+        defer { window.close() }
         let hosting = NSHostingView(rootView: ClipboardHistoryView(model: viewModel))
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
@@ -1748,6 +1749,39 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         let visibleRowsHeight = list.frame.height - list.contentInsets.top - list.contentInsets.bottom
         XCTAssertEqual(visibleRowsHeight, rowPitch * 9 - 2, accuracy: 1)
+    }
+
+    @MainActor
+    func testKeyboardScrollAnimationRequiresAwakeInteractiveDisplayAndRespectsReduceMotion() {
+        XCTAssertEqual(
+            ClipboardHistoryView.keyboardScrollAnimation(
+                reduceMotion: false,
+                hasActiveDisplay: true,
+                isInteractiveSession: true
+            ),
+            .easeInOut(duration: 0.12)
+        )
+        XCTAssertNil(
+            ClipboardHistoryView.keyboardScrollAnimation(
+                reduceMotion: true,
+                hasActiveDisplay: true,
+                isInteractiveSession: true
+            )
+        )
+        XCTAssertNil(
+            ClipboardHistoryView.keyboardScrollAnimation(
+                reduceMotion: false,
+                hasActiveDisplay: false,
+                isInteractiveSession: true
+            )
+        )
+        XCTAssertNil(
+            ClipboardHistoryView.keyboardScrollAnimation(
+                reduceMotion: false,
+                hasActiveDisplay: true,
+                isInteractiveSession: false
+            )
+        )
     }
 
     @MainActor

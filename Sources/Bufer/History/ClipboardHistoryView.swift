@@ -1,5 +1,6 @@
 import AppKit
 import BuferCore
+import CoreGraphics
 import SwiftUI
 
 struct ClipboardHistoryView: View {
@@ -355,11 +356,51 @@ struct ClipboardHistoryView: View {
                 guard let selectedID = model.selectedItemID else {
                     return
                 }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.12)) {
+                withAnimation(keyboardScrollAnimation) {
                     proxy.scrollTo(selectedID, anchor: nil)
                 }
             }
         }
+    }
+
+    private var keyboardScrollAnimation: Animation? {
+        Self.keyboardScrollAnimation(
+            reduceMotion: reduceMotion,
+            hasActiveDisplay: Self.hasActiveDisplay(),
+            isInteractiveSession: Self.isInteractiveConsoleSession()
+        )
+    }
+
+    /// AppKit's animated scroll engine (`NSScrollAnimationHelper`) relies on display refresh
+    /// ticks and never commits `bounds.origin` when displays are asleep or the session is
+    /// locked/off-console (e.g. locked Mac, headless, or CI hosts), so fall back to an
+    /// immediate scroll whenever animated scrolling cannot advance.
+    static func keyboardScrollAnimation(
+        reduceMotion: Bool,
+        hasActiveDisplay: Bool,
+        isInteractiveSession: Bool
+    ) -> Animation? {
+        guard !reduceMotion, hasActiveDisplay, isInteractiveSession else {
+            return nil
+        }
+        return .easeInOut(duration: 0.12)
+    }
+
+    private static func hasActiveDisplay() -> Bool {
+        var activeDisplayCount: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &activeDisplayCount) == .success else {
+            return false
+        }
+        return activeDisplayCount > 0
+    }
+
+    private static func isInteractiveConsoleSession() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        let isOnConsole = (session[kCGSessionOnConsoleKey] as? Bool) ?? false
+        let isScreenLocked = (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
+        return isOnConsole && !isScreenLocked
     }
 
     private func sectionView(_ section: HistorySection) -> some View {
