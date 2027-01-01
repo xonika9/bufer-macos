@@ -5971,6 +5971,224 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testFileIconAndAppIconCachesEnforceBoundsNegativeCachingAndLifecycle() async throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let iconA = try makeSolidCGImage()
+        let iconB = try makeSolidCGImage()
+        let iconC = try makeSolidCGImage()
+        let iconD = try makeSolidCGImage()
+
+        let fileLoader = RecordingIconLoader(images: [
+            "/tmp/icon-a.txt": iconA,
+            "/tmp/icon-b.txt": iconB,
+            "/tmp/icon-c.txt": iconC,
+            "/tmp/icon-d.txt": iconD
+        ])
+        let appLoader = RecordingIconLoader(images: [
+            "dev.test.one": iconA,
+            "dev.test.two": iconB,
+            "dev.test.three": iconC
+        ])
+        let cache = HistoryMediaCache(
+            store: store,
+            fileIconCountLimit: 3,
+            appIconCountLimit: 2,
+            fileIconLoader: fileLoader.load,
+            appIconLoader: appLoader.load
+        )
+
+        func loadFileIcon(_ path: String) async -> NSImage? {
+            if let cached = cache.fileIcon(forPath: path) { return cached }
+            await cache.fileIconTask(forPath: path)?.value
+            return cache.fileIcon(forPath: path)
+        }
+
+        func loadAppIcon(_ bundleID: String) async -> NSImage? {
+            let source = ClipboardSourceApp(bundleIdentifier: bundleID, name: bundleID)
+            if let cached = cache.appIcon(for: source) { return cached }
+            await cache.appIconTask(for: bundleID)?.value
+            return cache.appIcon(for: source)
+        }
+
+        // File icons: LRU eviction keeps the most recently accessed entry and enforces countLimit.
+        checkNotNil(await loadFileIcon("/tmp/icon-a.txt"))
+        checkNotNil(await loadFileIcon("/tmp/icon-b.txt"))
+        checkNotNil(await loadFileIcon("/tmp/icon-c.txt"))
+        XCTAssertEqual(cache.cachedFileIconCount, 3)
+
+        checkNotNil(cache.fileIcon(forPath: "/tmp/icon-a.txt")) // touch a so b is oldest
+        checkNotNil(await loadFileIcon("/tmp/icon-d.txt"))
+        XCTAssertEqual(cache.cachedFileIconCount, 3)
+        XCTAssertEqual(fileLoader.callCount(for: "/tmp/icon-a.txt"), 1)
+        XCTAssertEqual(fileLoader.callCount(for: "/tmp/icon-c.txt"), 1)
+        XCTAssertEqual(fileLoader.callCount(for: "/tmp/icon-d.txt"), 1)
+        checkNotNil(cache.fileIcon(forPath: "/tmp/icon-a.txt"))
+        checkNotNil(cache.fileIcon(forPath: "/tmp/icon-c.txt"))
+        checkNotNil(await loadFileIcon("/tmp/icon-b.txt"))
+        XCTAssertEqual(fileLoader.callCount(for: "/tmp/icon-b.txt"), 2)
+
+        // Negative file icon lookups are cached (no repeat loader call) and bounded by countLimit.
+        for index in 1...4 {
+            checkNil(await loadFileIcon("/tmp/missing-\(index).txt"))
+        }
+        XCTAssertEqual(cache.cachedFileIconCount, 3)
+        checkNil(cache.fileIcon(forPath: "/tmp/missing-4.txt"))
+        XCTAssertNil(cache.fileIconTask(forPath: "/tmp/missing-4.txt"))
+        XCTAssertEqual(fileLoader.callCount(for: "/tmp/missing-4.txt"), 1)
+
+        // releaseLargeImages clears fileIconCache.
+        cache.releaseLargeImages()
+        XCTAssertEqual(cache.cachedFileIconCount, 0)
+
+        // App icons: LRU eviction enforces countLimit.
+        checkNotNil(await loadAppIcon("dev.test.one"))
+        checkNotNil(await loadAppIcon("dev.test.two"))
+        XCTAssertEqual(cache.cachedAppIconCount, 2)
+        checkNotNil(cache.appIcon(for: ClipboardSourceApp(bundleIdentifier: "dev.test.one", name: "One")))
+        checkNotNil(await loadAppIcon("dev.test.three"))
+        XCTAssertEqual(cache.cachedAppIconCount, 2)
+        XCTAssertEqual(appLoader.callCount(for: "dev.test.one"), 1)
+        XCTAssertEqual(appLoader.callCount(for: "dev.test.three"), 1)
+        checkNotNil(await loadAppIcon("dev.test.two"))
+        XCTAssertEqual(appLoader.callCount(for: "dev.test.two"), 2)
+
+        // Negative app icon lookups are cached and count toward countLimit.
+        checkNil(await loadAppIcon("dev.test.missing-1"))
+        XCTAssertEqual(cache.cachedAppIconCount, 2)
+        checkNil(cache.appIcon(for: ClipboardSourceApp(bundleIdentifier: "dev.test.missing-1", name: "Missing")))
+        XCTAssertNil(cache.appIconTask(for: "dev.test.missing-1"))
+        XCTAssertEqual(appLoader.callCount(for: "dev.test.missing-1"), 1)
+
+        // releaseLargeImages keeps positive app icons while clearing missing ones so they can retry.
+        cache.releaseLargeImages()
+        XCTAssertEqual(cache.cachedAppIconCount, 1)
+        checkNotNil(cache.appIcon(for: ClipboardSourceApp(bundleIdentifier: "dev.test.two", name: "Two")))
+        XCTAssertEqual(appLoader.callCount(for: "dev.test.two"), 2)
+        checkNil(await loadAppIcon("dev.test.missing-1"))
+        XCTAssertEqual(appLoader.callCount(for: "dev.test.missing-1"), 2)
+
+        // prune retains referenced file/app icons (including activeTargetBundleID).
+        let keptFileURL = directory.appendingPathComponent("kept.txt")
+        let keptFileItem = try record(
+            PasteboardSnapshot(
+                fileURLs: [keptFileURL],
+                sourceApp: ClipboardSourceApp(bundleIdentifier: "dev.test.two", name: "Two"),
+                pasteboardTypes: ["public.file-url"]
+            ),
+            at: date(14, 0),
+            in: store
+        )
+        fileLoader.setImage(iconA, for: keptFileURL.path)
+        checkNotNil(await loadFileIcon(keptFileURL.path))
+        checkNotNil(await loadFileIcon("/tmp/icon-a.txt"))
+        cache.prune(keeping: [keptFileItem], activeTargetBundleID: "dev.test.missing-1")
+        XCTAssertEqual(cache.cachedFileIconCount, 1)
+        XCTAssertEqual(cache.cachedAppIconCount, 2)
+        XCTAssertEqual(fileLoader.callCount(for: keptFileURL.path), 1)
+        checkNotNil(cache.fileIcon(forPath: keptFileURL.path))
+
+        // clearAll empties both icon caches.
+        cache.clearAll()
+        XCTAssertEqual(cache.cachedFileIconCount, 0)
+        XCTAssertEqual(cache.cachedAppIconCount, 0)
+    }
+
+    @MainActor
+    func testFilePreviewSkipsImageDecodeForPreviewableTextFiles() async throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let txtURL = directory.appendingPathComponent("empty.txt")
+        let plistURL = directory.appendingPathComponent("binary.plist")
+        let logURL = directory.appendingPathComponent("invalid.log")
+        let pngURL = directory.appendingPathComponent("photo.png")
+        try Data().write(to: txtURL)
+        try Data([0x62, 0x70, 0x6C, 0x69, 0x73, 0x74, 0x00, 0xFF]).write(to: plistURL)
+        try Data([0xFF, 0xFE, 0xFD]).write(to: logURL)
+        try makeTestPNG(width: 48, height: 32).write(to: pngURL)
+
+        let txtItem = try record(
+            PasteboardSnapshot(fileURLs: [txtURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 3),
+            in: store
+        )
+        let plistItem = try record(
+            PasteboardSnapshot(fileURLs: [plistURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 2),
+            in: store
+        )
+        let logItem = try record(
+            PasteboardSnapshot(fileURLs: [logURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 1),
+            in: store
+        )
+        let pngItem = try record(
+            PasteboardSnapshot(fileURLs: [pngURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 0),
+            in: store
+        )
+
+        let textLoader = RecordingPathLoader<String> { _ in nil }
+        let sampleImage = try makeSolidCGImage(width: 48, height: 32)
+        let imageLoader = RecordingPathLoader<CGImage> { path in
+            path == pngURL.path ? sampleImage : nil
+        }
+        let cache = HistoryMediaCache(
+            store: store,
+            fileImageLoader: imageLoader.load,
+            fileTextLoader: textLoader.load
+        )
+
+        for item in [txtItem, plistItem, logItem] {
+            XCTAssertNil(cache.fileTextPreview(for: item))
+            await cache.fileTextPreviewTask(for: item.id)?.value
+            XCTAssertNil(cache.fileTextPreview(for: item))
+            XCTAssertFalse(cache.isLoadingFileTextPreview(for: item.id))
+            XCTAssertNil(cache.filePreviewImage(for: item))
+            XCTAssertNil(cache.fileImagePreviewTask(for: item.id))
+        }
+        XCTAssertEqual(textLoader.paths, [txtURL.path, plistURL.path, logURL.path])
+        XCTAssertTrue(imageLoader.paths.isEmpty)
+
+        // Real image files skip text loading and still invoke fileImageLoader.
+        XCTAssertNil(cache.fileTextPreview(for: pngItem))
+        XCTAssertNil(cache.fileTextPreviewTask(for: pngItem.id))
+        XCTAssertNil(cache.filePreviewImage(for: pngItem))
+        await cache.fileImagePreviewTask(for: pngItem.id)?.value
+        checkNotNil(cache.filePreviewImage(for: pngItem))
+        XCTAssertEqual(imageLoader.paths, [pngURL.path])
+
+        // EntryPreviewView fallback guard skips filePreviewImage for previewable text files
+        // and still loads previews for real image files.
+        let vmDirectory = try makeDirectory()
+        let viewModel = try makeHarness(directory: vmDirectory).viewModel
+        let vmTxtURL = vmDirectory.appendingPathComponent("empty.txt")
+        let vmPngURL = vmDirectory.appendingPathComponent("photo.png")
+        try Data().write(to: vmTxtURL)
+        try makeTestPNG(width: 32, height: 24).write(to: vmPngURL)
+        let vmTxtItem = try record(
+            PasteboardSnapshot(fileURLs: [vmTxtURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 1),
+            in: viewModel.store
+        )
+        let vmPngItem = try record(
+            PasteboardSnapshot(fileURLs: [vmPngURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 0),
+            in: viewModel.store
+        )
+        XCTAssertNil(viewModel.fileTextPreview(for: vmTxtItem))
+        let vmTxtTask = try XCTUnwrap(viewModel.fileTextPreviewTask(for: vmTxtItem.id))
+        await vmTxtTask.value
+        XCTAssertNil(EntryPreviewView.fileImagePreviewFallback(for: vmTxtItem, model: viewModel))
+        XCTAssertNil(viewModel.fileImagePreviewTask(for: vmTxtItem.id))
+
+        XCTAssertNil(EntryPreviewView.fileImagePreviewFallback(for: vmPngItem, model: viewModel))
+        let vmPngTask = try XCTUnwrap(viewModel.fileImagePreviewTask(for: vmPngItem.id))
+        await vmPngTask.value
+        checkNotNil(EntryPreviewView.fileImagePreviewFallback(for: vmPngItem, model: viewModel))
+    }
+
+    @MainActor
     func testShowSettingsWhileHiddenStartsFreshPresentationForNewTarget() throws {
         _ = NSApplication.shared
         let harness = try makeHarness(directory: try makeDirectory())
@@ -7054,6 +7272,67 @@ private final class GatedFileTextLoader: @unchecked Sendable {
             try? await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertFalse(ranOnMainThread.isEmpty, "File text load did not start")
+    }
+}
+
+private func makeSolidCGImage(width: Int = 16, height: Int = 16) throws -> CGImage {
+    let context = try XCTUnwrap(
+        CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+    )
+    return try XCTUnwrap(context.makeImage())
+}
+
+private final class RecordingIconLoader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var images: [String: CGImage]
+    private var counts: [String: Int] = [:]
+
+    init(images: [String: CGImage]) {
+        self.images = images
+    }
+
+    func setImage(_ image: CGImage?, for key: String) {
+        lock.withLock { images[key] = image }
+    }
+
+    func callCount(for key: String) -> Int {
+        lock.withLock { counts[key, default: 0] }
+    }
+
+    @Sendable
+    func load(_ key: String) -> CGImage? {
+        lock.withLock {
+            counts[key, default: 0] += 1
+            return images[key]
+        }
+    }
+}
+
+private final class RecordingPathLoader<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedPaths: [String] = []
+    private let handler: @Sendable (String) -> Value?
+
+    init(handler: @escaping @Sendable (String) -> Value?) {
+        self.handler = handler
+    }
+
+    var paths: [String] {
+        lock.withLock { recordedPaths }
+    }
+
+    @Sendable
+    func load(_ path: String) -> Value? {
+        lock.withLock { recordedPaths.append(path) }
+        return handler(path)
     }
 }
 

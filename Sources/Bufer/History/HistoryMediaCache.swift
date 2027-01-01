@@ -49,6 +49,82 @@ private final class TrackedImageCache {
     }
 }
 
+/// Count-bounded LRU cache storing optional icon images so missing lookups are negative-cached
+/// without letting positive or negative entries grow without bound.
+@MainActor
+private final class BoundedIconCache {
+    struct Entry {
+        let image: NSImage?
+    }
+
+    private let countLimit: Int
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = [] // oldest first, most recently used last
+
+    init(countLimit: Int) {
+        self.countLimit = max(0, countLimit)
+    }
+
+    var count: Int {
+        entries.count
+    }
+
+    func entry(forKey key: String) -> Entry? {
+        guard let entry = entries[key] else {
+            return nil
+        }
+        touch(key)
+        return entry
+    }
+
+    func set(_ image: NSImage?, forKey key: String) {
+        guard countLimit > 0 else {
+            return
+        }
+        entries[key] = Entry(image: image)
+        touch(key)
+        evictIfNeeded()
+    }
+
+    func prune(keeping validKeys: Set<String>) {
+        entries = entries.filter { validKeys.contains($0.key) }
+        order.removeAll { !validKeys.contains($0) }
+    }
+
+    func removeMissing() {
+        let missingKeys = Set(entries.compactMap { $0.value.image == nil ? $0.key : nil })
+        guard !missingKeys.isEmpty else {
+            return
+        }
+        for key in missingKeys {
+            entries.removeValue(forKey: key)
+        }
+        order.removeAll { missingKeys.contains($0) }
+    }
+
+    func removeAll() {
+        entries.removeAll()
+        order.removeAll()
+    }
+
+    private func touch(_ key: String) {
+        if let index = order.firstIndex(of: key) {
+            if index == order.count - 1 {
+                return
+            }
+            order.remove(at: index)
+        }
+        order.append(key)
+    }
+
+    private func evictIfNeeded() {
+        while entries.count > countLimit, !order.isEmpty {
+            let oldest = order.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
+    }
+}
+
 /// A bounded decode of an image entry. `logicalSize` is the point size of the original image,
 /// so a downscaled bitmap is still laid out like the original.
 struct DecodedImagePreview: Sendable {
@@ -92,6 +168,8 @@ final class HistoryMediaCache {
     static let defaultThumbnailTotalCostLimit = 8 * 1024 * 1024
     static let defaultLinkFaviconCountLimit = 128
     static let defaultLinkFaviconTotalCostLimit = 2 * 1024 * 1024
+    static let defaultFileIconCountLimit = 128
+    static let defaultAppIconCountLimit = 64
     nonisolated static let fallbackThumbnailMaxPixelSize = 64
 
     private let store: HistoryStore
@@ -105,6 +183,8 @@ final class HistoryMediaCache {
     private let previewDecoder: @Sendable (Data) -> DecodedImagePreview?
     private let fileImageLoader: @Sendable (String) -> CGImage?
     private let fileTextLoader: @Sendable (String) -> String?
+    private let fileIconLoader: @Sendable (String) -> CGImage?
+    private let appIconLoader: @Sendable (String) -> CGImage?
     private var imagePreviewLoads: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     private var fileImagePreviewLoads: [UUID: FilePreviewLoad] = [:]
     private var fileTextPreviewLoads: [UUID: FilePreviewLoad] = [:]
@@ -120,8 +200,8 @@ final class HistoryMediaCache {
     /// Called when a background preview load finishes, so observers can refresh.
     var onImagePreviewLoaded: (() -> Void)?
     private let linkFaviconCache: TrackedImageCache
-    private var appIconCache: [String: NSImage?] = [:]
-    private var fileIconCache: [String: NSImage?] = [:]
+    private let appIconCache: BoundedIconCache
+    private let fileIconCache: BoundedIconCache
     private var fileTextPreviewCache: [UUID: FileTextPreview] = [:]
     private var previewLogicalSizes: [UUID: CGSize] = [:]
     private(set) var pruneCount: Int = 0
@@ -132,14 +212,20 @@ final class HistoryMediaCache {
         thumbnailTotalCostLimit: Int = defaultThumbnailTotalCostLimit,
         linkFaviconCountLimit: Int = defaultLinkFaviconCountLimit,
         linkFaviconTotalCostLimit: Int = defaultLinkFaviconTotalCostLimit,
+        fileIconCountLimit: Int = defaultFileIconCountLimit,
+        appIconCountLimit: Int = defaultAppIconCountLimit,
         previewDecoder: @escaping @Sendable (Data) -> DecodedImagePreview? = HistoryMediaCache.decodeImagePreview,
         fileImageLoader: @escaping @Sendable (String) -> CGImage? = HistoryMediaCache.readBoundedImageFile,
-        fileTextLoader: @escaping @Sendable (String) -> String? = HistoryMediaCache.readTextFilePreview
+        fileTextLoader: @escaping @Sendable (String) -> String? = HistoryMediaCache.readTextFilePreview,
+        fileIconLoader: @escaping @Sendable (String) -> CGImage? = HistoryMediaCache.loadFileIconCGImage,
+        appIconLoader: @escaping @Sendable (String) -> CGImage? = HistoryMediaCache.loadAppIconCGImage
     ) {
         self.store = store
         self.previewDecoder = previewDecoder
         self.fileImageLoader = fileImageLoader
         self.fileTextLoader = fileTextLoader
+        self.fileIconLoader = fileIconLoader
+        self.appIconLoader = appIconLoader
         thumbnailCache = TrackedImageCache(
             countLimit: thumbnailCountLimit,
             totalCostLimit: thumbnailTotalCostLimit
@@ -148,6 +234,8 @@ final class HistoryMediaCache {
             countLimit: linkFaviconCountLimit,
             totalCostLimit: linkFaviconTotalCostLimit
         )
+        fileIconCache = BoundedIconCache(countLimit: fileIconCountLimit)
+        appIconCache = BoundedIconCache(countLimit: appIconCountLimit)
     }
 
     isolated deinit {
@@ -168,6 +256,14 @@ final class HistoryMediaCache {
 
     var cachedFileImageCount: Int {
         fileImagePreviewCache.liveCount
+    }
+
+    var cachedFileIconCount: Int {
+        fileIconCache.count
+    }
+
+    var cachedAppIconCount: Int {
+        appIconCache.count
     }
 
     func prune(
@@ -194,8 +290,8 @@ final class HistoryMediaCache {
         fileTextPreviewCache = fileTextPreviewCache.filter { validIDs.contains($0.key) }
         fileImagePreviewTimestamps = fileImagePreviewTimestamps.filter { validIDs.contains($0.key) }
         previewLogicalSizes = previewLogicalSizes.filter { validIDs.contains($0.key) }
-        appIconCache = appIconCache.filter { validBundleIDs.contains($0.key) }
-        fileIconCache = fileIconCache.filter { validFilePaths.contains($0.key) }
+        appIconCache.prune(keeping: validBundleIDs)
+        fileIconCache.prune(keeping: validFilePaths)
         failedThumbnailSources = failedThumbnailSources.filter { validIDs.contains($0.key) }
         failedLinkPreviewSources = failedLinkPreviewSources.filter { validIDs.contains($0.key) }
         failedLinkFaviconSources = failedLinkFaviconSources.filter { validIDs.contains($0.key) }
@@ -241,6 +337,7 @@ final class HistoryMediaCache {
         missingFileImagePreviewIDs.removeAll()
         fileTextPreviewCache.removeAll()
         fileIconCache.removeAll()
+        appIconCache.removeMissing()
         return interruptedLoad
     }
 
@@ -687,7 +784,9 @@ final class HistoryMediaCache {
     /// Returns the cached decoded image preview for a file item, or kicks off an off-main-actor
     /// read/decode and returns `nil` until it completes.
     func filePreviewImage(for item: ClipboardItem) -> NSImage? {
-        guard item.type == .file, let first = item.files.first else {
+        guard item.type == .file,
+              let first = item.files.first,
+              !Self.isPreviewableTextFile(atPath: first.path) else {
             return nil
         }
         if fileImagePreviewTimestamps[item.id] == item.lastCopiedAt {
@@ -776,14 +875,15 @@ final class HistoryMediaCache {
 
     /// Cache-only lookup; on a miss starts an off-main icon load and returns `nil` until it finishes.
     func fileIcon(forPath path: String) -> NSImage? {
-        if let cached = fileIconCache[path] {
-            return cached
+        if let entry = fileIconCache.entry(forKey: path) {
+            return entry.image
         }
         if fileIconLoads[path] == nil {
             let token = UUID()
+            let loader = fileIconLoader
             let task = Task.detached(priority: .userInitiated) { [weak self] in
                 guard !Task.isCancelled else { return }
-                let cgImage = Self.loadFileIconCGImage(forPath: path)
+                let cgImage = loader(path)
                 guard !Task.isCancelled else { return }
                 await self?.finishFileIconLoad(path: path, token: token, cgImage: cgImage)
             }
@@ -797,14 +897,15 @@ final class HistoryMediaCache {
         guard let bundleIdentifier = sourceApp?.bundleIdentifier, !bundleIdentifier.isEmpty else {
             return nil
         }
-        if let cached = appIconCache[bundleIdentifier] {
-            return cached
+        if let entry = appIconCache.entry(forKey: bundleIdentifier) {
+            return entry.image
         }
         if appIconLoads[bundleIdentifier] == nil {
             let token = UUID()
+            let loader = appIconLoader
             let task = Task.detached(priority: .userInitiated) { [weak self] in
                 guard !Task.isCancelled else { return }
-                let cgImage = Self.loadAppIconCGImage(forBundleIdentifier: bundleIdentifier)
+                let cgImage = loader(bundleIdentifier)
                 guard !Task.isCancelled else { return }
                 await self?.finishAppIconLoad(
                     bundleIdentifier: bundleIdentifier,
@@ -821,7 +922,7 @@ final class HistoryMediaCache {
         return nil
     }
 
-    private nonisolated static func loadFileIconCGImage(forPath path: String) -> CGImage? {
+    nonisolated static func loadFileIconCGImage(forPath path: String) -> CGImage? {
         guard FileManager.default.fileExists(atPath: path) else {
             return nil
         }
@@ -835,11 +936,11 @@ final class HistoryMediaCache {
         }
         fileIconLoads.removeValue(forKey: path)
         let image = cgImage.map { Self.makeImage(from: $0) }
-        fileIconCache.updateValue(image, forKey: path)
+        fileIconCache.set(image, forKey: path)
         onImagePreviewLoaded?()
     }
 
-    private nonisolated static func loadAppIconCGImage(
+    nonisolated static func loadAppIconCGImage(
         forBundleIdentifier bundleIdentifier: String
     ) -> CGImage? {
         let workspace = NSWorkspace.shared
@@ -860,7 +961,7 @@ final class HistoryMediaCache {
         }
         appIconLoads.removeValue(forKey: bundleIdentifier)
         let image = cgImage.map { Self.makeImage(from: $0) }
-        appIconCache.updateValue(image, forKey: bundleIdentifier)
+        appIconCache.set(image, forKey: bundleIdentifier)
         onImagePreviewLoaded?()
     }
 

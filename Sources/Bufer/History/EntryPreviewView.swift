@@ -277,6 +277,19 @@ struct EntryPreviewView: View {
 
     // MARK: - File
 
+    /// Skips image decoding for single files already classified as previewable text so an empty
+    /// or non-UTF-8 text file never falls through into a bounded image read.
+    static func fileImagePreviewFallback(for item: ClipboardItem, model: HistoryViewModel) -> NSImage? {
+        guard item.type == .file,
+              item.files.count == 1,
+              let first = item.files.first,
+              !HistoryMediaCache.isPreviewableTextFile(atPath: first.path),
+              !model.isLoadingFileTextPreview(for: item) else {
+            return nil
+        }
+        return model.filePreviewImage(for: item)
+    }
+
     @ViewBuilder
     private var filePreview: some View {
         if let textContent = model.fileTextPreview(for: item) {
@@ -294,10 +307,8 @@ struct EntryPreviewView: View {
                             .fill(AppTheme.surface.opacity(0.42))
                     )
             }
-        } else if item.files.count == 1,
-                  let first = item.files.first,
-                  !model.isLoadingFileTextPreview(for: item),
-                  let fileImage = model.filePreviewImage(for: item) {
+        } else if let first = item.files.first,
+                  let fileImage = Self.fileImagePreviewFallback(for: item, model: model) {
             ZStack {
                 WindowDragArea()
 
