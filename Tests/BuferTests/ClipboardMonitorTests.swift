@@ -1472,6 +1472,136 @@ final class ClipboardMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.accessState, .allowed)
         XCTAssertEqual(transitions, [.denied, .allowed, .requiresApproval, .allowed])
     }
+
+    func testNonFileURLInFileURLTypeIsIgnoredAndDoesNotSubmitCapture() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let systemReader = SystemPasteboardReader(pasteboard: pasteboard)
+
+        pasteboard.clearContents()
+        let nonFileItem = NSPasteboardItem()
+        nonFileItem.setString("https://example.com/not-a-file", forType: .fileURL)
+        XCTAssertTrue(pasteboard.writeObjects([nonFileItem]))
+
+        let outcome = systemReader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false },
+            shouldIgnoreSourceBundleID: { _ in false }
+        )
+        guard case let .snapshot(snapshot) = outcome else {
+            return XCTFail("Expected a snapshot, got \(outcome)")
+        }
+        XCTAssertTrue(snapshot.fileURLs.isEmpty)
+        XCTAssertNil(snapshot.plainText)
+        XCTAssertNil(snapshot.rtfData)
+        XCTAssertNil(snapshot.htmlData)
+        XCTAssertNil(snapshot.urlString)
+        XCTAssertNil(snapshot.imageData)
+
+        let directSnapshot = SystemPasteboardReader.extractSnapshot(from: [nonFileItem], sourceApp: nil)
+        XCTAssertTrue(directSnapshot.fileURLs.isEmpty)
+
+        for behavior in [NSPasteboard.AccessBehavior.default, .alwaysAllow] {
+            let directory = try makeTestDirectory(prefix: "BuferMonitorNonFileURL")
+            defer { removeTestDirectory(directory) }
+            let store = makeStore(in: directory)
+            let reader = AccessBehaviorOverridingPasteboardReader(
+                wrapped: systemReader,
+                accessBehavior: behavior
+            )
+            let captureCounter = CaptureCounter()
+            let monitor = ClipboardMonitor(
+                reader: reader,
+                frontmostAppProvider: TestFrontmostAppProvider(),
+                store: store,
+                recordCapture: { snapshot, config, capturedAt, generation in
+                    captureCounter.increment()
+                    return try store.record(
+                        snapshot: snapshot,
+                        config: config,
+                        now: capturedAt,
+                        expectedClearGeneration: generation
+                    ) != nil
+                }
+            )
+            defer { monitor.stop() }
+            monitor.start()
+
+            pasteboard.clearContents()
+            let monitorItem = NSPasteboardItem()
+            monitorItem.setString("https://example.com/not-a-file", forType: .fileURL)
+            XCTAssertTrue(pasteboard.writeObjects([monitorItem]))
+
+            monitor.pollOnce()
+            await monitor.flushPendingCaptures()
+
+            XCTAssertEqual(captureCounter.value, 0, "Must not submit capture for non-file URL under \(behavior)")
+            XCTAssertTrue(store.items.isEmpty)
+            XCTAssertEqual(monitor.lastChangeCount, pasteboard.changeCount)
+        }
+    }
+
+    func testFileURLFilteringKeepsValidFileURLsInSingleAndMultiItemPasteboards() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let reader = SystemPasteboardReader(pasteboard: pasteboard)
+        let validFileURL = URL(fileURLWithPath: "/tmp/bufer-valid-file.txt").standardizedFileURL
+
+        pasteboard.clearContents()
+        let singleValidItem = NSPasteboardItem()
+        singleValidItem.setString(validFileURL.absoluteString, forType: .fileURL)
+        XCTAssertTrue(pasteboard.writeObjects([singleValidItem]))
+
+        let singleOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false },
+            shouldIgnoreSourceBundleID: { _ in false }
+        )
+        guard case let .snapshot(singleSnapshot) = singleOutcome else {
+            return XCTFail("Expected single-item snapshot, got \(singleOutcome)")
+        }
+        XCTAssertEqual(singleSnapshot.fileURLs, [validFileURL])
+
+        let secondValidFileURL = URL(fileURLWithPath: "/tmp/bufer-second-valid-file.txt").standardizedFileURL
+        pasteboard.clearContents()
+        let nonFileItem = NSPasteboardItem()
+        nonFileItem.setString("https://example.com/not-a-file", forType: .fileURL)
+        let validItemOne = NSPasteboardItem()
+        validItemOne.setString(validFileURL.absoluteString, forType: .fileURL)
+        let validItemTwo = NSPasteboardItem()
+        validItemTwo.setString(secondValidFileURL.absoluteString, forType: .fileURL)
+        XCTAssertTrue(pasteboard.writeObjects([nonFileItem, validItemOne, validItemTwo]))
+
+        let multiOutcome = reader.readOutcome(
+            expectedChangeCount: pasteboard.changeCount,
+            sourceApp: nil,
+            shouldIgnore: { _ in false },
+            shouldIgnoreSourceBundleID: { _ in false }
+        )
+        guard case let .snapshot(multiSnapshot) = multiOutcome else {
+            return XCTFail("Expected multi-item snapshot, got \(multiOutcome)")
+        }
+        XCTAssertEqual(multiSnapshot.fileURLs, [validFileURL, secondValidFileURL])
+    }
+}
+
+private final class CaptureCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
 }
 
 private final class RecordingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {

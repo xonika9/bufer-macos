@@ -174,9 +174,11 @@ final class SystemPasteboardReader: PasteboardReading {
             if types.contains(.fileURL),
                let value = item.string(forType: .fileURL),
                let url = URL(string: value) {
-                let resolvedURL = ((url as NSURL).filePathURL ?? url).standardizedFileURL
-                fileURLs.append(resolvedURL)
-                itemHasValidFileURL = resolvedURL.isFileURL
+                let candidateURL = (url as NSURL).filePathURL ?? url
+                if candidateURL.isFileURL {
+                    fileURLs.append(candidateURL.standardizedFileURL)
+                    itemHasValidFileURL = true
+                }
             }
 
             if plainText == nil, types.contains(.string),
