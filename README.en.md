@@ -118,7 +118,7 @@ Settings open directly inside the main window when you click the bottom-left `Bu
 - **Updates** — the "Check for Updates" button and the state of the check.
 - The section header includes a status refresh button; the bottom of the sidebar shows the version and "Quit".
 
-If macOS restricts clipboard access and requires confirmation or denies reading, Settings display a warning banner with the current state and a button to open access settings. If `config.json` or history storage is degraded, Settings show a banner with a one-click "Restore Defaults" action.
+If macOS restricts clipboard access and requires confirmation or denies reading, Settings display a warning banner with the current state and a button to open access settings. If `config.json` is damaged, Settings show a banner with a one-click "Restore Defaults" action; history storage errors show a separate banner and mark the Storage section.
 
 Two habits worth knowing in advance:
 
