@@ -851,7 +851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             _ = await self.settings.clearUnpinnedHistory()
-            if !self.isTerminating, self.settings.configErrorMessage != nil {
+            if !self.isTerminating, self.settings.historyErrorMessage != nil {
                 self.showSettings()
             }
         }

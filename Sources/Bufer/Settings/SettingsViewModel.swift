@@ -16,6 +16,7 @@ final class SettingsViewModel {
     private(set) var loginItemErrorMessage: String?
     private(set) var excludedAppErrorMessage: String?
     private(set) var configErrorMessage: String?
+    private(set) var historyErrorMessage: String?
     private(set) var configLoadStatus: BuferConfigStore.LoadStatus
     private(set) var hasDegradedHistoryStorage: Bool
     private(set) var hasPreservedCorruptHistory: Bool
@@ -23,7 +24,10 @@ final class SettingsViewModel {
     private(set) var unpinnedItemCount: Int
 
     var hasHistoryStorageIssue: Bool {
-        hasDegradedHistoryStorage || hasHistoryWriteFailure || hasPreservedCorruptHistory
+        hasDegradedHistoryStorage
+            || hasHistoryWriteFailure
+            || hasPreservedCorruptHistory
+            || historyErrorMessage != nil
     }
     var hasUnreadableConfig: Bool { configLoadStatus.isDegraded }
     var isTrackingPaused: Bool { config.isTrackingPaused }
@@ -90,6 +94,7 @@ final class SettingsViewModel {
         loginItemErrorMessage = nil
         excludedAppErrorMessage = nil
         configErrorMessage = Self.configLoadErrorMessage(for: loadResult.status)
+        historyErrorMessage = nil
 
         monitor.config = loadedConfig
         if loadedConfig.isTrackingPaused {
@@ -374,11 +379,17 @@ final class SettingsViewModel {
             removed = try await historyStore.applyRetentionAsync(config: config)
         } catch {
             refreshHistoryStatus()
-            configErrorMessage = appLocalized(
+            historyErrorMessage = appLocalized(
                 "status.storageError",
                 fallback: "Couldn't update history on disk"
             )
             return
+        }
+        historyErrorMessage = nil
+        if removed > 0 {
+            // HistoryStore skips writing when retention removes nothing, so only clear
+            // a prior capture write failure after an actual disk write succeeds.
+            setHistoryWriteFailure(false)
         }
         refreshHistoryStatus()
         if removed > 0 {
@@ -395,14 +406,15 @@ final class SettingsViewModel {
             removed = try await historyStore.clearUnpinnedAsync()
         } catch {
             refreshHistoryStatus()
-            configErrorMessage = appLocalized(
+            historyErrorMessage = appLocalized(
                 "settings.history.clearError",
                 fallback: "Couldn't clear history."
             )
             return 0
         }
-        if !hasUnreadableConfig {
-            configErrorMessage = nil
+        historyErrorMessage = nil
+        if removed > 0 {
+            setHistoryWriteFailure(false)
         }
         refreshHistoryStatus()
         onHistoryCleared?()

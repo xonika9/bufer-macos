@@ -411,10 +411,9 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
             try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
         }
         func assertErrorSurfaced(_ model: SettingsViewModel) {
-            XCTAssertTrue(
-                model.hasHistoryStorageIssue || model.configErrorMessage != nil,
-                "Expected storage error to be surfaced"
-            )
+            XCTAssertNotNil(model.historyErrorMessage)
+            XCTAssertTrue(model.hasHistoryStorageIssue)
+            XCTAssertNil(model.configErrorMessage)
         }
 
         let limitDirectory = try makeDirectory()
@@ -487,6 +486,165 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(clearedCount, 1)
         XCTAssertEqual(sut.historyStore.items.map(\.id), [pinned.id])
         XCTAssertEqual(sut.historyStore.items.first?.isPinned, true)
+    }
+
+    @MainActor
+    func testFailingThenSucceedingHistoryLimitAndRetentionClearHistoryError() async throws {
+        func blockHistoryWrites(in directory: URL) throws -> URL {
+            let historyURL = directory.appendingPathComponent("history/history.json")
+            try FileManager.default.removeItem(at: historyURL)
+            try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+            return historyURL
+        }
+
+        let limitDirectory = try makeDirectory()
+        let limitSUT = try makeSUT(directory: limitDirectory)
+        defer { limitSUT.monitor.stop() }
+        let base = Date(timeIntervalSince1970: 4_102_444_800)
+        for index in 0..<205 {
+            try limitSUT.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "limit-\(index)"),
+                config: .default,
+                now: base.addingTimeInterval(TimeInterval(index))
+            )
+        }
+        let blockedLimitURL = try blockHistoryWrites(in: limitDirectory)
+        await limitSUT.model.setHistoryLimit(.items200)
+        let limitError = try XCTUnwrap(limitSUT.model.historyErrorMessage)
+        XCTAssertFalse(limitError.isEmpty)
+        XCTAssertFalse(limitError.contains(limitDirectory.path))
+        XCTAssertTrue(limitSUT.model.hasHistoryStorageIssue)
+        XCTAssertNil(limitSUT.model.configErrorMessage)
+
+        try FileManager.default.removeItem(at: blockedLimitURL)
+        await limitSUT.model.setHistoryLimit(.items100)
+        XCTAssertNil(limitSUT.model.historyErrorMessage)
+        XCTAssertFalse(limitSUT.model.hasHistoryStorageIssue)
+        XCTAssertNil(limitSUT.model.configErrorMessage)
+        XCTAssertEqual(limitSUT.historyStore.itemCount, 100)
+
+        let retentionDirectory = try makeDirectory()
+        let retentionSUT = try makeSUT(directory: retentionDirectory)
+        defer { retentionSUT.monitor.stop() }
+        try retentionSUT.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "expired"),
+            config: BuferConfig(historyLimit: .items1000, retentionPeriod: .forever),
+            now: Date(timeIntervalSince1970: 1_577_836_800)
+        )
+        let blockedRetentionURL = try blockHistoryWrites(in: retentionDirectory)
+        await retentionSUT.model.setRetentionPeriod(.sevenDays)
+        XCTAssertNotNil(retentionSUT.model.historyErrorMessage)
+        XCTAssertTrue(retentionSUT.model.hasHistoryStorageIssue)
+        XCTAssertNil(retentionSUT.model.configErrorMessage)
+
+        try FileManager.default.removeItem(at: blockedRetentionURL)
+        await retentionSUT.model.setRetentionPeriod(.thirtyDays)
+        XCTAssertNil(retentionSUT.model.historyErrorMessage)
+        XCTAssertFalse(retentionSUT.model.hasHistoryStorageIssue)
+        XCTAssertNil(retentionSUT.model.configErrorMessage)
+        XCTAssertEqual(retentionSUT.historyStore.itemCount, 0)
+    }
+
+    @MainActor
+    func testCorruptConfigPreservesConfigErrorAcrossFailingAndSucceedingClearHistory() async throws {
+        let directory = try makeDirectory()
+        let corruptConfigDir = directory.appendingPathComponent("corrupt-config", isDirectory: true)
+        try FileManager.default.createDirectory(at: corruptConfigDir, withIntermediateDirectories: true)
+        let corruptConfigURL = corruptConfigDir.appendingPathComponent("config.json")
+        try Data("{corrupt json".utf8).write(to: corruptConfigURL)
+
+        let sut = try makeSUT(
+            directory: directory,
+            configStore: BuferConfigStore(fileURL: corruptConfigURL)
+        )
+        defer { sut.monitor.stop() }
+
+        XCTAssertTrue(sut.model.hasUnreadableConfig)
+        let corruptConfigMessage = try XCTUnwrap(sut.model.configErrorMessage)
+
+        try sut.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned"),
+            config: .default
+        )
+        let historyURL = directory.appendingPathComponent("history/history.json")
+        try FileManager.default.removeItem(at: historyURL)
+        try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: false)
+
+        let failedRemoved = await sut.model.clearUnpinnedHistory()
+        XCTAssertEqual(failedRemoved, 0)
+        XCTAssertEqual(sut.model.configErrorMessage, corruptConfigMessage)
+        XCTAssertTrue(sut.model.hasUnreadableConfig)
+        XCTAssertNotNil(sut.model.historyErrorMessage)
+        XCTAssertTrue(sut.model.hasHistoryStorageIssue)
+
+        try FileManager.default.removeItem(at: historyURL)
+        let cleared = await sut.model.clearUnpinnedHistory()
+        XCTAssertEqual(cleared, 1)
+        XCTAssertEqual(sut.model.configErrorMessage, corruptConfigMessage)
+        XCTAssertTrue(sut.model.hasUnreadableConfig)
+        XCTAssertNil(sut.model.historyErrorMessage)
+        XCTAssertFalse(sut.model.hasHistoryStorageIssue)
+    }
+
+    @MainActor
+    func testSuccessfulClearAndRetentionResetHistoryWriteFailure() async throws {
+        let clearDirectory = try makeDirectory()
+        let clearSUT = try makeSUT(directory: clearDirectory)
+        defer { clearSUT.monitor.stop() }
+        var clearWriteFailureChanges: [Bool] = []
+        clearSUT.model.onHistoryWriteFailureChanged = { clearWriteFailureChanges.append($0) }
+
+        clearSUT.model.setHistoryWriteFailure(true)
+        XCTAssertTrue(clearSUT.model.hasHistoryWriteFailure)
+        // Clearing with no unpinned entries does not write to disk, so the write failure stays active.
+        let noopCleared = await clearSUT.model.clearUnpinnedHistory()
+        XCTAssertEqual(noopCleared, 0)
+        XCTAssertTrue(clearSUT.model.hasHistoryWriteFailure)
+
+        try clearSUT.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "unpinned"),
+            config: .default
+        )
+        let cleared = await clearSUT.model.clearUnpinnedHistory()
+        XCTAssertEqual(cleared, 1)
+        XCTAssertFalse(clearSUT.model.hasHistoryWriteFailure)
+        XCTAssertFalse(clearSUT.model.hasHistoryStorageIssue)
+        XCTAssertEqual(clearWriteFailureChanges, [true, false])
+
+        let retentionDirectory = try makeDirectory()
+        let retentionSUT = try makeSUT(directory: retentionDirectory)
+        defer { retentionSUT.monitor.stop() }
+        try retentionSUT.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "expired"),
+            config: BuferConfig(historyLimit: .items1000, retentionPeriod: .forever),
+            now: Date(timeIntervalSince1970: 1_577_836_800)
+        )
+        retentionSUT.model.setHistoryWriteFailure(true)
+        XCTAssertTrue(retentionSUT.model.hasHistoryWriteFailure)
+
+        await retentionSUT.model.setRetentionPeriod(.sevenDays)
+        XCTAssertEqual(retentionSUT.historyStore.itemCount, 0)
+        XCTAssertFalse(retentionSUT.model.hasHistoryWriteFailure)
+        XCTAssertFalse(retentionSUT.model.hasHistoryStorageIssue)
+
+        let limitDirectory = try makeDirectory()
+        let limitSUT = try makeSUT(directory: limitDirectory)
+        defer { limitSUT.monitor.stop() }
+        let base = Date(timeIntervalSince1970: 4_102_444_800)
+        for index in 0..<105 {
+            try limitSUT.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "item-\(index)"),
+                config: .default,
+                now: base.addingTimeInterval(TimeInterval(index))
+            )
+        }
+        limitSUT.model.setHistoryWriteFailure(true)
+        XCTAssertTrue(limitSUT.model.hasHistoryWriteFailure)
+
+        await limitSUT.model.setHistoryLimit(.items100)
+        XCTAssertEqual(limitSUT.historyStore.itemCount, 100)
+        XCTAssertFalse(limitSUT.model.hasHistoryWriteFailure)
+        XCTAssertFalse(limitSUT.model.hasHistoryStorageIssue)
     }
 
     // MARK: - Excluded applications

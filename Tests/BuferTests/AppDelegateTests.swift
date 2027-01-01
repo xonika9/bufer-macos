@@ -179,10 +179,94 @@ final class AppDelegateTests: XCTestCase {
         await delegate.waitForPendingContextClearHistory()
 
         XCTAssertNil(delegate.pendingContextClearHistoryTask)
-        XCTAssertNotNil(delegate.settings.configErrorMessage)
+        XCTAssertNil(delegate.settings.configErrorMessage)
+        XCTAssertNotNil(delegate.settings.historyErrorMessage)
+        XCTAssertTrue(delegate.settings.hasHistoryStorageIssue)
         XCTAssertTrue(delegate.panelController.isVisible)
         XCTAssertEqual(delegate.panelController.mode, .settings)
         XCTAssertEqual(context.historyStore.itemCount, 1)
+    }
+
+    func testContextClearHistoryWithCorruptConfigDoesNotOpenSettingsOnSuccess() async throws {
+        let fixture = try makeCorruptConfigContext(
+            prefix: "BuferCorruptConfigClearSuccess",
+            preservedText: "clear-me"
+        )
+        defer { removeTestDirectory(fixture.directory) }
+        let context = try makeContext(
+            environment: [
+                AppDelegate.disableUpdaterEnvironmentKey: "1",
+                AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
+            ],
+            directory: fixture.directory,
+            historyStore: fixture.historyStore,
+            savesInitialConfig: false
+        )
+        let delegate = context.delegate
+        defer {
+            delegate.applicationWillTerminate(
+                Notification(name: NSApplication.willTerminateNotification)
+            )
+        }
+
+        XCTAssertTrue(delegate.settings.hasUnreadableConfig)
+        let corruptConfigMessage = try XCTUnwrap(delegate.settings.configErrorMessage)
+        XCTAssertFalse(delegate.panelController.isVisible)
+        XCTAssertEqual(fixture.historyStore.itemCount, 1)
+
+        context.confirmationBox.result = true
+        delegate.contextClearHistory()
+        await delegate.waitForPendingContextClearHistory()
+
+        XCTAssertNil(delegate.pendingContextClearHistoryTask)
+        XCTAssertEqual(fixture.historyStore.itemCount, 0)
+        XCTAssertEqual(delegate.settings.configErrorMessage, corruptConfigMessage)
+        XCTAssertNil(delegate.settings.historyErrorMessage)
+        XCTAssertFalse(delegate.panelController.isVisible)
+    }
+
+    func testContextClearHistoryWithCorruptConfigFailurePreservesConfigErrorAndOpensSettings() async throws {
+        let fixture = try makeCorruptConfigContext(
+            prefix: "BuferCorruptConfigClearFailure",
+            preservedText: "cannot-clear"
+        )
+        defer { removeTestDirectory(fixture.directory) }
+        let context = try makeContext(
+            environment: [
+                AppDelegate.disableUpdaterEnvironmentKey: "1",
+                AppDelegate.disableLinkPreviewsEnvironmentKey: "1"
+            ],
+            directory: fixture.directory,
+            historyStore: fixture.historyStore,
+            savesInitialConfig: false
+        )
+        let delegate = context.delegate
+        defer {
+            delegate.applicationWillTerminate(
+                Notification(name: NSApplication.willTerminateNotification)
+            )
+        }
+
+        XCTAssertTrue(delegate.settings.hasUnreadableConfig)
+        let corruptConfigMessage = try XCTUnwrap(delegate.settings.configErrorMessage)
+
+        let historyDirectory = fixture.directory.appendingPathComponent("history", isDirectory: true)
+        try FileManager.default.removeItem(at: historyDirectory)
+        try Data("not a directory".utf8).write(to: historyDirectory)
+
+        XCTAssertFalse(delegate.panelController.isVisible)
+        context.confirmationBox.result = true
+        delegate.contextClearHistory()
+        await delegate.waitForPendingContextClearHistory()
+
+        XCTAssertNil(delegate.pendingContextClearHistoryTask)
+        XCTAssertEqual(delegate.settings.configErrorMessage, corruptConfigMessage)
+        XCTAssertTrue(delegate.settings.hasUnreadableConfig)
+        XCTAssertNotNil(delegate.settings.historyErrorMessage)
+        XCTAssertTrue(delegate.settings.hasHistoryStorageIssue)
+        XCTAssertTrue(delegate.panelController.isVisible)
+        XCTAssertEqual(delegate.panelController.mode, .settings)
+        XCTAssertEqual(fixture.historyStore.itemCount, 1)
     }
 
     func testContextClearHistorySkipsLaunchWhenTerminationStartsDuringConfirmation() async throws {

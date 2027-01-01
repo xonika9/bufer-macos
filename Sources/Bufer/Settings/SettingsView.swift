@@ -266,6 +266,8 @@ struct SettingsView: View {
                         }
                         if model.hasDegradedHistoryStorage {
                             historyStorageDegradedBanner
+                        } else if let message = model.historyErrorMessage {
+                            historyErrorBanner(message)
                         } else if model.hasHistoryWriteFailure {
                             historyWriteFailureBanner
                         }
@@ -420,6 +422,11 @@ struct SettingsView: View {
             )
         )
         .accessibilityIdentifier("settings.historyStorageDegradedBanner")
+    }
+
+    private func historyErrorBanner(_ message: String) -> some View {
+        historyStorageBanner(title: message)
+            .accessibilityIdentifier("settings.historyErrorBanner")
     }
 
     private var historyWriteFailureBanner: some View {
