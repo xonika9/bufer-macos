@@ -31,8 +31,15 @@ struct SingleLineSearchField: NSViewRepresentable {
     let accessibilityIdentifier: String
     let accessibilityLabel: String
     var selectAllOnFocus: Bool = false
+    var canFocus: () -> Bool = { true }
 
-    static func applyFocus(to field: NSTextField, in window: NSWindow, selectAll: Bool) {
+    static func applyFocus(
+        to field: NSTextField,
+        in window: NSWindow,
+        selectAll: Bool,
+        canFocus: () -> Bool = { true }
+    ) {
+        guard canFocus() else { return }
         if window.firstResponder !== field.currentEditor() {
             window.makeFirstResponder(field)
         }
@@ -66,6 +73,7 @@ struct SingleLineSearchField: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSTextField, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.canFocus = canFocus
         let sanitized = HistoryViewModel.sanitizeSingleLineQuery(text)
         if nsView.stringValue != sanitized {
             let hadMarkedText = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
@@ -78,9 +86,15 @@ struct SingleLineSearchField: NSViewRepresentable {
         if context.coordinator.lastFocusRequestID != focusRequestID {
             context.coordinator.lastFocusRequestID = focusRequestID
             let shouldSelectAll = selectAllOnFocus
+            let coordinator = context.coordinator
             DispatchQueue.main.async {
                 guard let window = nsView.window, window.isVisible else { return }
-                Self.applyFocus(to: nsView, in: window, selectAll: shouldSelectAll)
+                Self.applyFocus(
+                    to: nsView,
+                    in: window,
+                    selectAll: shouldSelectAll,
+                    canFocus: coordinator.canFocus
+                )
             }
         }
     }
@@ -102,6 +116,7 @@ struct SingleLineSearchField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var text: Binding<String>
+        var canFocus: () -> Bool = { true }
         var lastFocusRequestID: Int = -1
         var lastPlaceholder: String?
         var lastFontSize: CGFloat?

@@ -638,6 +638,7 @@ final class HistoryViewModel {
             }
         case .deleteRecent:
             snapshotDeleteRecentCounts(from: allItems)
+            clampDeleteRecentSelection()
         case .quickLook, .actionsMenu, .filterMenu, .clearConfirmation, nil:
             break
         }
@@ -832,6 +833,7 @@ final class HistoryViewModel {
     }
 
     func openSettings() {
+        cancelPendingImageExtraction()
         dismissOverlays()
         onOpenSettings?()
     }
@@ -1196,8 +1198,13 @@ final class HistoryViewModel {
         activeOverlay = .actionsMenu
     }
 
-    func closeActionsMenu() {
+    func closeActionsMenu(restoreSearchFocus: Bool = true) {
+        let previousSuppress = suppressesOverlayFocusRestore
+        if !restoreSearchFocus {
+            suppressesOverlayFocusRestore = true
+        }
         isActionsMenuOpen = false
+        suppressesOverlayFocusRestore = previousSuppress
         actionSearchQuery = ""
     }
 
@@ -2537,18 +2544,36 @@ final class HistoryViewModel {
         guard activeOverlay == .deleteRecent, !windows.isEmpty else {
             return
         }
-        let enabledIndices = windows.indices.filter { countRecentEntries(in: windows[$0]) > 0 }
+        snapshotDeleteRecentCounts(from: store.items)
+        clampDeleteRecentSelection()
+        let enabledIndices = windows.indices.filter { deleteRecentCount(for: windows[$0]) > 0 }
         if !enabledIndices.isEmpty {
             if let currentPosition = enabledIndices.firstIndex(of: selectedDeleteRecentIndex) {
                 let nextPosition = min(max(currentPosition + delta, 0), enabledIndices.count - 1)
                 selectedDeleteRecentIndex = enabledIndices[nextPosition]
             } else {
-                selectedDeleteRecentIndex = delta < 0 ? enabledIndices.last! : enabledIndices.first!
+                selectedDeleteRecentIndex = enabledIndices.first!
             }
         } else {
             selectedDeleteRecentIndex = min(max(selectedDeleteRecentIndex + delta, 0), windows.count - 1)
         }
         deleteRecentKeyboardScrollToken &+= 1
+    }
+
+    private func clampDeleteRecentSelection() {
+        let windows = RecentDeleteWindow.allCases
+        guard !windows.isEmpty else {
+            selectedDeleteRecentIndex = 0
+            return
+        }
+        let enabledIndices = windows.indices.filter { deleteRecentCount(for: windows[$0]) > 0 }
+        if !enabledIndices.isEmpty {
+            if !enabledIndices.contains(selectedDeleteRecentIndex) {
+                selectedDeleteRecentIndex = enabledIndices.first!
+            }
+        } else {
+            selectedDeleteRecentIndex = min(max(selectedDeleteRecentIndex, 0), windows.count - 1)
+        }
     }
 
     func countRecentEntries(in window: RecentDeleteWindow) -> Int {
@@ -2619,7 +2644,9 @@ final class HistoryViewModel {
               deleteRecentOverlaySession == request.overlayToken else {
             return 0
         }
-        guard countRecentEntries(in: request.window) > 0 else {
+        snapshotDeleteRecentCounts(from: store.items)
+        guard deleteRecentCount(for: request.window) > 0 else {
+            clampDeleteRecentSelection()
             return 0
         }
         return await performConfirmDeleteRecent(

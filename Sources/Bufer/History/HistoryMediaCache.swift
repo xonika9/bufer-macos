@@ -785,6 +785,7 @@ final class HistoryMediaCache {
     /// read/decode and returns `nil` until it completes.
     func filePreviewImage(for item: ClipboardItem) -> NSImage? {
         guard item.type == .file,
+              item.files.count == 1,
               let first = item.files.first,
               !Self.isPreviewableTextFile(atPath: first.path) else {
             return nil

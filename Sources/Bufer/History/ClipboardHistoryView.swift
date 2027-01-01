@@ -165,7 +165,8 @@ struct ClipboardHistoryView: View {
                     fontSize: 17,
                     focusRequestID: model.searchFocusRequestID,
                     accessibilityIdentifier: "history.searchField",
-                    accessibilityLabel: appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…")
+                    accessibilityLabel: appLocalized("history.searchPlaceholder", fallback: "Type to filter entries…"),
+                    canFocus: { model.activeOverlay == nil }
                 )
                 .frame(height: 24)
                 .accessibilityIdentifier("history.searchField")

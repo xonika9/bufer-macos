@@ -280,7 +280,8 @@ struct QuickLookOverlayView: View {
                 }
             }
         case .file:
-            if let first = item.files.first,
+            if item.files.count == 1,
+               let first = item.files.first,
                let fileImage = model.filePreviewImage(for: item) {
                 VStack(spacing: 10) {
                     Image(nsImage: fileImage)
@@ -485,7 +486,7 @@ struct DeleteRecentOverlayView: View {
                     .accessibilityIdentifier("history.deleteRecent.\(window.rawValue)")
                     .accessibilityLabel(Text("\(windowTitle(window)) (\(HistoryFormatting.count(count)))"))
                     .accessibilityAddTraits(
-                        index == model.selectedDeleteRecentIndex ? [.isButton, .isSelected] : [.isButton]
+                        isEnabled && index == model.selectedDeleteRecentIndex ? [.isButton, .isSelected] : [.isButton]
                     )
                     .onHover { hovering in
                         if hovering && hoverArmed && isEnabled && model.selectedDeleteRecentIndex != index {

@@ -6397,6 +6397,233 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testSwitchingToSettingsCancelsInFlightOCRAndQR() async throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let gated = GatedImageTextExtractor()
+        let harness = try makeHarness(directory: directory, imageTextExtractor: gated)
+        let controller = ClipboardPanelController(
+            store: harness.store,
+            accessibilityChecker: harness.trust,
+            urlOpener: harness.urlOpener,
+            fileRevealer: harness.fileRevealer,
+            imageTextExtractor: gated,
+            pasteDispatcher: harness.dispatcher,
+            now: { self.defaultNow },
+            calendar: fixedCalendar()
+        )
+        controller.viewModel.onOpenSettings = { [weak controller] in
+            controller?.showSettings()
+        }
+        defer { controller.hide() }
+
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        controller.show(previousApplication: nil)
+        controller.viewModel.selectItem(image.id)
+
+        // Direct showSettings() cancels in-flight OCR.
+        controller.viewModel.startCopyTextFromImageTask()
+        await gated.waitForStart()
+        controller.showSettings()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.mode, .settings)
+        gated.complete(with: "Late OCR Result")
+        await Task.yield()
+        await controller.viewModel.waitForPendingMutations()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.mode, .settings)
+        XCTAssertEqual(harness.store.itemCount, 1)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+
+        // ⌘, (via viewModel.openSettings) cancels in-flight QR.
+        controller.showHistory()
+        XCTAssertEqual(controller.mode, .history)
+        controller.viewModel.selectItem(image.id)
+        controller.viewModel.startCopyTextFromQRCodeTask()
+        await gated.waitForQRStart()
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_Comma), modifiers: .command))
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.mode, .settings)
+        gated.completeQR(with: "Late QR Result")
+        await Task.yield()
+        await controller.viewModel.waitForPendingMutations()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.mode, .settings)
+        XCTAssertEqual(harness.store.itemCount, 1)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+    }
+
+    @MainActor
+    func testReplacingActionsMenuWithOverlayOrSettingsDoesNotBumpSearchFocusAndCanFocusGuards() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        let item = try recordText("Hello world", source: nil, at: date(14, 0), in: harness.store)
+        let controller = makeController(harness: harness)
+        controller.viewModel.onOpenSettings = { [weak controller] in
+            controller?.showSettings()
+        }
+        defer { controller.hide() }
+
+        let shortcuts: [(String, UInt16, NSEvent.ModifierFlags, HistoryOverlay?, PanelMode)] = [
+            ("⌘E", UInt16(kVK_ANSI_E), .command, .editContent, .history),
+            ("⇧⌘R", UInt16(kVK_ANSI_R), [.command, .shift], .rename, .history),
+            ("⌘Y", UInt16(kVK_ANSI_Y), .command, .quickLook, .history),
+            ("⇧⌘X", UInt16(kVK_ANSI_X), [.command, .shift], .deleteRecent, .history),
+            ("⌃⇧X", UInt16(kVK_ANSI_X), [.control, .shift], .clearConfirmation, .history),
+            ("⌘,", UInt16(kVK_ANSI_Comma), .command, nil, .settings)
+        ]
+
+        for (label, keyCode, modifiers, expectedOverlay, expectedMode) in shortcuts {
+            controller.show(previousApplication: nil)
+            controller.viewModel.selectItem(item.id)
+            XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command), label)
+            XCTAssertEqual(controller.viewModel.activeOverlay, .actionsMenu, label)
+
+            let focusBefore = controller.viewModel.searchFocusRequestID
+            XCTAssertTrue(controller.handlePanelKeyDown(keyCode: keyCode, modifiers: modifiers), label)
+            XCTAssertEqual(controller.viewModel.searchFocusRequestID, focusBefore, "\(label) should not request search focus")
+            XCTAssertEqual(controller.viewModel.activeOverlay, expectedOverlay, label)
+            XCTAssertEqual(controller.mode, expectedMode, label)
+        }
+
+        // SingleLineSearchField.applyFocus honors canFocus guard.
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 80),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        window.contentView = field
+        window.orderFront(nil)
+        defer { window.close() }
+
+        window.makeFirstResponder(nil)
+        SingleLineSearchField.applyFocus(to: field, in: window, selectAll: false, canFocus: { false })
+        XCTAssertTrue(window.firstResponder !== field.currentEditor())
+
+        SingleLineSearchField.applyFocus(to: field, in: window, selectAll: false, canFocus: { true })
+        XCTAssertTrue(window.firstResponder === field.currentEditor())
+    }
+
+    @MainActor
+    func testMultiFileItemSkipsFilePreviewImageLoadWhileSingleFileStillLoads() async throws {
+        let directory = try makeDirectory()
+        let store = HistoryStore(directoryURL: directory)
+        let imageURL = directory.appendingPathComponent("testImage.png")
+        let notesURL = directory.appendingPathComponent("notes.txt")
+        try makeTestPNG(width: 64, height: 48).write(to: imageURL)
+        try Data("hello".utf8).write(to: notesURL)
+
+        let multiFileItem = try record(
+            PasteboardSnapshot(fileURLs: [imageURL, notesURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 0),
+            in: store
+        )
+        let singleFileItem = try record(
+            PasteboardSnapshot(fileURLs: [imageURL], pasteboardTypes: ["public.file-url"]),
+            at: date(14, 1),
+            in: store
+        )
+
+        let loader = GatedFileImageLoader()
+        let cache = HistoryMediaCache(store: store, fileImageLoader: loader.load)
+
+        XCTAssertNil(cache.filePreviewImage(for: multiFileItem))
+        XCTAssertFalse(cache.isLoadingFileImagePreview(for: multiFileItem.id))
+        XCTAssertNil(cache.fileImagePreviewTask(for: multiFileItem.id))
+        XCTAssertTrue(loader.ranOnMainThread.isEmpty)
+
+        XCTAssertNil(cache.filePreviewImage(for: singleFileItem))
+        XCTAssertTrue(cache.isLoadingFileImagePreview(for: singleFileItem.id))
+        let task = try XCTUnwrap(cache.fileImagePreviewTask(for: singleFileItem.id))
+        await loader.waitUntilStarted()
+        loader.open()
+        await task.value
+        let loaded = try XCTUnwrap(cache.filePreviewImage(for: singleFileItem))
+        XCTAssertEqual(Int(loaded.size.width), 64)
+        XCTAssertEqual(Int(loaded.size.height), 48)
+    }
+
+    @MainActor
+    func testDeleteRecentReclampsSelectionAndRefreshesStaleCounts() async throws {
+        let directory = try makeDirectory()
+        var currentNow = defaultNow
+        let harness = try makeHarness(directory: directory, nowProvider: { currentNow })
+        let viewModel = harness.viewModel
+
+        let recent = try recordText("Recent", source: nil, at: currentNow.addingTimeInterval(-2 * 60), in: harness.store)
+        _ = try recordText("Older", source: nil, at: currentNow.addingTimeInterval(-30 * 60), in: harness.store)
+        viewModel.reloadItems()
+
+        viewModel.requestDeleteRecent()
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 0)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 1)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .oneHour), 2)
+
+        _ = try harness.store.delete(id: recent.id)
+        viewModel.reloadItems()
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 0)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fifteenMinutes), 0)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .oneHour), 1)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 2)
+        viewModel.cancelDeleteRecent()
+
+        // Advance now so a fresh item ages out of .fiveMinutes while overlay stays open.
+        _ = try recordText("Aging", source: nil, at: currentNow.addingTimeInterval(-2 * 60), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.requestDeleteRecent()
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 0)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 1)
+
+        currentNow = currentNow.addingTimeInterval(4 * 60)
+        let removed = await viewModel.confirmSelectedDeleteRecent()
+        XCTAssertEqual(removed, 0)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 0)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fifteenMinutes), 1)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 1)
+
+        viewModel.cancelDeleteRecent()
+        currentNow = defaultNow
+        _ = try recordText("Aging again", source: nil, at: currentNow.addingTimeInterval(-2 * 60), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.requestDeleteRecent()
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 0)
+        currentNow = currentNow.addingTimeInterval(4 * 60)
+        viewModel.moveDeleteRecentSelection(delta: -1)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 0)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 1)
+    }
+
+    @MainActor
+    func testDoubleHideWithoutRestoreFocusPreservesSuspendedPreviousApplication() throws {
+        _ = NSApplication.shared
+        let directory = try makeDirectory()
+        let harness = try makeHarness(directory: directory)
+        _ = try recordText("Keep target", source: nil, at: date(14, 0), in: harness.store)
+        let controller = makeController(harness: harness)
+        defer { controller.hide(restoreFocus: true) }
+
+        let targetApp = StubRunningApplication(
+            pid: 5150,
+            bundleID: "com.apple.Notes",
+            name: "Notes",
+            terminated: false
+        )
+
+        controller.show(previousApplication: targetApp)
+        controller.hide(restoreFocus: false)
+        controller.hide(restoreFocus: false)
+
+        controller.reappearPreservingState()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.viewModel.targetAppName, "Notes")
+        XCTAssertEqual(controller.viewModel.targetApplication?.processIdentifier, 5150)
+    }
+
+    @MainActor
     @discardableResult
     private func loadImagePreview(
         for item: ClipboardItem,

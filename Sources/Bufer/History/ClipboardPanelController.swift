@@ -486,6 +486,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             self.previousApplication = previousApplication
             self.suspendedPreviousApplication = previousApplication
         }
+        viewModel.cancelPendingImageExtraction()
         viewModel.dismissOverlays()
         navigationState.mode = .settings
         if panel.isVisible {
@@ -558,11 +559,16 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         activeSharePicker = nil
         viewModel.dismissOverlays()
         viewModel.releaseFullImageCache()
+        let wasVisible = panel.isVisible
         panel.orderOut(nil)
         navigationState.mode = .history
         let targetApp = previousApplication
         if !restoreFocus {
-            suspendedPreviousApplication = targetApp
+            if let targetApp {
+                suspendedPreviousApplication = targetApp
+            } else if wasVisible {
+                suspendedPreviousApplication = nil
+            }
         } else {
             suspendedPreviousApplication = nil
             viewModel.setTargetApplication(nil)
@@ -1546,8 +1552,22 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
 
     private func execute(_ command: PanelCommand) {
-        if viewModel.isActionsMenuOpen {
-            viewModel.closeActionsMenu()
+        let wasActionsMenuOpen = viewModel.isActionsMenuOpen
+        let replacesOverlay: Bool
+        let leavesHistory: Bool
+        switch command {
+        case .deleteRecent, .clearHistory, .quickLook, .editContent, .rename:
+            replacesOverlay = true
+            leavesHistory = false
+        case .openSettings, .closePanel:
+            replacesOverlay = false
+            leavesHistory = true
+        default:
+            replacesOverlay = false
+            leavesHistory = false
+        }
+        if wasActionsMenuOpen {
+            viewModel.closeActionsMenu(restoreSearchFocus: !(replacesOverlay || leavesHistory))
         }
         switch command {
         case .paste:
@@ -1616,6 +1636,9 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             viewModel.openSettings()
         case .closePanel:
             hide(restoreFocus: true)
+        }
+        if wasActionsMenuOpen && replacesOverlay && viewModel.activeOverlay == nil {
+            viewModel.requestSearchFocus()
         }
     }
 }
