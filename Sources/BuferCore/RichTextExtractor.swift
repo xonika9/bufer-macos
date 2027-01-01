@@ -645,11 +645,19 @@ private struct RTFPlainTextParser {
         }
         switch next {
         case Self.apostrophe:
-            return 4
-        case Self.backslash, Self.openBrace, Self.closeBrace:
+            if index + 3 < bytes.count,
+               Self.hexValue(bytes[index + 2]) != nil,
+               Self.hexValue(bytes[index + 3]) != nil {
+                return 4
+            }
+            if index + 2 < bytes.count,
+               index + 3 == bytes.count,
+               Self.hexValue(bytes[index + 2]) != nil {
+                return 3
+            }
             return 2
         default:
-            return 1
+            return 2
         }
     }
 

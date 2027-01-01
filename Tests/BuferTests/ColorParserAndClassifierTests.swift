@@ -526,6 +526,28 @@ final class ColorParserAndClassifierTests: XCTestCase {
         )
         XCTAssertEqual(missingFallbackResult.plainText, "\u{0410}B")
 
+        // 2-byte control symbols (\~, \_, \-) and malformed \' fallbacks after \uN
+        let fallbackCases: [(rtf: String, expected: String)] = [
+            ("{\\rtf1\\ansi\\uc1 \\u160\\~Hello}", "\u{00A0}Hello"),
+            ("{\\rtf1\\ansi\\uc1 \\u8209\\_word}", "\u{2011}word"),
+            ("{\\rtf1\\ansi\\uc1 \\u173\\-word}", "\u{00AD}word"),
+            ("{\\rtf1\\ansi\\uc2 \\u1041\\'3f\\'3fHello}", "\u{0411}Hello"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\'ZzHello}", "\u{0410}ZzHello"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\'aZHello}", "\u{0410}aZHello"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\'a", "\u{0410}"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\'", "\u{0410}"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\'a}", "\u{0410}a"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\'}Hello", "\u{0410}Hello"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\\r\nHello}", "\u{0410}Hello"),
+            ("{\\rtf1\\ansi\\uc1 \\u1040\\", "\u{0410}")
+        ]
+        for testCase in fallbackCases {
+            let result = try XCTUnwrap(
+                ContentClassifier.classify(PasteboardSnapshot(rtfData: Data(testCase.rtf.utf8)))
+            )
+            XCTAssertEqual(result.plainText, testCase.expected, "Unexpected output for RTF: \(testCase.rtf)")
+        }
+
         let skippedRTF = Data(
             "{\\rtf1\\ansi{\\fonttbl{\\f0 Helvetica;}}{\\*\\generator Secret;}Visible text}".utf8
         )
