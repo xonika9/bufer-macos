@@ -87,7 +87,7 @@ final class InstanceLock {
             }
 
             if (fileStat.st_mode & 0o7777) != 0o600 {
-                guard fchmod(opened, 0o600) == 0 else {
+                guard BuferPrivateStorage.retryOnEINTR({ fchmod(opened, 0o600) }) == 0 else {
                     close(opened)
                     throw Failure.unavailableLockFile
                 }

@@ -540,6 +540,29 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertFalse(session.isRecording)
         XCTAssertTrue(installedHandlers.isEmpty)
     }
+
+    func testDispatchHotKeyEventVerifiesBuferSignature() {
+        XCTAssertEqual(CarbonHotkeyRegistrar.signature, OSType(0x4255_4652))
+
+        var dispatchedIDs: [UInt32] = []
+        let otherSignature = "OTHR".utf8.reduce(OSType(0)) { ($0 << 8) | OSType($1) }
+
+        for foreignSignature in [OSType(0), otherSignature] {
+            let foreignID = EventHotKeyID(signature: foreignSignature, id: 77)
+            let status = CarbonHotkeyRegistrar.dispatchHotKeyEvent(foreignID) { id in
+                dispatchedIDs.append(id)
+            }
+            XCTAssertEqual(status, OSStatus(eventNotHandledErr))
+        }
+        XCTAssertTrue(dispatchedIDs.isEmpty)
+
+        let matchingID = EventHotKeyID(signature: CarbonHotkeyRegistrar.signature, id: 42)
+        let status = CarbonHotkeyRegistrar.dispatchHotKeyEvent(matchingID) { id in
+            dispatchedIDs.append(id)
+        }
+        XCTAssertEqual(status, noErr)
+        XCTAssertEqual(dispatchedIDs, [42])
+    }
 }
 
 @MainActor

@@ -46,13 +46,23 @@ private func buferHotkeyEventHandler(
     }
 
     let box = Unmanaged<HotkeyEventCallbackBox>.fromOpaque(userData).takeUnretainedValue()
-    box.onPress(hotKeyID.id)
-    return noErr
+    return CarbonHotkeyRegistrar.dispatchHotKeyEvent(hotKeyID, onPress: box.onPress)
 }
 
 @MainActor
 final class CarbonHotkeyRegistrar: HotkeyRegistrar {
-    private static let signature: OSType = "BUFR".utf8.reduce(OSType(0)) { ($0 << 8) | OSType($1) }
+    nonisolated static let signature: OSType = "BUFR".utf8.reduce(OSType(0)) { ($0 << 8) | OSType($1) }
+
+    nonisolated static func dispatchHotKeyEvent(
+        _ hotKeyID: EventHotKeyID,
+        onPress: (UInt32) -> Void
+    ) -> OSStatus {
+        guard hotKeyID.signature == signature else {
+            return OSStatus(eventNotHandledErr)
+        }
+        onPress(hotKeyID.id)
+        return noErr
+    }
 
     private var eventHandlerRef: EventHandlerRef?
     private var callbackBox: HotkeyEventCallbackBox?
