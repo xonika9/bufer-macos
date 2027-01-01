@@ -2545,7 +2545,6 @@ final class HistoryViewModel {
             return
         }
         snapshotDeleteRecentCounts(from: store.items)
-        clampDeleteRecentSelection()
         let enabledIndices = windows.indices.filter { deleteRecentCount(for: windows[$0]) > 0 }
         if !enabledIndices.isEmpty {
             if let currentPosition = enabledIndices.firstIndex(of: selectedDeleteRecentIndex) {

@@ -6595,6 +6595,18 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.moveDeleteRecentSelection(delta: -1)
         XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 0)
         XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 1)
+
+        // Pressing Down (+1) after row 0 ages out must also land on index 1 (.fifteenMinutes), not skip to .oneHour.
+        viewModel.cancelDeleteRecent()
+        currentNow = defaultNow
+        _ = try recordText("Aging down", source: nil, at: currentNow.addingTimeInterval(-2 * 60), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.requestDeleteRecent()
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 0)
+        currentNow = currentNow.addingTimeInterval(4 * 60)
+        viewModel.moveDeleteRecentSelection(delta: 1)
+        XCTAssertEqual(viewModel.deleteRecentCount(for: .fiveMinutes), 0)
+        XCTAssertEqual(viewModel.selectedDeleteRecentIndex, 1)
     }
 
     @MainActor
