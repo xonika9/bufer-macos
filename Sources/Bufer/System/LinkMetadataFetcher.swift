@@ -543,25 +543,125 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return blockedSuffixes.contains { host.hasSuffix($0) }
     }
 
-    fileprivate static func isIPAddressLiteral(_ host: String) -> Bool {
-        var ipv4 = in_addr()
-        if inet_pton(AF_INET, host, &ipv4) == 1 {
-            return true
+    /// Parses a strictly canonical RFC 3986 IPv4 literal (`a.b.c.d`, decimal 0...255, no leading zeros).
+    /// Avoids macOS `inet_pton(AF_INET, ...)` accepting ambiguous leading-zero octets (e.g. `0177.0.0.1`
+    /// as decimal `177.0.0.1` while `inet_aton`/WHATWG/proxies interpret them as octal `127.0.0.1`).
+    private static func parseCanonicalIPv4(_ address: String) -> UInt32? {
+        let bytes = Array(address.utf8)
+        guard !bytes.isEmpty else { return nil }
+        var octets: UInt32 = 0
+        var octetCount = 0
+        var index = 0
+        while index < bytes.count {
+            guard octetCount < 4 else { return nil }
+            let start = index
+            var value: UInt32 = 0
+            while index < bytes.count, bytes[index] != UInt8(ascii: ".") {
+                let byte = bytes[index]
+                guard byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9") else {
+                    return nil
+                }
+                if index > start && bytes[start] == UInt8(ascii: "0") {
+                    return nil
+                }
+                value = value * 10 + UInt32(byte - UInt8(ascii: "0"))
+                guard value <= 255 else { return nil }
+                index += 1
+            }
+            guard index > start else { return nil }
+            octets = (octets << 8) | value
+            octetCount += 1
+            if index < bytes.count {
+                index += 1
+                guard index < bytes.count else { return nil }
+            }
+        }
+        guard octetCount == 4 else { return nil }
+        return octets
+    }
+
+    /// Parses a canonical IPv6 literal, requiring any trailing IPv4-embedded suffix (e.g. `::ffff:a.b.c.d`)
+    /// to satisfy `parseCanonicalIPv4` so macOS `inet_pton(AF_INET6, ...)` cannot accept leading-zero octets.
+    private static func parseCanonicalIPv6(_ address: String) -> in6_addr? {
+        guard address.contains(":") else {
+            return nil
+        }
+        if address.contains(".") {
+            guard let lastColon = address.lastIndex(of: ":") else {
+                return nil
+            }
+            let ipv4Suffix = String(address[address.index(after: lastColon)...])
+            guard parseCanonicalIPv4(ipv4Suffix) != nil else {
+                return nil
+            }
         }
         var ipv6 = in6_addr()
-        if inet_pton(AF_INET6, host, &ipv6) == 1 {
+        guard inet_pton(AF_INET6, address, &ipv6) == 1 else {
+            return nil
+        }
+        return ipv6
+    }
+
+    /// Matches hosts whose final non-empty label is decimal or `0x`-hex (WHATWG "ends in a number"),
+    /// catching non-canonical IPv4 forms such as leading-zero octets (`0177.0.0.1`), shorthand
+    /// (`127.1`, `127.0.1`), hex (`0x7f.0.0.1`, `0x7f000001`), single-integer (`2130706433`),
+    /// and trailing-dot numeric hosts (`127.0.0.1.`).
+    private static func endsInNumericLabel(_ host: String) -> Bool {
+        var trimmed = host[...]
+        while trimmed.last == "." {
+            trimmed = trimmed.dropLast()
+        }
+        guard !trimmed.isEmpty else {
+            return false
+        }
+        let lastLabel: Substring
+        if let dot = trimmed.lastIndex(of: ".") {
+            lastLabel = trimmed[trimmed.index(after: dot)...]
+        } else {
+            lastLabel = trimmed
+        }
+        let bytes = Array(lastLabel.utf8)
+        guard !bytes.isEmpty else {
+            return false
+        }
+        if bytes.allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }) {
+            return true
+        }
+        if bytes.count >= 2,
+           bytes[0] == UInt8(ascii: "0"),
+           bytes[1] == UInt8(ascii: "x") || bytes[1] == UInt8(ascii: "X"),
+           bytes.dropFirst(2).allSatisfy({
+               ($0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9"))
+                   || ($0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "f"))
+                   || ($0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "F"))
+           }) {
+            return true
+        }
+        return false
+    }
+
+    fileprivate static func isIPAddressLiteral(_ host: String) -> Bool {
+        if parseCanonicalIPv4(host) != nil {
+            return true
+        }
+        if host.contains(":") {
+            return true
+        }
+        if endsInNumericLabel(host) {
+            return true
+        }
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 {
             return true
         }
         return false
     }
 
     static func isPublicIPAddress(_ address: String) -> Bool {
-        var ipv4 = in_addr()
-        if inet_pton(AF_INET, address, &ipv4) == 1 {
-            return isPublicIPv4(UInt32(bigEndian: ipv4.s_addr))
+        if let ipv4 = parseCanonicalIPv4(address) {
+            return isPublicIPv4(ipv4)
         }
-        var ipv6 = in6_addr()
-        if inet_pton(AF_INET6, address, &ipv6) == 1 {
+        if let ipv6 = parseCanonicalIPv6(address) {
             return isPublicIPv6(ipv6)
         }
         return false
@@ -1448,11 +1548,13 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         private enum RawTag: Equatable, Sendable {
             case script
             case style
+            case title
 
             var nameBytes: [UInt8] {
                 switch self {
                 case .script: Self.scriptBytes
                 case .style: Self.styleBytes
+                case .title: Self.titleBytes
                 }
             }
 
@@ -1460,13 +1562,35 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
                 switch self {
                 case .script: Self.closingScriptBytes
                 case .style: Self.closingStyleBytes
+                case .title: Self.closingTitleBytes
                 }
+            }
+
+            var honorsSelfClosingSlash: Bool {
+                self == .title
             }
 
             private static let scriptBytes = Array("script".utf8)
             private static let styleBytes = Array("style".utf8)
+            private static let titleBytes = Array("title".utf8)
             private static let closingScriptBytes = Array("</script".utf8)
             private static let closingStyleBytes = Array("</style".utf8)
+            private static let closingTitleBytes = Array("</title".utf8)
+        }
+
+        private enum OpenTagKind: Equatable, Sendable {
+            case ordinary
+            case raw(RawTag)
+        }
+
+        private enum TagAttrState: Equatable, Sendable {
+            case beforeAttributeName
+            case attributeName
+            case afterAttributeName
+            case beforeAttributeValue
+            case doubleQuotedValue
+            case singleQuotedValue
+            case unquotedValue
         }
 
         private enum State: Equatable, Sendable {
@@ -1479,7 +1603,8 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
             case rawTagStartS
             case rawTagName(tag: RawTag, matched: Int)
             case rawTagAfterName(tag: RawTag)
-            case inRawOpenTag(tag: RawTag, quote: UInt8)
+            case inTagName
+            case inOpenTag(kind: OpenTagKind, attr: TagAttrState, sawTrailingSlash: Bool)
             case inRawBody(tag: RawTag, matched: Int)
             case inRawBodyClosingAfterName(tag: RawTag)
             case found
@@ -1526,10 +1651,12 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
                             state = .endHeadName(matched: 0)
                         case UInt8(ascii: "s"), UInt8(ascii: "S"):
                             state = .rawTagStartS
+                        case UInt8(ascii: "t"), UInt8(ascii: "T"):
+                            state = .rawTagName(tag: .title, matched: 1)
                         case UInt8(ascii: "<"):
                             state = .tagStart
                         default:
-                            state = .normal
+                            state = Self.isASCIIAlpha(byte) ? .inTagName : .normal
                         }
 
                     case let .commentOpen(matched):
@@ -1580,10 +1707,16 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
                             state = .rawTagName(tag: .script, matched: 2)
                         case UInt8(ascii: "t"):
                             state = .rawTagName(tag: .style, matched: 2)
-                        case UInt8(ascii: "<"):
-                            state = .tagStart
-                        default:
+                        case UInt8(ascii: ">"):
                             state = .normal
+                        case UInt8(ascii: "/"):
+                            state = .inOpenTag(kind: .ordinary, attr: .beforeAttributeName, sawTrailingSlash: true)
+                        default:
+                            if Self.isASCIIWhitespace(byte) {
+                                state = .inOpenTag(kind: .ordinary, attr: .beforeAttributeName, sawTrailingSlash: false)
+                            } else {
+                                state = .inTagName
+                            }
                         }
 
                     case let .rawTagName(tag, matched):
@@ -1593,32 +1726,96 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
                             state = next == nameBytes.count
                                 ? .rawTagAfterName(tag: tag)
                                 : .rawTagName(tag: tag, matched: next)
-                        } else if byte == UInt8(ascii: "<") {
-                            state = .tagStart
-                        } else {
+                        } else if byte == UInt8(ascii: ">") {
                             state = .normal
+                        } else if byte == UInt8(ascii: "/") {
+                            state = .inOpenTag(kind: .ordinary, attr: .beforeAttributeName, sawTrailingSlash: true)
+                        } else if Self.isASCIIWhitespace(byte) {
+                            state = .inOpenTag(kind: .ordinary, attr: .beforeAttributeName, sawTrailingSlash: false)
+                        } else {
+                            state = .inTagName
                         }
 
                     case let .rawTagAfterName(tag):
                         if byte == UInt8(ascii: ">") {
                             state = .inRawBody(tag: tag, matched: 0)
-                        } else if Self.isASCIIWhitespace(byte) || byte == UInt8(ascii: "/") {
-                            state = .inRawOpenTag(tag: tag, quote: 0)
-                        } else if byte == UInt8(ascii: "<") {
-                            state = .tagStart
+                        } else if byte == UInt8(ascii: "/") {
+                            state = .inOpenTag(kind: .raw(tag), attr: .beforeAttributeName, sawTrailingSlash: true)
+                        } else if Self.isASCIIWhitespace(byte) {
+                            state = .inOpenTag(kind: .raw(tag), attr: .beforeAttributeName, sawTrailingSlash: false)
                         } else {
-                            state = .normal
+                            state = .inTagName
                         }
 
-                    case let .inRawOpenTag(tag, quote):
-                        if quote != 0 {
-                            if byte == quote {
-                                state = .inRawOpenTag(tag: tag, quote: 0)
+                    case .inTagName:
+                        if byte == UInt8(ascii: ">") {
+                            state = .normal
+                        } else if byte == UInt8(ascii: "/") {
+                            state = .inOpenTag(kind: .ordinary, attr: .beforeAttributeName, sawTrailingSlash: true)
+                        } else if Self.isASCIIWhitespace(byte) {
+                            state = .inOpenTag(kind: .ordinary, attr: .beforeAttributeName, sawTrailingSlash: false)
+                        }
+
+                    case let .inOpenTag(kind, attr, sawTrailingSlash):
+                        switch attr {
+                        case .beforeAttributeName:
+                            if byte == UInt8(ascii: ">") {
+                                state = Self.stateAfterOpenTagClose(kind: kind, isSelfClosing: sawTrailingSlash)
+                            } else if byte == UInt8(ascii: "/") {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeName, sawTrailingSlash: true)
+                            } else if !Self.isASCIIWhitespace(byte) {
+                                state = .inOpenTag(kind: kind, attr: .attributeName, sawTrailingSlash: false)
                             }
-                        } else if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "'") {
-                            state = .inRawOpenTag(tag: tag, quote: byte)
-                        } else if byte == UInt8(ascii: ">") {
-                            state = .inRawBody(tag: tag, matched: 0)
+
+                        case .attributeName:
+                            if byte == UInt8(ascii: ">") {
+                                state = Self.stateAfterOpenTagClose(kind: kind, isSelfClosing: false)
+                            } else if byte == UInt8(ascii: "=") {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeValue, sawTrailingSlash: false)
+                            } else if byte == UInt8(ascii: "/") {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeName, sawTrailingSlash: true)
+                            } else if Self.isASCIIWhitespace(byte) {
+                                state = .inOpenTag(kind: kind, attr: .afterAttributeName, sawTrailingSlash: false)
+                            }
+
+                        case .afterAttributeName:
+                            if byte == UInt8(ascii: ">") {
+                                state = Self.stateAfterOpenTagClose(kind: kind, isSelfClosing: false)
+                            } else if byte == UInt8(ascii: "=") {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeValue, sawTrailingSlash: false)
+                            } else if byte == UInt8(ascii: "/") {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeName, sawTrailingSlash: true)
+                            } else if !Self.isASCIIWhitespace(byte) {
+                                state = .inOpenTag(kind: kind, attr: .attributeName, sawTrailingSlash: false)
+                            }
+
+                        case .beforeAttributeValue:
+                            if byte == UInt8(ascii: ">") {
+                                state = Self.stateAfterOpenTagClose(kind: kind, isSelfClosing: false)
+                            } else if byte == UInt8(ascii: "\"") {
+                                state = .inOpenTag(kind: kind, attr: .doubleQuotedValue, sawTrailingSlash: false)
+                            } else if byte == UInt8(ascii: "'") {
+                                state = .inOpenTag(kind: kind, attr: .singleQuotedValue, sawTrailingSlash: false)
+                            } else if !Self.isASCIIWhitespace(byte) {
+                                state = .inOpenTag(kind: kind, attr: .unquotedValue, sawTrailingSlash: false)
+                            }
+
+                        case .doubleQuotedValue:
+                            if byte == UInt8(ascii: "\"") {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeName, sawTrailingSlash: false)
+                            }
+
+                        case .singleQuotedValue:
+                            if byte == UInt8(ascii: "'") {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeName, sawTrailingSlash: false)
+                            }
+
+                        case .unquotedValue:
+                            if byte == UInt8(ascii: ">") {
+                                state = Self.stateAfterOpenTagClose(kind: kind, isSelfClosing: false)
+                            } else if Self.isASCIIWhitespace(byte) {
+                                state = .inOpenTag(kind: kind, attr: .beforeAttributeName, sawTrailingSlash: false)
+                            }
                         }
 
                     case let .inRawBody(tag, matched):
@@ -1660,8 +1857,30 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         }
 
         @inline(__always)
+        private static func stateAfterOpenTagClose(
+            kind: OpenTagKind,
+            isSelfClosing: Bool
+        ) -> State {
+            switch kind {
+            case .ordinary:
+                return .normal
+            case let .raw(tag):
+                if isSelfClosing && tag.honorsSelfClosingSlash {
+                    return .normal
+                }
+                return .inRawBody(tag: tag, matched: 0)
+            }
+        }
+
+        @inline(__always)
         private static func asciiLowercased(_ byte: UInt8) -> UInt8 {
             (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z")) ? (byte + 32) : byte
+        }
+
+        @inline(__always)
+        private static func isASCIIAlpha(_ byte: UInt8) -> Bool {
+            (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
+                || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
         }
 
         @inline(__always)

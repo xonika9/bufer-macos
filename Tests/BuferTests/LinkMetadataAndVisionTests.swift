@@ -331,6 +331,101 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(LinkMetadataFetcher.isSyntacticallySafePublicURL(adjacentPublicURL))
     }
 
+    func testAmbiguousLeadingZeroAndNonCanonicalIPv4LiteralsAreRejected() async throws {
+        let ambiguousAddresses = [
+            "0177.0.0.1",
+            "012.0.0.1",
+            "0177.0000.0000.0001",
+            "0177.0.0.01",
+            "01.0.0.1",
+            "1.00.0.1",
+            "00.0.0.1",
+            "::ffff:0177.0.0.1",
+            "::ffff:012.0.0.1",
+            "::ffff:0177.0000.0000.0001",
+            "::ffff:1.0.0.01",
+            "127.1",
+            "127.0.1",
+            "0x7f.0.0.1",
+            "0x7f000001",
+            "2130706433",
+            "127.0.0.1."
+        ]
+        for address in ambiguousAddresses {
+            XCTAssertFalse(
+                LinkMetadataFetcher.isPublicIPAddress(address),
+                "Expected non-canonical or ambiguous IP to be rejected: \(address)"
+            )
+        }
+
+        let ambiguousURLs = [
+            "http://0177.0.0.1/",
+            "http://012.0.0.1/",
+            "http://0177.0000.0000.0001/secret",
+            "http://0177.0.0.01/",
+            "https://01.0.0.1/path",
+            "http://[::ffff:0177.0.0.1]/",
+            "http://[::ffff:012.0.0.1]/",
+            "http://127.1/",
+            "http://127.0.1/",
+            "http://0177.1/",
+            "http://0x7f.0.0.1/",
+            "http://0x7f000001/",
+            "http://0x7f000001./",
+            "http://2130706433/",
+            "http://2130706433./",
+            "http://127.0.0.1./"
+        ]
+        let dnsCalls = LockedCounter()
+        let resolver = DNSSafetyResolver(
+            resolveHostAddresses: { _ in
+                _ = dnsCalls.increment()
+                return ["93.184.216.34"]
+            }
+        )
+        for raw in ambiguousURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertFalse(
+                LinkMetadataFetcher.isSyntacticallySafePublicURL(url),
+                "Expected ambiguous URL to be rejected syntactically: \(raw)"
+            )
+            let safety = await resolver.publicURLSafety(of: url)
+            XCTAssertEqual(
+                safety,
+                .unsafe,
+                "Expected DNSSafetyResolver to classify ambiguous URL as .unsafe: \(raw)"
+            )
+        }
+        XCTAssertEqual(dnsCalls.count, 0, "Ambiguous numeric hosts must fail before DNS lookup")
+
+        // Valid canonical public IPv4 (including single-digit `0` octets) remains accepted.
+        let validPublicAddresses = [
+            "1.0.0.1",
+            "93.184.216.34",
+            "::ffff:1.0.0.1",
+            "::ffff:93.184.216.34"
+        ]
+        for address in validPublicAddresses {
+            XCTAssertTrue(
+                LinkMetadataFetcher.isPublicIPAddress(address),
+                "Expected canonical public IP to be accepted: \(address)"
+            )
+        }
+        for raw in ["http://1.0.0.1/", "https://93.184.216.34/docs", "https://[::ffff:1.0.0.1]/"] {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertTrue(LinkMetadataFetcher.isSyntacticallySafePublicURL(url), "Expected valid IP URL: \(raw)")
+            let safety = await resolver.publicURLSafety(of: url)
+            XCTAssertEqual(safety, .safe, "Expected canonical public IP URL to be .safe: \(raw)")
+        }
+
+        // Canonical non-public IPv4 with single-digit `0` octets remains blocked by range rules.
+        for blocked in ["192.0.2.1", "10.0.0.1", "127.0.0.1", "0.0.0.0"] {
+            XCTAssertFalse(LinkMetadataFetcher.isPublicIPAddress(blocked))
+            let url = try XCTUnwrap(URL(string: "http://\(blocked)/"))
+            XCTAssertFalse(LinkMetadataFetcher.isSyntacticallySafePublicURL(url))
+        }
+    }
+
     func testDelegateQueueSerializesMultiChunkAssemblyAndMetricsBeforeCompletion() async throws {
         let pngData = makeTestPNG(width: 24, height: 16)
         let config = URLSessionConfiguration.ephemeral
@@ -487,7 +582,17 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
             ("script close with whitespace", "<html><head><script></head></SCRIPT \n></head>"),
             ("self-closing-like script opens raw block", "<html><head><script/></head></script></head>"),
             ("comment inside script does not swallow close", "<html><head><script><!--</script></head>"),
-            ("script inside comment does not open raw block", "<html><head><!-- <script> --></head>")
+            ("script inside comment does not open raw block", "<html><head><!-- <script> --></head>"),
+            ("meta double-quoted end head and gt", #"<html><head><meta name="description" content="a > </head> b"><meta property="og:title" content="OK"></head><body>x</body>"#),
+            ("meta single-quoted end head and gt", "<html><head><meta name='description' content='a > </head> b'><meta property='og:title' content='OK'></head><body>x</body>"),
+            ("unquoted apostrophe does not open quote", #"<html><head><meta name=publisher content=O'Reilly><meta property="og:title" content="OK"></head><body>x</body>"#),
+            ("s-prefixed ordinary tag quoted end head", #"<html><head><span data-x="</head>"></span><scriptx data-x="</head>"></scriptx></head><body>x</body>"#),
+            ("t-prefixed ordinary tag quoted end head", #"<html><head><table data-x="</head>"></table><titlex data-x="</head>"></titlex></head><body>x</body>"#),
+            ("title rcdata ignores embedded end head", #"<html><head><title>Guide to </head> tags</title><meta property="og:title" content="OK"></head><body>x</body>"#),
+            ("title with quoted gt attribute and uppercase close", "<html><head><title data-x=\">\">A </head> B</TITLE \n></head><body>x</body>"),
+            ("self-closing title without space", #"<html><head><title/><meta property="og:title" content="OK"></head><body>x</body>"#),
+            ("self-closing title with space", #"<html><head><title /><meta property="og:title" content="OK"></head><body>x</body>"#),
+            ("self-closing title with attribute", #"<html><head><title data-x="1" /><meta property="og:title" content="OK"></head><body>x</body>"#)
         ]
 
         for testCase in matchingCases {
@@ -502,6 +607,12 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
             XCTAssertLessThanOrEqual(byteByByte.bytesScanned, testCase.html.utf8.count)
         }
 
+        // Verify scanner stops at the real </head>, not the fake one inside quotes or <title>.
+        let quotedPrefix = #"<html><head><meta name="description" content="a > </head> b"><title>x </head> y</title><meta property="og:title" content="OK"></head>"#
+        let quotedFull = scan(html: quotedPrefix + "<body>tail</body>", chunkSize: 3)
+        XCTAssertTrue(quotedFull.found)
+        XCTAssertEqual(quotedFull.bytesScanned, quotedPrefix.utf8.count)
+
         let nonMatchingCases: [(name: String, html: String)] = [
             ("only fake inside script", "<html><head><script></head></script>"),
             ("only fake inside style", "<html><head><style></head></style>"),
@@ -512,7 +623,12 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
             ("unterminated script", "<html><head><script></head>"),
             ("unterminated script open tag quote", #"<html><head><script data-x="></head>"#),
             ("mismatched style close inside script", "<html><head><script></style></head>"),
-            ("closing header tag only", "<html><head></header>")
+            ("closing header tag only", "<html><head></header>"),
+            ("only fake inside meta double quotes", #"<html><head><meta name="description" content="</head>">"#),
+            ("only fake inside meta single quotes", "<html><head><meta name='description' content='</head>'>"),
+            ("unterminated meta quote", #"<html><head><meta content="></head>"#),
+            ("only fake inside title", "<html><head><title></head></title>"),
+            ("unterminated title", "<html><head><title></head>")
         ]
 
         for testCase in nonMatchingCases {
@@ -566,6 +682,61 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
         let result = try XCTUnwrap(fetched)
         XCTAssertEqual(result.pageTitle, "Streamed Linear")
         XCTAssertLessThan(elapsed, .seconds(3))
+
+        // End-to-end streaming check: </head> inside quoted attributes, unquoted apostrophe
+        // attributes, and <title> RCDATA must not cancel download before subsequent OG/icon tags,
+        // and self-closing <title/> must not swallow the real </head>.
+        let previewPNG = makeTestPNG(width: 32, height: 18)
+        let faviconPNG = makeTestPNG(width: 16, height: 16)
+        let trickyHTML = """
+        <!doctype html><html><head>\
+        <meta name="description" content="Intro > </head> tail">\
+        <meta name='summary' content='Single > </head> quote'>\
+        <meta name=publisher content=O'Reilly>\
+        <title>Docs </head> Guide</title>\
+        <meta property="og:title" content="Recovered After Embedded EndHead">\
+        <meta property="og:image" content="/og.png">\
+        <link rel="icon" type="image/png" href="/icon.png">\
+        </head><body><meta property="og:title" content="Body Should Not Override"></body></html>
+        """
+        let trickyBytes = Data(trickyHTML.utf8)
+        var trickyChunks: [Data] = []
+        var chunkOffset = 0
+        while chunkOffset < trickyBytes.count {
+            let chunkEnd = min(chunkOffset + 7, trickyBytes.count)
+            trickyChunks.append(trickyBytes.subdata(in: chunkOffset..<chunkEnd))
+            chunkOffset = chunkEnd
+        }
+
+        let selfClosingTitleChunks = [
+            Data(#"<html><head><title/><meta property="og:title" content="After Self-Closing Title"></he"#.utf8),
+            Data(#"ad><body><meta property="og:title" content="Ignored Body"></body></html>"#.utf8)
+        ]
+
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.absoluteString {
+            case "https://tricky-head.example.com/page":
+                return .response(statusCode: 200, mimeType: "text/html", chunks: trickyChunks)
+            case "https://tricky-head.example.com/og.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [previewPNG])
+            case "https://tricky-head.example.com/icon.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: [faviconPNG])
+            case "https://tricky-head.example.com/self-closing-title":
+                return .response(statusCode: 200, mimeType: "text/html", chunks: selfClosingTitleChunks)
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+
+        let trickyFetched = await fetcher.fetchMetadata(for: "https://tricky-head.example.com/page")
+        let trickyResult = try XCTUnwrap(trickyFetched)
+        XCTAssertEqual(trickyResult.pageTitle, "Recovered After Embedded EndHead")
+        XCTAssertNotNil(trickyResult.previewImageData)
+        XCTAssertNotNil(trickyResult.faviconData)
+
+        let selfClosingFetched = await fetcher.fetchMetadata(for: "https://tricky-head.example.com/self-closing-title")
+        let selfClosingResult = try XCTUnwrap(selfClosingFetched)
+        XCTAssertEqual(selfClosingResult.pageTitle, "After Self-Closing Title")
     }
 
     func testNormalizeRasterImageRejectsPixelBombDimensionsAndMissingHeaderDimensions() {
