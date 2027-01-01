@@ -96,13 +96,17 @@ seconds = int(sys.argv[1])
 label = sys.argv[2]
 command = sys.argv[3:]
 
-try:
-    process = subprocess.Popen(command, start_new_session=True)
-except OSError as error:
-    print(f"Could not run {label}: {error}", file=sys.stderr)
-    sys.exit(127)
+process = None
+terminating = False
+
+def ignore_termination_signals():
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
 
 def terminate_group():
+    ignore_termination_signals()
+    if process is None:
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
@@ -120,13 +124,23 @@ def terminate_group():
         pass
 
 def handle_signal(signum, _frame):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    global terminating
+    ignore_termination_signals()
+    if terminating:
+        return
+    terminating = True
     terminate_group()
     sys.exit(128 + signum)
 
+signal.signal(signal.SIGINT, handle_signal)
 signal.signal(signal.SIGTERM, handle_signal)
 signal.signal(signal.SIGHUP, handle_signal)
+
+try:
+    process = subprocess.Popen(command, start_new_session=True)
+except OSError as error:
+    print(f"Could not run {label}: {error}", file=sys.stderr)
+    sys.exit(127)
 
 try:
     status = process.wait(timeout=seconds)

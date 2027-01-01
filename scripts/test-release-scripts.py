@@ -2888,6 +2888,82 @@ exit 1
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assert_codesign_sign_calls(log_file, dev_id_sha1, False)
 
+    def test_package_app_rejects_invalid_keychain_timeout_and_kills_security_on_signals(self):
+        _, _, fake_bin = self.prepare_package_fixture()
+        log_file = self.install_codesign_logging_shim(fake_bin)
+        dev_id_sha1 = "A" * 40
+        security_shim = fake_bin / "security"
+        security_ran = self.root / "security-ran"
+        write_executable(
+            security_shim,
+            f"#!/bin/sh\ntouch {shlex.quote(str(security_ran))}\nexit 0\n",
+        )
+        base_env = env_with_path(fake_bin)
+
+        for invalid_timeout in ("0", "-1", "abc", "01", "1.5"):
+            with self.subTest(invalid_timeout=invalid_timeout):
+                log_file.unlink(missing_ok=True)
+                security_ran.unlink(missing_ok=True)
+                run_env = dict(
+                    base_env,
+                    BUFER_SIGN_IDENTITY=dev_id_sha1,
+                    BUFER_KEYCHAIN_TIMEOUT_SECONDS=invalid_timeout,
+                )
+                result = self.run_script("package-app.sh", env=run_env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "Timeout for security find-identity must be a positive integer "
+                    f"number of seconds, got: {invalid_timeout}",
+                    result.stderr,
+                )
+                self.assertFalse(security_ran.exists())
+                self.assertFalse(log_file.exists())
+
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(signal=signum.name):
+                log_file.unlink(missing_ok=True)
+                marker = self.root / f"security-{signum.name.lower()}.pid"
+                marker.unlink(missing_ok=True)
+                write_executable(
+                    security_shim,
+                    f"#!/bin/zsh\ntrap '' TERM\necho $$ > {shlex.quote(str(marker))}\nexec sleep 30\n",
+                )
+                run_env = dict(
+                    base_env,
+                    BUFER_SIGN_IDENTITY=dev_id_sha1,
+                    BUFER_KEYCHAIN_TIMEOUT_SECONDS="30",
+                )
+                wrapper = subprocess.Popen(
+                    ["/bin/zsh", str(self.scripts / "package-app.sh")],
+                    cwd=self.root,
+                    env=run_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and (
+                    not marker.exists() or not marker.read_text().strip()
+                ):
+                    time.sleep(0.05)
+                self.assertTrue(
+                    marker.exists() and marker.read_text().strip(),
+                    f"security PID marker not written for {signum.name}",
+                )
+                child_pid = int(marker.read_text().strip())
+
+                started = time.monotonic()
+                os.killpg(wrapper.pid, signum)
+                returncode = wrapper.wait(timeout=6)
+                elapsed = time.monotonic() - started
+                self.assertEqual(returncode, 128 + signum)
+                self.assertLess(elapsed, 5.0)
+                self.assert_process_exits(
+                    child_pid, 2,
+                    f"Detached security process {child_pid} survived {signum.name}",
+                )
+                self.assertFalse(log_file.exists())
+
     def test_run_with_timeout_reports_diagnostic_and_kills_process_group(self):
         marker = self.root / "timeout-child.pid"
         inner = f"(trap '' TERM; exec sleep 30) & echo $! > {shlex.quote(str(marker))}; wait"
@@ -2970,6 +3046,60 @@ exit 1
         )
         self.assertNotEqual(missing_python.returncode, 0)
         self.assertIn("Required tool is missing: python3", missing_python.stderr)
+
+    def test_run_with_timeout_repeated_signals_still_kill_term_ignoring_child(self):
+        for label, first_signal, second_signal in (
+            ("double-sigint", signal.SIGINT, signal.SIGINT),
+            ("sigterm-then-sigint", signal.SIGTERM, signal.SIGINT),
+        ):
+            with self.subTest(case=label):
+                marker = self.root / f"{label}-child.pid"
+                marker.unlink(missing_ok=True)
+                inner = (
+                    "import os, signal, sys, time; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "open(sys.argv[1], 'w').write(str(os.getpid())); "
+                    "time.sleep(30)"
+                )
+                script = (
+                    "trap 'exit 130' INT; "
+                    "trap 'exit 143' TERM; "
+                    "source scripts/release-metadata.sh; "
+                    f'run_with_timeout 30 "fixture_{label}" python3 -c {shlex.quote(inner)} {shlex.quote(str(marker))}'
+                )
+                wrapper = subprocess.Popen(
+                    ["/bin/zsh", "-c", script],
+                    cwd=self.root,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and (
+                    not marker.exists() or not marker.read_text().strip()
+                ):
+                    time.sleep(0.05)
+                self.assertTrue(
+                    marker.exists() and marker.read_text().strip(),
+                    f"Child PID marker not written for {label}",
+                )
+                child_pid = int(marker.read_text().strip())
+
+                started = time.monotonic()
+                os.killpg(wrapper.pid, first_signal)
+                time.sleep(0.1)
+                # Confirm teardown is still inside the SIGTERM grace period when the second signal arrives.
+                os.kill(child_pid, 0)
+                os.killpg(wrapper.pid, second_signal)
+                returncode = wrapper.wait(timeout=6)
+                elapsed = time.monotonic() - started
+                # zsh dispatches the trap for the later signal after run_with_timeout finishes teardown.
+                self.assertEqual(returncode, 128 + second_signal)
+                self.assertLess(elapsed, 5.0)
+                self.assert_process_exits(
+                    child_pid, 2,
+                    f"TERM-ignoring child {child_pid} survived {label}",
+                )
 
     def test_build_release_artifacts_times_out_when_generate_appcast_stalls(self):
         self.init_temp_git_repo()

@@ -59,6 +59,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -235,20 +236,63 @@ is_developer_id_identity() {
   fi
   command -v security >/dev/null 2>&1 || return 1
   local timeout_seconds=${BUFER_KEYCHAIN_TIMEOUT_SECONDS:-20}
+  [[ "$timeout_seconds" =~ '^[1-9][0-9]*$' ]] || {
+    fail "Timeout for security find-identity must be a positive integer number of seconds, got: $timeout_seconds"
+  }
   python3 - "$identity" "$timeout_seconds" <<'PY'
 import os
 import re
 import signal
 import subprocess
 import sys
+import time
 
 target_sha1 = sys.argv[1].upper()
-try:
-    timeout = int(sys.argv[2])
-    if timeout < 1:
-        timeout = 20
-except ValueError:
-    timeout = 20
+timeout = int(sys.argv[2])
+
+process = None
+terminating = False
+
+
+def ignore_termination_signals():
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+
+
+def terminate_group():
+    ignore_termination_signals()
+    if process is None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + 2
+    while process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def handle_signal(signum, _frame):
+    global terminating
+    ignore_termination_signals()
+    if terminating:
+        return
+    terminating = True
+    terminate_group()
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGINT, handle_signal)
+signal.signal(signal.SIGTERM, handle_signal)
+signal.signal(signal.SIGHUP, handle_signal)
 
 try:
     process = subprocess.Popen(
@@ -264,22 +308,11 @@ except OSError:
 try:
     stdout, _ = process.communicate(timeout=timeout)
 except subprocess.TimeoutExpired:
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            pass
+    terminate_group()
     sys.exit(1)
+except KeyboardInterrupt:
+    terminate_group()
+    sys.exit(130)
 
 if process.returncode != 0:
     sys.exit(1)
@@ -296,12 +329,16 @@ PY
 }
 
 sign_identity=${BUFER_SIGN_IDENTITY:--}
-if is_developer_id_identity "$sign_identity"; then
+developer_id_status=0
+is_developer_id_identity "$sign_identity" || developer_id_status=$?
+if (( developer_id_status == 0 )); then
   helper_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
   outer_sign_flags=(--force --sign "$sign_identity" --timestamp --options runtime)
-else
+elif (( developer_id_status == 1 )); then
   helper_sign_flags=(--force --sign "$sign_identity" --timestamp=none --options runtime)
   outer_sign_flags=(--force --sign "$sign_identity" --timestamp=none)
+else
+  exit "$developer_id_status"
 fi
 
 codesign "${helper_sign_flags[@]}" "$sparkle_xpc_downloader"
