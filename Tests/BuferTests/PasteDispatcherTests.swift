@@ -1009,7 +1009,7 @@ final class PasteDispatcherTests: XCTestCase {
             item: item,
             target: postPasteSystem.target
         )
-        XCTAssertEqual(postPasteOutcome, .cancelled)
+        XCTAssertEqual(postPasteOutcome, .pasted)
         XCTAssertEqual(postPasteSystem.poster.postCount, 1)
         XCTAssertEqual(postPasteSystem.recorder.reopenedCount, 0)
         XCTAssertEqual(postPasteSystem.sleeps.durations, [.milliseconds(120)])

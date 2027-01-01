@@ -927,10 +927,7 @@ final class PasteDispatcher {
         eventPoster.postCommandV()
         if keepPanelOpen {
             await sleepForWait(.milliseconds(120), generation: generation)
-            guard isCurrent(generation) else {
-                return .cancelled
-            }
-            reopenPanel()
+            reopenIfCurrent(generation)
         }
         return .pasted
     }
