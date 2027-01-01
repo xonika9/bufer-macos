@@ -304,6 +304,270 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(LinkMetadataFetcher.isPublicIPAddress("::ffff:93.184.216.34"))
     }
 
+    func testIPv6DocumentationPrefixRFC9637IsRejected() throws {
+        let rejectedAddresses = [
+            "3fff::",
+            "3fff::1",
+            "3fff:0fff:ffff::1",
+            "3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "4000::"
+        ]
+        for address in rejectedAddresses {
+            XCTAssertFalse(
+                LinkMetadataFetcher.isPublicIPAddress(address),
+                "Expected \(address) to be rejected as non-public"
+            )
+        }
+
+        XCTAssertTrue(LinkMetadataFetcher.isPublicIPAddress("3ffe::1"))
+        XCTAssertTrue(LinkMetadataFetcher.isPublicIPAddress("3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff"))
+        XCTAssertTrue(LinkMetadataFetcher.isPublicIPAddress("3fff:1000::1"))
+
+        let docURL = try XCTUnwrap(URL(string: "https://[3fff::1]/docs"))
+        let docEndURL = try XCTUnwrap(URL(string: "https://[3fff:0fff:ffff::1]/docs"))
+        let adjacentPublicURL = try XCTUnwrap(URL(string: "https://[3ffe::1]/docs"))
+        XCTAssertFalse(LinkMetadataFetcher.isSyntacticallySafePublicURL(docURL))
+        XCTAssertFalse(LinkMetadataFetcher.isSyntacticallySafePublicURL(docEndURL))
+        XCTAssertTrue(LinkMetadataFetcher.isSyntacticallySafePublicURL(adjacentPublicURL))
+    }
+
+    func testDelegateQueueSerializesMultiChunkAssemblyAndMetricsBeforeCompletion() async throws {
+        let pngData = makeTestPNG(width: 24, height: 16)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+
+        let htmlChunks = [
+            "<!doc", "type ", "html>", "<html>", "<head>",
+            "<tit", "le>", "Order", "ed ", "Mul", "ti-", "Chunk", "</ti", "tle>",
+            "<meta property=\"og:image\" content=\"/img.png\">",
+            "</he", "ad>", "<body>tail</body></html>"
+        ].map { Data($0.utf8) }
+        let imageChunkSize = max(1, pngData.count / 10)
+        var imageChunks: [Data] = []
+        var offset = 0
+        while offset < pngData.count {
+            let end = min(offset + imageChunkSize, pngData.count)
+            imageChunks.append(pngData.subdata(in: offset..<end))
+            offset = end
+        }
+
+        MockLinkURLProtocol.setHandler { request in
+            switch request.url?.absoluteString {
+            case "https://serial.example.com/page":
+                return .response(statusCode: 200, mimeType: "text/html", chunks: htmlChunks)
+            case "https://serial.example.com/img.png":
+                return .response(statusCode: 200, mimeType: "image/png", chunks: imageChunks)
+            default:
+                return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+            }
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+        XCTAssertEqual(fetcher.delegateQueue.maxConcurrentOperationCount, 1)
+
+        // End-to-end ordered multi-chunk assembly through URLSession.
+        let fetchedResult = await fetcher.fetchMetadata(for: "https://serial.example.com/page")
+        let fetched = try XCTUnwrap(fetchedResult)
+        XCTAssertEqual(fetched.pageTitle, "Ordered Multi-Chunk")
+        XCTAssertNotNil(fetched.previewImageData)
+
+        // Deterministic delegateQueue ordering check:
+        // 1) Earlier chunks sleeping briefly must still assemble in exact FIFO order with no overlap.
+        let dummySession = URLSession(configuration: .ephemeral)
+        defer { dummySession.invalidateAndCancel() }
+        let orderedURL = try XCTUnwrap(URL(string: "https://serial.example.com/ordered"))
+        let orderedTask = dummySession.dataTask(with: URLRequest(url: orderedURL))
+        let parts = (0..<6).map { Data("chunk-\($0)|".utf8) }
+        let concurrency = ConcurrencyTracker()
+        let orderedOutcome: LinkMetadataFetcher.DownloadOutcome = await withCheckedContinuation { continuation in
+            let registered = fetcher.redirectDelegate.register(
+                task: orderedTask,
+                originalURL: orderedURL,
+                maxBytes: 4096,
+                stopAtEndHead: false,
+                continuation: continuation
+            )
+            XCTAssertTrue(registered)
+            for (idx, part) in parts.enumerated() {
+                fetcher.delegateQueue.addOperation {
+                    concurrency.enter(host: "ordered")
+                    defer { concurrency.leave() }
+                    if idx == 0 {
+                        Thread.sleep(forTimeInterval: 0.02)
+                    }
+                    fetcher.redirectDelegate.urlSession(dummySession, dataTask: orderedTask, didReceive: part)
+                }
+            }
+            fetcher.delegateQueue.addOperation {
+                concurrency.enter(host: "ordered")
+                defer { concurrency.leave() }
+                let metrics = MockTaskMetrics(remoteAddress: "93.184.216.34")
+                fetcher.redirectDelegate.urlSession(dummySession, task: orderedTask, didFinishCollecting: metrics)
+            }
+            fetcher.delegateQueue.addOperation {
+                concurrency.enter(host: "ordered")
+                defer { concurrency.leave() }
+                fetcher.redirectDelegate.urlSession(dummySession, task: orderedTask, didCompleteWithError: nil)
+            }
+        }
+        let orderedPayload = try XCTUnwrap(orderedOutcome.payload)
+        XCTAssertEqual(orderedPayload.data, parts.reduce(Data(), +))
+        XCTAssertEqual(concurrency.maxConcurrent, 1)
+
+        // 2) Slow didFinishCollecting with a private IP must run before didCompleteWithError
+        // so the task is rejected rather than resolving .success on a concurrent queue.
+        let rebindURL = try XCTUnwrap(URL(string: "https://serial.example.com/rebind"))
+        let rebindTask = dummySession.dataTask(with: URLRequest(url: rebindURL))
+        let rebindOutcome: LinkMetadataFetcher.DownloadOutcome = await withCheckedContinuation { continuation in
+            let registered = fetcher.redirectDelegate.register(
+                task: rebindTask,
+                originalURL: rebindURL,
+                maxBytes: 4096,
+                stopAtEndHead: false,
+                continuation: continuation
+            )
+            XCTAssertTrue(registered)
+            fetcher.delegateQueue.addOperation {
+                fetcher.redirectDelegate.urlSession(
+                    dummySession,
+                    dataTask: rebindTask,
+                    didReceive: Data("<html><head><title>Secret</title></head></html>".utf8)
+                )
+            }
+            fetcher.delegateQueue.addOperation {
+                Thread.sleep(forTimeInterval: 0.02)
+                let metrics = MockTaskMetrics(remoteAddress: "127.0.0.1")
+                fetcher.redirectDelegate.urlSession(dummySession, task: rebindTask, didFinishCollecting: metrics)
+            }
+            fetcher.delegateQueue.addOperation {
+                fetcher.redirectDelegate.urlSession(dummySession, task: rebindTask, didCompleteWithError: nil)
+            }
+        }
+        if case .rejected = rebindOutcome {
+            // Expected: didFinishCollecting marked the transfer rejected before didCompleteWithError ran.
+        } else {
+            XCTFail("Expected .rejected when didFinishCollecting reports private remoteAddress, got \(rebindOutcome)")
+        }
+    }
+
+    func testIncrementalEndHeadScannerHandlesRawBlocksSplitTagsAndLinearScan() async throws {
+        func scan(html: String, chunkSize: Int) -> (found: Bool, bytesScanned: Int) {
+            let data = Data(html.utf8)
+            var scanner = SafeRedirectDelegate.EndHeadScanner()
+            var offset = 0
+            while offset < data.count {
+                let end = min(offset + chunkSize, data.count)
+                if scanner.consume(data.subdata(in: offset..<end)) {
+                    return (true, scanner.bytesScanned)
+                }
+                offset = end
+            }
+            return (scanner.isFound, scanner.bytesScanned)
+        }
+
+        let matchingCases: [(name: String, html: String)] = [
+            ("simple", "<html><head><title>A</title></head><body>x</body></html>"),
+            ("uppercase with whitespace", "<html><head></HEAD \t\r\n><body>x</body>"),
+            ("script raw block", #"<html><head><script>const s = "</head>";</script><title>OK</title></head><body></body>"#),
+            ("script open tag quoted gt", #"<html><head><script type="text/javascript" data-x=">">var a = "</head>";</script></head>"#),
+            ("style raw block", "<html><head><style>/* </head> */ body { content: '</head>'; }</style></head>"),
+            ("style open tag single-quoted gt", "<html><head><style data-a='>'></head></style></head>"),
+            ("comment raw block", "<html><head><!-- </head> --><title>OK</title></head>"),
+            ("empty comment and extra dashes", "<html><head><!----><!-- ---></head>"),
+            ("non-matching prefixes before real close", "<html><head></header><scriptx><stylesheet></head>"),
+            ("adjacent lt restarts", "<html><head></head</head>"),
+            ("whitespace then lt restart", "<html><head></head   </head>"),
+            ("comment prefix then script", "<html><head><!-<script></head></script></head>"),
+            ("double lt before script close", "<html><head><script><</script></head>"),
+            ("partial script close before real close", "<html><head><script></scrip</script></head>"),
+            ("script close with whitespace", "<html><head><script></head></SCRIPT \n></head>"),
+            ("self-closing-like script opens raw block", "<html><head><script/></head></script></head>"),
+            ("comment inside script does not swallow close", "<html><head><script><!--</script></head>"),
+            ("script inside comment does not open raw block", "<html><head><!-- <script> --></head>")
+        ]
+
+        for testCase in matchingCases {
+            let full = scan(html: testCase.html, chunkSize: testCase.html.utf8.count)
+            let byteByByte = scan(html: testCase.html, chunkSize: 1)
+            let threeByte = scan(html: testCase.html, chunkSize: 3)
+            XCTAssertTrue(full.found, "Expected match (full) for \(testCase.name)")
+            XCTAssertTrue(byteByByte.found, "Expected match (1-byte chunks) for \(testCase.name)")
+            XCTAssertTrue(threeByte.found, "Expected match (3-byte chunks) for \(testCase.name)")
+            XCTAssertEqual(byteByByte.bytesScanned, full.bytesScanned, "Scan byte count differed for \(testCase.name)")
+            XCTAssertEqual(threeByte.bytesScanned, full.bytesScanned, "3-byte scan count differed for \(testCase.name)")
+            XCTAssertLessThanOrEqual(byteByByte.bytesScanned, testCase.html.utf8.count)
+        }
+
+        let nonMatchingCases: [(name: String, html: String)] = [
+            ("only fake inside script", "<html><head><script></head></script>"),
+            ("only fake inside style", "<html><head><style></head></style>"),
+            ("only fake inside comment", "<html><head><!-- </head> -->"),
+            ("unterminated comment", "<html><head><!-- </head>"),
+            ("short comment opener not closed", "<html><head><!--></head>"),
+            ("short comment opener three dashes", "<html><head><!---></head>"),
+            ("unterminated script", "<html><head><script></head>"),
+            ("unterminated script open tag quote", #"<html><head><script data-x="></head>"#),
+            ("mismatched style close inside script", "<html><head><script></style></head>"),
+            ("closing header tag only", "<html><head></header>")
+        ]
+
+        for testCase in nonMatchingCases {
+            XCTAssertFalse(scan(html: testCase.html, chunkSize: testCase.html.utf8.count).found, "Unexpected match (full) for \(testCase.name)")
+            XCTAssertFalse(scan(html: testCase.html, chunkSize: 1).found, "Unexpected match (1-byte chunks) for \(testCase.name)")
+            XCTAssertFalse(scan(html: testCase.html, chunkSize: 3).found, "Unexpected match (3-byte chunks) for \(testCase.name)")
+        }
+
+        // Linear scanning with many repeated </head> chunks inside <script> before final </head>.
+        var scanner = SafeRedirectDelegate.EndHeadScanner()
+        let openChunk = Data("<html><head><script>".utf8)
+        let fakeChunk = Data("const fake = \"</head>\"; // padding 0123456789abcdef\n".utf8)
+        let closePrefix = Data("</script><title>Linear Head</title></head>".utf8)
+        let trailingBody = Data("<body>ignored body</body></html>".utf8)
+        let finalChunk = closePrefix + trailingBody
+
+        XCTAssertFalse(scanner.consume(openChunk))
+        let repeatCount = 2_000
+        for _ in 0..<repeatCount {
+            XCTAssertFalse(scanner.consume(fakeChunk))
+        }
+        XCTAssertTrue(scanner.consume(finalChunk))
+        let expectedScannedBytes = openChunk.count + repeatCount * fakeChunk.count + closePrefix.count
+        XCTAssertEqual(scanner.bytesScanned, expectedScannedBytes)
+
+        // End-to-end streaming check through LinkMetadataFetcher with repeated fake </head> chunks.
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockLinkURLProtocol.self]
+        var streamedChunks: [Data] = [openChunk]
+        streamedChunks.append(contentsOf: Array(repeating: fakeChunk, count: 500))
+        streamedChunks.append(Data("</script><title>Streamed Linear</title></he".utf8))
+        streamedChunks.append(Data("ad><body>body</body></html>".utf8))
+
+        MockLinkURLProtocol.setHandler { request in
+            if request.url?.absoluteString == "https://linear-head.example.com/page" {
+                return .response(statusCode: 200, mimeType: "text/html", chunks: streamedChunks)
+            }
+            return .response(statusCode: 404, mimeType: "text/plain", chunks: [])
+        }
+        defer { MockLinkURLProtocol.setHandler(nil) }
+
+        let fetcher = LinkMetadataFetcher(
+            configuration: config,
+            resolveHostAddresses: { _ in ["93.184.216.34"] }
+        )
+        let clock = ContinuousClock()
+        var fetched: LinkMetadataResult?
+        let elapsed = await clock.measure {
+            fetched = await fetcher.fetchMetadata(for: "https://linear-head.example.com/page")
+        }
+        let result = try XCTUnwrap(fetched)
+        XCTAssertEqual(result.pageTitle, "Streamed Linear")
+        XCTAssertLessThan(elapsed, .seconds(3))
+    }
+
     func testNormalizeRasterImageRejectsPixelBombDimensionsAndMissingHeaderDimensions() {
         let bombPNG = makeCraftedHeaderPNG(width: 20_000, height: 20_000)
         XCTAssertLessThan(bombPNG.count, 1024)
@@ -719,7 +983,7 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
         let resolver = DNSSafetyResolver(resolveHostAddresses: { _ in ["93.184.216.34"] })
         let delegate = SafeRedirectDelegate(dnsResolver: resolver)
         let delegateQueue = OperationQueue()
-        delegateQueue.maxConcurrentOperationCount = 2
+        delegateQueue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: delegateQueue)
         defer { session.invalidateAndCancel() }
 

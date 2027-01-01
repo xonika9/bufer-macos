@@ -54,6 +54,10 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
     let redirectDelegate: SafeRedirectDelegate
     let dnsResolver: DNSSafetyResolver
 
+    var delegateQueue: OperationQueue {
+        session.delegateQueue
+    }
+
     init(
         configuration: URLSessionConfiguration? = nil,
         resolveHostAddresses: @escaping @Sendable (String) -> [String] = LinkMetadataFetcher.systemResolveHostAddresses,
@@ -74,7 +78,9 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         let delegateQueue = OperationQueue()
         delegateQueue.name = "dev.gotacat.Bufer.link-metadata.delegate"
         delegateQueue.qualityOfService = .utility
-        delegateQueue.maxConcurrentOperationCount = 4
+        // URLSession requires a serial delegate queue so chunk delivery, metrics collection,
+        // and completion callbacks run strictly in order without racing each other.
+        delegateQueue.maxConcurrentOperationCount = 1
         self.session = URLSession(configuration: resolvedConfig, delegate: delegate, delegateQueue: delegateQueue)
     }
 
@@ -603,8 +609,12 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         if bytes[0] == 0x20 && bytes[1] == 0x01 && (bytes[2] & 0xFE) == 0x00 {
             return false
         }
-        // Documentation 2001:db8::/32
+        // Documentation 2001:db8::/32 (RFC 3849)
         if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8 {
+            return false
+        }
+        // Documentation 3fff::/20 (RFC 9637)
+        if bytes[0] == 0x3F && bytes[1] == 0xFF && (bytes[2] & 0xF0) == 0x00 {
             return false
         }
         // 6to4 2002::/16 (can embed private IPv4 targets)
@@ -1070,6 +1080,7 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         var mimeType: String?
         var textEncodingName: String?
         var data = Data()
+        var endHeadScanner = EndHeadScanner()
         var finishedEarly = false
         var rejected = false
         /// Set together with `rejected` when the failure may resolve on a later attempt.
@@ -1316,15 +1327,11 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
                     transfer.finishedEarly = true
                     return true
                 }
-                let scanStart = max(0, transfer.data.count - 8)
-                if chunk.count <= remaining {
-                    transfer.data.append(chunk)
-                } else {
-                    transfer.data.append(chunk.prefix(remaining))
-                }
-                let hasCandidateEndHead = Self.containsEndHeadMarker(in: transfer.data, from: scanStart)
-                let hitEndHead = hasCandidateEndHead && Self.containsClosingHeadOutsideRawBlocks(in: transfer.data)
-                if hitEndHead || transfer.data.count >= transfer.maxBytes {
+                let acceptedChunk = chunk.count <= remaining ? chunk : chunk.prefix(remaining)
+                transfer.data.append(acceptedChunk)
+                let reachedLimit = transfer.data.count >= transfer.maxBytes
+                let hitEndHead = !reachedLimit && transfer.endHeadScanner.consume(acceptedChunk)
+                if hitEndHead || reachedLimit {
                     transfer.finishedEarly = true
                     return true
                 }
@@ -1437,178 +1444,229 @@ final class SafeRedirectDelegate: NSObject, URLSessionDataDelegate, @unchecked S
         }
     }
 
-    private static let endHeadPrefixASCIIBytes = Array("</head".utf8)
-    private static let scriptTagASCIIBytes = Array("script".utf8)
-    private static let styleTagASCIIBytes = Array("style".utf8)
+    struct EndHeadScanner: Sendable {
+        private enum RawTag: Equatable, Sendable {
+            case script
+            case style
 
-    private static func containsEndHeadMarker(in data: Data, from startOffset: Int) -> Bool {
-        let target = Self.endHeadPrefixASCIIBytes
-        let count = data.count
-        guard count >= target.count else { return false }
-        let start = max(0, min(startOffset, count - target.count))
-        return data.withUnsafeBytes { raw in
-            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
-            let limit = count - target.count
-            var i = start
-            while i <= limit {
-                if bytes[i] == UInt8(ascii: "<") && bytes[i + 1] == UInt8(ascii: "/") {
-                    if matchesASCIILowercase(target, in: bytes, at: i, count: count) {
-                        return true
-                    }
+            var nameBytes: [UInt8] {
+                switch self {
+                case .script: Self.scriptBytes
+                case .style: Self.styleBytes
                 }
-                i += 1
             }
-            return false
-        }
-    }
 
-    private static func containsClosingHeadOutsideRawBlocks(in data: Data) -> Bool {
-        let count = data.count
-        guard count >= 7 else { return false }
-        return data.withUnsafeBytes { raw in
-            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
-            var i = 0
-            while i < count {
-                guard bytes[i] == UInt8(ascii: "<") else {
-                    i += 1
-                    continue
+            var closingBytes: [UInt8] {
+                switch self {
+                case .script: Self.closingScriptBytes
+                case .style: Self.closingStyleBytes
                 }
-                if i + 3 < count,
-                   bytes[i + 1] == UInt8(ascii: "!"),
-                   bytes[i + 2] == UInt8(ascii: "-"),
-                   bytes[i + 3] == UInt8(ascii: "-") {
-                    i += 4
-                    var closed = false
-                    while i + 2 < count {
-                        if bytes[i] == UInt8(ascii: "-"),
-                           bytes[i + 1] == UInt8(ascii: "-"),
-                           bytes[i + 2] == UInt8(ascii: ">") {
-                            i += 3
-                            closed = true
-                            break
+            }
+
+            private static let scriptBytes = Array("script".utf8)
+            private static let styleBytes = Array("style".utf8)
+            private static let closingScriptBytes = Array("</script".utf8)
+            private static let closingStyleBytes = Array("</style".utf8)
+        }
+
+        private enum State: Equatable, Sendable {
+            case normal
+            case tagStart
+            case commentOpen(matched: Int)
+            case inComment(dashes: Int)
+            case endHeadName(matched: Int)
+            case endHeadAfterName
+            case rawTagStartS
+            case rawTagName(tag: RawTag, matched: Int)
+            case rawTagAfterName(tag: RawTag)
+            case inRawOpenTag(tag: RawTag, quote: UInt8)
+            case inRawBody(tag: RawTag, matched: Int)
+            case inRawBodyClosingAfterName(tag: RawTag)
+            case found
+        }
+
+        private static let endHeadNameBytes = Array("head".utf8)
+
+        private var state: State = .normal
+        private(set) var bytesScanned: Int = 0
+
+        var isFound: Bool {
+            state == .found
+        }
+
+        @discardableResult
+        mutating func consume(_ data: Data) -> Bool {
+            if state == .found {
+                return true
+            }
+            guard !data.isEmpty else {
+                return false
+            }
+            return data.withUnsafeBytes { raw in
+                guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else {
+                    return false
+                }
+                let count = raw.count
+                var index = 0
+                while index < count {
+                    let byte = bytes[index]
+                    index += 1
+
+                    switch state {
+                    case .normal:
+                        if byte == UInt8(ascii: "<") {
+                            state = .tagStart
                         }
-                        i += 1
-                    }
-                    if !closed { return false }
-                    continue
-                }
 
-                if i + 6 < count,
-                   matchesASCIILowercase(endHeadPrefixASCIIBytes, in: bytes, at: i, count: count) {
-                    var cursor = i + endHeadPrefixASCIIBytes.count
-                    while cursor < count && isASCIIWhitespace(bytes[cursor]) {
-                        cursor += 1
-                    }
-                    if cursor < count && bytes[cursor] == UInt8(ascii: ">") {
+                    case .tagStart:
+                        switch byte {
+                        case UInt8(ascii: "!"):
+                            state = .commentOpen(matched: 1)
+                        case UInt8(ascii: "/"):
+                            state = .endHeadName(matched: 0)
+                        case UInt8(ascii: "s"), UInt8(ascii: "S"):
+                            state = .rawTagStartS
+                        case UInt8(ascii: "<"):
+                            state = .tagStart
+                        default:
+                            state = .normal
+                        }
+
+                    case let .commentOpen(matched):
+                        if byte == UInt8(ascii: "-") {
+                            state = matched == 1 ? .commentOpen(matched: 2) : .inComment(dashes: 0)
+                        } else if byte == UInt8(ascii: "<") {
+                            state = .tagStart
+                        } else {
+                            state = .normal
+                        }
+
+                    case let .inComment(dashes):
+                        if byte == UInt8(ascii: "-") {
+                            if dashes < 2 {
+                                state = .inComment(dashes: dashes + 1)
+                            }
+                        } else if byte == UInt8(ascii: ">"), dashes == 2 {
+                            state = .normal
+                        } else if dashes != 0 {
+                            state = .inComment(dashes: 0)
+                        }
+
+                    case let .endHeadName(matched):
+                        if Self.asciiLowercased(byte) == Self.endHeadNameBytes[matched] {
+                            state = matched == 3 ? .endHeadAfterName : .endHeadName(matched: matched + 1)
+                        } else if byte == UInt8(ascii: "<") {
+                            state = .tagStart
+                        } else {
+                            state = .normal
+                        }
+
+                    case .endHeadAfterName:
+                        if byte == UInt8(ascii: ">") {
+                            state = .found
+                            bytesScanned += index
+                            return true
+                        } else if Self.isASCIIWhitespace(byte) {
+                            break
+                        } else if byte == UInt8(ascii: "<") {
+                            state = .tagStart
+                        } else {
+                            state = .normal
+                        }
+
+                    case .rawTagStartS:
+                        switch Self.asciiLowercased(byte) {
+                        case UInt8(ascii: "c"):
+                            state = .rawTagName(tag: .script, matched: 2)
+                        case UInt8(ascii: "t"):
+                            state = .rawTagName(tag: .style, matched: 2)
+                        case UInt8(ascii: "<"):
+                            state = .tagStart
+                        default:
+                            state = .normal
+                        }
+
+                    case let .rawTagName(tag, matched):
+                        let nameBytes = tag.nameBytes
+                        if Self.asciiLowercased(byte) == nameBytes[matched] {
+                            let next = matched + 1
+                            state = next == nameBytes.count
+                                ? .rawTagAfterName(tag: tag)
+                                : .rawTagName(tag: tag, matched: next)
+                        } else if byte == UInt8(ascii: "<") {
+                            state = .tagStart
+                        } else {
+                            state = .normal
+                        }
+
+                    case let .rawTagAfterName(tag):
+                        if byte == UInt8(ascii: ">") {
+                            state = .inRawBody(tag: tag, matched: 0)
+                        } else if Self.isASCIIWhitespace(byte) || byte == UInt8(ascii: "/") {
+                            state = .inRawOpenTag(tag: tag, quote: 0)
+                        } else if byte == UInt8(ascii: "<") {
+                            state = .tagStart
+                        } else {
+                            state = .normal
+                        }
+
+                    case let .inRawOpenTag(tag, quote):
+                        if quote != 0 {
+                            if byte == quote {
+                                state = .inRawOpenTag(tag: tag, quote: 0)
+                            }
+                        } else if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "'") {
+                            state = .inRawOpenTag(tag: tag, quote: byte)
+                        } else if byte == UInt8(ascii: ">") {
+                            state = .inRawBody(tag: tag, matched: 0)
+                        }
+
+                    case let .inRawBody(tag, matched):
+                        let closingBytes = tag.closingBytes
+                        if matched == 0 {
+                            if byte == UInt8(ascii: "<") {
+                                state = .inRawBody(tag: tag, matched: 1)
+                            }
+                        } else if Self.asciiLowercased(byte) == closingBytes[matched] {
+                            let next = matched + 1
+                            state = next == closingBytes.count
+                                ? .inRawBodyClosingAfterName(tag: tag)
+                                : .inRawBody(tag: tag, matched: next)
+                        } else if byte == UInt8(ascii: "<") {
+                            state = .inRawBody(tag: tag, matched: 1)
+                        } else {
+                            state = .inRawBody(tag: tag, matched: 0)
+                        }
+
+                    case let .inRawBodyClosingAfterName(tag):
+                        if byte == UInt8(ascii: ">") {
+                            state = .normal
+                        } else if Self.isASCIIWhitespace(byte) {
+                            break
+                        } else if byte == UInt8(ascii: "<") {
+                            state = .inRawBody(tag: tag, matched: 1)
+                        } else {
+                            state = .inRawBody(tag: tag, matched: 0)
+                        }
+
+                    case .found:
+                        bytesScanned += index
                         return true
                     }
                 }
-
-                if let rawTag = matchedRawTagASCII(in: bytes, at: i, count: count) {
-                    guard let openEnd = findTagEndASCII(in: bytes, from: i + 1 + rawTag.count, count: count) else {
-                        return false
-                    }
-                    guard let closeEnd = findClosingTagEndASCII(rawTag, in: bytes, from: openEnd + 1, count: count) else {
-                        return false
-                    }
-                    i = closeEnd + 1
-                    continue
-                }
-
-                i += 1
-            }
-            return false
-        }
-    }
-
-    private static func matchedRawTagASCII(
-        in bytes: UnsafePointer<UInt8>,
-        at ltIndex: Int,
-        count: Int
-    ) -> [UInt8]? {
-        let nameStart = ltIndex + 1
-        for tag in [scriptTagASCIIBytes, styleTagASCIIBytes] {
-            guard matchesASCIILowercase(tag, in: bytes, at: nameStart, count: count) else {
-                continue
-            }
-            let afterName = nameStart + tag.count
-            if afterName >= count {
-                return tag
-            }
-            let next = bytes[afterName]
-            if isASCIIWhitespace(next) || next == UInt8(ascii: ">") || next == UInt8(ascii: "/") {
-                return tag
-            }
-        }
-        return nil
-    }
-
-    private static func findTagEndASCII(
-        in bytes: UnsafePointer<UInt8>,
-        from start: Int,
-        count: Int
-    ) -> Int? {
-        var i = start
-        var quote: UInt8 = 0
-        while i < count {
-            let b = bytes[i]
-            if quote != 0 {
-                if b == quote { quote = 0 }
-            } else if b == UInt8(ascii: "\"") || b == UInt8(ascii: "'") {
-                quote = b
-            } else if b == UInt8(ascii: ">") {
-                return i
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func findClosingTagEndASCII(
-        _ tag: [UInt8],
-        in bytes: UnsafePointer<UInt8>,
-        from start: Int,
-        count: Int
-    ) -> Int? {
-        let minLen = 2 + tag.count + 1
-        guard start + minLen <= count else { return nil }
-        var i = start
-        let limit = count - minLen
-        while i <= limit {
-            if bytes[i] == UInt8(ascii: "<"),
-               bytes[i + 1] == UInt8(ascii: "/"),
-               matchesASCIILowercase(tag, in: bytes, at: i + 2, count: count) {
-                var cursor = i + 2 + tag.count
-                while cursor < count && isASCIIWhitespace(bytes[cursor]) {
-                    cursor += 1
-                }
-                if cursor < count && bytes[cursor] == UInt8(ascii: ">") {
-                    return cursor
-                }
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func matchesASCIILowercase(
-        _ target: [UInt8],
-        in bytes: UnsafePointer<UInt8>,
-        at offset: Int,
-        count: Int
-    ) -> Bool {
-        guard offset + target.count <= count else { return false }
-        for j in 0..<target.count {
-            let byte = bytes[offset + j]
-            let lowered = (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z")) ? (byte + 32) : byte
-            if lowered != target[j] {
+                bytesScanned += index
                 return false
             }
         }
-        return true
-    }
 
-    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
-        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C
+        @inline(__always)
+        private static func asciiLowercased(_ byte: UInt8) -> UInt8 {
+            (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z")) ? (byte + 32) : byte
+        }
+
+        @inline(__always)
+        private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+            byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C
+        }
     }
 }
