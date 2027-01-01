@@ -30,11 +30,19 @@ public enum HTMLEntityDecoder {
         guard lowered.hasPrefix("#") else {
             return namedEntities[lowered]
         }
-        let digits = lowered.dropFirst()
-        let codePoint = digits.hasPrefix("x")
-            ? UInt32(digits.dropFirst(), radix: 16)
-            : UInt32(digits, radix: 10)
-        guard let codePoint, codePoint > 0, let scalar = Unicode.Scalar(codePoint) else {
+        let body = lowered.dropFirst()
+        let isHex = body.hasPrefix("x")
+        let digits = isHex ? body.dropFirst() : body
+        guard !digits.isEmpty else {
+            return nil
+        }
+        let hasValidDigits = isHex
+            ? digits.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+            : digits.utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
+        guard hasValidDigits,
+              let codePoint = UInt32(digits, radix: isHex ? 16 : 10),
+              codePoint > 0,
+              let scalar = Unicode.Scalar(codePoint) else {
             return nil
         }
         return String(scalar)

@@ -820,4 +820,81 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: html)))
         XCTAssertEqual(result.plainText, "«A» · 2×3 & «B» A&#0;&#xD800;")
     }
+
+    func testColorHueRoundingNeverEmits360() throws {
+        let sample1 = try XCTUnwrap(ColorParser.parse("rgb(120, 50, 75)"))
+        XCTAssertTrue(sample1.oklchString.hasSuffix(" 0)"), "Expected OKLCH hue 0, got \(sample1.oklchString)")
+
+        let sample2 = try XCTUnwrap(ColorParser.parse("rgb(125, 45, 75)"))
+        XCTAssertTrue(sample2.oklchString.hasSuffix(" 0)"), "Expected OKLCH hue 0, got \(sample2.oklchString)")
+
+        let nearRed = try XCTUnwrap(ColorParser.parse("hsl(359.98, 100%, 50%)"))
+        XCTAssertEqual(nearRed.hslString, "hsl(0, 100%, 50%)")
+        XCTAssertEqual(ColorParser.formatHue(359.98, maxFractionDigits: 1), "0")
+        XCTAssertEqual(ColorParser.formatHue(360.0, maxFractionDigits: 1), "0")
+        XCTAssertEqual(ColorParser.formatHue(359.94, maxFractionDigits: 1), "359.9")
+    }
+
+    func testColorParserRejectsHexFloatsAndNonCSSNumbersWhileAllowingScientificNotation() throws {
+        for invalid in [
+            "rgb(0xff, 0x0, 0x80)",
+            "hsl(0x78deg, 100%, 50%)",
+            "oklch(0x1p-1 0.1 120)",
+            "rgb(0X10, 0, 0)",
+            "rgb(nan, 0, 0)",
+            "rgb(inf, 0, 0)",
+            "rgb(1_00, 0, 0)",
+            "rgb(1., 0, 0)",
+            "hsl(0x1p4, 100%, 50%)",
+            "oklch(0.5 0x1p-2 120)"
+        ] {
+            XCTAssertNil(ColorParser.parse(invalid), "Expected rejection for '\(invalid)'")
+        }
+
+        let sciRGB = try XCTUnwrap(ColorParser.parse("rgb(1e2, 50, 25)"))
+        XCTAssertEqual(sciRGB.rgbString, "rgb(100, 50, 25)")
+
+        let sciOKLCH = try XCTUnwrap(ColorParser.parse("oklch(5e-1 0.1 1.2e2)"))
+        XCTAssertEqual(sciOKLCH.alpha, 1, accuracy: 0.0001)
+        let expectedOKLCH = ColorParser.oklchToRGB(lightness: 0.5, chroma: 0.1, hue: 120)
+        XCTAssertEqual(sciOKLCH.red, expectedOKLCH.red, accuracy: 0.0001)
+        XCTAssertEqual(sciOKLCH.green, expectedOKLCH.green, accuracy: 0.0001)
+        XCTAssertEqual(sciOKLCH.blue, expectedOKLCH.blue, accuracy: 0.0001)
+    }
+
+    func testHTMLRawTextTagsAreNeverSelfClosing() throws {
+        let scriptHTML = Data("<script src=https://example.com/>alert(1)</script><p>Safe</p>".utf8)
+        let scriptResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: scriptHTML)))
+        XCTAssertEqual(scriptResult.plainText, "Safe")
+
+        let styleHTML = Data("<style id=x/>body{color:red}</style><p>Safe</p>".utf8)
+        let styleResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: styleHTML)))
+        XCTAssertEqual(styleResult.plainText, "Safe")
+    }
+
+    func testRTFExtractorDropsEmbeddedNULs() throws {
+        let rtf = Data("{\\rtf1\\ansi A\\u0?B\\'00C}".utf8)
+        let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: rtf)))
+        XCTAssertEqual(result.plainText, "ABC")
+        XCTAssertFalse(result.plainText?.unicodeScalars.contains("\0") ?? true)
+
+        var rawBytes = Array("{\\rtf1\\ansi X".utf8)
+        rawBytes.append(0x00)
+        rawBytes.append(contentsOf: "Y}".utf8)
+        let rawResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: Data(rawBytes))))
+        XCTAssertEqual(rawResult.plainText, "XY")
+        XCTAssertFalse(rawResult.plainText?.unicodeScalars.contains("\0") ?? true)
+    }
+
+    func testHTMLEntityDecoderRejectsSignedNumericEntities() {
+        XCTAssertNil(HTMLEntityDecoder.resolve("#+65"))
+        XCTAssertNil(HTMLEntityDecoder.resolve("#x+41"))
+        XCTAssertNil(HTMLEntityDecoder.resolve("#-65"))
+        XCTAssertEqual(HTMLEntityDecoder.resolve("#65"), "A")
+        XCTAssertEqual(HTMLEntityDecoder.resolve("#x41"), "A")
+
+        let html = Data("<p>&#+65; &#x+41; &#-65; &#65; &#x41;</p>".utf8)
+        let result = ContentClassifier.classify(PasteboardSnapshot(htmlData: html))
+        XCTAssertEqual(result?.plainText, "&#+65; &#x+41; &#-65; A A")
+    }
 }

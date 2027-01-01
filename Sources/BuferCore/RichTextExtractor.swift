@@ -163,7 +163,6 @@ enum RichTextExtractor {
                 let tagName = String(scalars[nameStart..<scan]).lowercased()
 
                 var quote: UnicodeScalar?
-                var lastNonWhitespace: UnicodeScalar?
                 while scan < end {
                     let ch = scalars[scan]
                     if let activeQuote = quote {
@@ -175,15 +174,12 @@ enum RichTextExtractor {
                     } else if ch == ">" {
                         scan = scalars.index(after: scan)
                         break
-                    } else if ch != " " && ch != "\t" && ch != "\r" && ch != "\n" {
-                        lastNonWhitespace = ch
                     }
                     scan = scalars.index(after: scan)
                 }
                 idx = scan
 
-                let isSelfClosing = lastNonWhitespace == "/"
-                if !isClosing && !isSelfClosing && skippedTags.contains(tagName) {
+                if !isClosing && skippedTags.contains(tagName) {
                     idx = advancePastClosingTag(named: tagName, in: scalars, from: idx)
                     continue
                 }
@@ -432,6 +428,9 @@ private struct RTFPlainTextParser {
             return
         }
         pendingHighSurrogate = nil
+        guard byte != 0 else {
+            return
+        }
         if byte >= 0x80 {
             pendingEncodedBytes.append(byte)
         } else {
@@ -489,7 +488,10 @@ private struct RTFPlainTextParser {
             return
         }
         if !skip {
-            pendingEncodedBytes.append((high << 4) | low)
+            let value = (high << 4) | low
+            if value != 0 {
+                pendingEncodedBytes.append(value)
+            }
         }
         index += 2
     }
@@ -594,7 +596,7 @@ private struct RTFPlainTextParser {
             if let scalar = UnicodeScalar(scalarValue) {
                 output.append(Character(scalar))
             }
-        } else if let scalar = UnicodeScalar(codeUnit) {
+        } else if codeUnit > 0, let scalar = UnicodeScalar(codeUnit) {
             output.append(Character(scalar))
         }
     }

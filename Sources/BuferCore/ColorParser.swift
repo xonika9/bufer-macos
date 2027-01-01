@@ -81,7 +81,7 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
 
     public var hslString: String {
         let hsl = ColorParser.rgbToHSL(red: red, green: green, blue: blue)
-        let h = ColorParser.formatDecimal(hsl.hue, maxFractionDigits: 1)
+        let h = ColorParser.formatHue(hsl.hue, maxFractionDigits: 1)
         let s = ColorParser.formatDecimal(hsl.saturation * 100, maxFractionDigits: 1)
         let l = ColorParser.formatDecimal(hsl.lightness * 100, maxFractionDigits: 1)
         if isOpaque {
@@ -94,7 +94,7 @@ public struct ColorPayload: Codable, Sendable, Equatable, Hashable {
         let oklch = ColorParser.rgbToOKLCH(red: red, green: green, blue: blue)
         let l = ColorParser.formatDecimal(oklch.lightness * 100, maxFractionDigits: 1)
         let c = ColorParser.formatDecimal(oklch.chroma, maxFractionDigits: 3)
-        let h = ColorParser.formatDecimal(oklch.hue, maxFractionDigits: 1)
+        let h = ColorParser.formatHue(oklch.hue, maxFractionDigits: 1)
         if isOpaque {
             return "oklch(\(l)% \(c) \(h))"
         }
@@ -255,7 +255,7 @@ public enum ColorParser {
             }
             return fraction * 0.4
         }
-        guard let value = Double(trimmed), value.isFinite, value >= 0, value <= 0.5 else {
+        guard let value = parseCSSNumber(trimmed), value >= 0, value <= 0.5 else {
             return nil
         }
         return value
@@ -268,15 +268,15 @@ public enum ColorParser {
         }
         let rawDegrees: Double?
         if trimmed.hasSuffix("deg") {
-            rawDegrees = Double(trimmed.dropLast(3))
+            rawDegrees = parseCSSNumber(trimmed.dropLast(3))
         } else if trimmed.hasSuffix("grad") {
-            rawDegrees = Double(trimmed.dropLast(4)).map { $0 * 0.9 }
+            rawDegrees = parseCSSNumber(trimmed.dropLast(4)).map { $0 * 0.9 }
         } else if trimmed.hasSuffix("rad") {
-            rawDegrees = Double(trimmed.dropLast(3)).map { $0 * 180.0 / .pi }
+            rawDegrees = parseCSSNumber(trimmed.dropLast(3)).map { $0 * 180.0 / .pi }
         } else if trimmed.hasSuffix("turn") {
-            rawDegrees = Double(trimmed.dropLast(4)).map { $0 * 360.0 }
+            rawDegrees = parseCSSNumber(trimmed.dropLast(4)).map { $0 * 360.0 }
         } else {
-            rawDegrees = Double(trimmed)
+            rawDegrees = parseCSSNumber(trimmed)
         }
         guard let degrees = rawDegrees, degrees.isFinite else {
             return nil
@@ -340,7 +340,7 @@ public enum ColorParser {
         if trimmed.hasSuffix("%") {
             return parsePercentage(trimmed)
         }
-        guard let value = Double(trimmed), value.isFinite, (0...255).contains(value) else {
+        guard let value = parseCSSNumber(trimmed), (0...255).contains(value) else {
             return nil
         }
         return value / 255
@@ -349,8 +349,7 @@ public enum ColorParser {
     private static func parsePercentage(_ token: String) -> Double? {
         let trimmed = token.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasSuffix("%"),
-              let value = Double(trimmed.dropLast()),
-              value.isFinite,
+              let value = parseCSSNumber(trimmed.dropLast()),
               (0...100).contains(value) else {
             return nil
         }
@@ -362,10 +361,70 @@ public enum ColorParser {
         if trimmed.hasSuffix("%") {
             return parsePercentage(trimmed)
         }
-        guard let value = Double(trimmed), value.isFinite, (0...1).contains(value) else {
+        guard let value = parseCSSNumber(trimmed), (0...1).contains(value) else {
             return nil
         }
         return value
+    }
+
+    /// Strict CSS decimal `<number>` parser (rejects `0x` hex/hex-float, `nan`, `inf`, and `_`).
+    private static func parseCSSNumber<S: StringProtocol>(_ token: S) -> Double? {
+        let utf8 = token.utf8
+        guard !utf8.isEmpty else {
+            return nil
+        }
+
+        let end = utf8.endIndex
+        var index = utf8.startIndex
+        if utf8[index] == UInt8(ascii: "+") || utf8[index] == UInt8(ascii: "-") {
+            index = utf8.index(after: index)
+        }
+
+        let integerStart = index
+        while index < end, isASCIIDigit(utf8[index]) {
+            index = utf8.index(after: index)
+        }
+        let hasIntegerDigits = index > integerStart
+
+        var hasFractionDigits = false
+        if index < end, utf8[index] == UInt8(ascii: ".") {
+            index = utf8.index(after: index)
+            let fractionStart = index
+            while index < end, isASCIIDigit(utf8[index]) {
+                index = utf8.index(after: index)
+            }
+            guard index > fractionStart else {
+                return nil
+            }
+            hasFractionDigits = true
+        }
+
+        guard hasIntegerDigits || hasFractionDigits else {
+            return nil
+        }
+
+        if index < end, utf8[index] == UInt8(ascii: "e") || utf8[index] == UInt8(ascii: "E") {
+            index = utf8.index(after: index)
+            if index < end, utf8[index] == UInt8(ascii: "+") || utf8[index] == UInt8(ascii: "-") {
+                index = utf8.index(after: index)
+            }
+            let exponentStart = index
+            while index < end, isASCIIDigit(utf8[index]) {
+                index = utf8.index(after: index)
+            }
+            guard index > exponentStart else {
+                return nil
+            }
+        }
+
+        guard index == end, let value = Double(token), value.isFinite else {
+            return nil
+        }
+        return value
+    }
+
+    private static func isASCIIDigit(_ byte: UInt8) -> Bool {
+        byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")
     }
 
     // MARK: - Conversions & formatting
@@ -456,7 +515,8 @@ public enum ColorParser {
             return (lightness, 0, 0)
         }
         let degrees = atan2(bComponent, a) * 180.0 / .pi
-        let normalizedHue = degrees < 0 ? degrees + 360.0 : degrees
+        let wrappedHue = degrees < 0 ? degrees + 360.0 : degrees
+        let normalizedHue = wrappedHue >= 360.0 ? 0.0 : wrappedHue
         return (lightness, chroma, normalizedHue)
     }
 
@@ -497,6 +557,16 @@ public enum ColorParser {
         return clamped <= 0.0031308
             ? 12.92 * clamped
             : 1.055 * pow(clamped, 1.0 / 2.4) - 0.055
+    }
+
+    static func formatHue(_ value: Double, maxFractionDigits: Int) -> String {
+        guard value.isFinite else {
+            return "0"
+        }
+        let wrapped = ((value.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+            .truncatingRemainder(dividingBy: 360.0)
+        let text = formatDecimal(wrapped, maxFractionDigits: maxFractionDigits)
+        return text == "360" ? "0" : text
     }
 
     static func formatDecimal(_ value: Double, maxFractionDigits: Int) -> String {
