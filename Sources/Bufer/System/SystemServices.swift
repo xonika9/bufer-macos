@@ -216,8 +216,8 @@ final class SystemImageAnnotator: ImageAnnotating {
             return 0
         }
 
-        if (directoryStat.st_mode & 0o777) != 0o700 {
-            guard fchmod(directoryDescriptor, 0o700) == 0 else {
+        if (directoryStat.st_mode & 0o7777) != 0o700 {
+            guard BuferPrivateStorage.retryOnEINTR({ fchmod(directoryDescriptor, 0o700) }) == 0 else {
                 close(directoryDescriptor)
                 return 0
             }
@@ -238,19 +238,8 @@ final class SystemImageAnnotator: ImageAnnotating {
         var namesToUnlink: [String] = []
 
         while let entry = readdir(directoryStream) {
-            let nameLength = Int(entry.pointee.d_namlen)
-            guard nameLength > 0 else {
-                continue
-            }
-            let name: String = withUnsafeBytes(of: entry.pointee.d_name) { rawBuffer in
-                let slice = rawBuffer.prefix(min(nameLength, rawBuffer.count))
-                return String(decoding: slice, as: UTF8.self)
-            }
-            guard !name.isEmpty,
-                  name != ".",
-                  name != "..",
-                  !name.contains("/"),
-                  !name.utf8.contains(0) else {
+            guard let name = BuferPrivateStorage.directoryEntryName(entry.pointee),
+                  BuferPrivateStorage.isPlainFileName(name) else {
                 continue
             }
 

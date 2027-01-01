@@ -403,6 +403,29 @@ final class LoginItemControllerTests: XCTestCase {
         XCTAssertFalse(LoginItemError.applicationMustBeInstalled.errorDescription?.isEmpty ?? true)
         XCTAssertFalse(LoginItemError.foreignLaunchAgent.errorDescription?.isEmpty ?? true)
     }
+
+    func testPurgeAllPreviewsStripsSpecialModeBitsWhileRemovingFiles() throws {
+        let root = try makeTestDirectory(prefix: "BuferPreviewSpecialMode")
+        defer { removeTestDirectory(root) }
+
+        let previewDirectory = root.appendingPathComponent("bufer-preview", isDirectory: true)
+        try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
+        let previewFile = previewDirectory.appendingPathComponent("sample.png", isDirectory: false)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: previewFile)
+
+        XCTAssertEqual(chmod(previewDirectory.path, 0o2700), 0)
+        var beforeStat = stat()
+        XCTAssertEqual(lstat(previewDirectory.path, &beforeStat), 0)
+        XCTAssertEqual(beforeStat.st_mode & 0o7777, 0o2700)
+
+        let removed = SystemImageAnnotator.purgeAllPreviews(in: previewDirectory)
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previewFile.path))
+
+        var afterStat = stat()
+        XCTAssertEqual(lstat(previewDirectory.path, &afterStat), 0)
+        XCTAssertEqual(afterStat.st_mode & 0o7777, 0o700)
+    }
 }
 
 @MainActor

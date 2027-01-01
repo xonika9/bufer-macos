@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import XCTest
@@ -2834,6 +2835,141 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             )
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: orphanURL.path))
+    }
+
+    func testDirectoryEntryNameBoundsDecodingAndRejectsInvalidSlices() {
+        var normal = dirent()
+        let expected = "preview.png"
+        let bufferSize = MemoryLayout.size(ofValue: normal.d_name)
+        withUnsafeMutableBytes(of: &normal.d_name) { rawBuffer in
+            rawBuffer.initializeMemory(as: UInt8.self, repeating: UInt8(ascii: "X"))
+            for (index, byte) in expected.utf8.enumerated() {
+                rawBuffer[index] = byte
+            }
+        }
+        normal.d_namlen = UInt16(expected.utf8.count)
+        XCTAssertEqual(BuferPrivateStorage.directoryEntryName(normal), expected)
+
+        var utf8Entry = dirent()
+        let utf8Name = "файл-1.png"
+        withUnsafeMutableBytes(of: &utf8Entry.d_name) { rawBuffer in
+            rawBuffer.initializeMemory(as: UInt8.self, repeating: 0)
+            for (index, byte) in utf8Name.utf8.enumerated() {
+                rawBuffer[index] = byte
+            }
+        }
+        utf8Entry.d_namlen = UInt16(utf8Name.utf8.count)
+        XCTAssertEqual(BuferPrivateStorage.directoryEntryName(utf8Entry), utf8Name)
+
+        var zeroLength = normal
+        zeroLength.d_namlen = 0
+        XCTAssertNil(BuferPrivateStorage.directoryEntryName(zeroLength))
+
+        var embeddedNul = dirent()
+        withUnsafeMutableBytes(of: &embeddedNul.d_name) { rawBuffer in
+            rawBuffer[0] = UInt8(ascii: "a")
+            rawBuffer[1] = 0
+            rawBuffer[2] = UInt8(ascii: "b")
+        }
+        embeddedNul.d_namlen = 3
+        XCTAssertNil(BuferPrivateStorage.directoryEntryName(embeddedNul))
+
+        var oversizedLength = dirent()
+        _ = withUnsafeMutableBytes(of: &oversizedLength.d_name) { rawBuffer in
+            rawBuffer.initializeMemory(as: UInt8.self, repeating: UInt8(ascii: "a"))
+        }
+        oversizedLength.d_namlen = UInt16(bufferSize + 10)
+        let clamped = BuferPrivateStorage.directoryEntryName(oversizedLength)
+        XCTAssertEqual(clamped?.utf8.count, bufferSize)
+        XCTAssertEqual(clamped, String(repeating: "a", count: bufferSize))
+    }
+
+    func testPrivateStorageMaxBytesBoundaryAndDescriptorHelpersPreserveDirectoryMode() throws {
+        let directory = try makeDirectory()
+        XCTAssertEqual(chmod(directory.path, 0o755), 0)
+
+        let directoryDescriptor = BuferPrivateStorage.openDirectoryNoFollow(directory.path)
+        XCTAssertGreaterThanOrEqual(directoryDescriptor, 0)
+        defer { close(directoryDescriptor) }
+
+        let payload = Data(repeating: 0x5A, count: 65_536 + 17)
+        try BuferPrivateStorage.writeAtomically(
+            payload,
+            named: "exact.bin",
+            inDirectoryDescriptor: directoryDescriptor
+        )
+
+        var dirStat = stat()
+        XCTAssertEqual(fstat(directoryDescriptor, &dirStat), 0)
+        XCTAssertEqual(dirStat.st_mode & 0o7777, 0o755)
+
+        let fileURL = directory.appendingPathComponent("exact.bin")
+        XCTAssertEqual(posixPermissions(at: fileURL), 0o600)
+
+        XCTAssertEqual(
+            BuferPrivateStorage.readRegularFile(
+                named: "exact.bin",
+                inDirectoryDescriptor: directoryDescriptor,
+                maxBytes: payload.count
+            ),
+            .read(payload)
+        )
+        XCTAssertEqual(
+            BuferPrivateStorage.readRegularFile(
+                named: "exact.bin",
+                inDirectoryDescriptor: directoryDescriptor,
+                maxBytes: payload.count - 1
+            ),
+            .rejected
+        )
+        XCTAssertEqual(
+            BuferPrivateStorage.readRegularFile(
+                named: "missing.bin",
+                inDirectoryDescriptor: directoryDescriptor,
+                maxBytes: payload.count
+            ),
+            .missing
+        )
+        XCTAssertEqual(
+            BuferPrivateStorage.readRegularFile(
+                named: "exact.bin",
+                inDirectoryDescriptor: directoryDescriptor,
+                maxBytes: -1
+            ),
+            .rejected
+        )
+
+        XCTAssertEqual(
+            BuferPrivateStorage.readRegularFileIfExists(at: fileURL, maxBytes: payload.count),
+            payload
+        )
+        XCTAssertNil(
+            BuferPrivateStorage.readRegularFileIfExists(at: fileURL, maxBytes: payload.count - 1)
+        )
+
+        try BuferPrivateStorage.writeAtomically(
+            Data(),
+            named: "empty.bin",
+            inDirectoryDescriptor: directoryDescriptor
+        )
+        XCTAssertEqual(
+            BuferPrivateStorage.readRegularFile(
+                named: "empty.bin",
+                inDirectoryDescriptor: directoryDescriptor,
+                maxBytes: 0
+            ),
+            .read(Data())
+        )
+
+        XCTAssertThrowsError(
+            try BuferPrivateStorage.writeAtomically(
+                payload,
+                named: "../escape.bin",
+                inDirectoryDescriptor: directoryDescriptor
+            )
+        ) { error in
+            XCTAssertEqual(error as? BuferPrivateStorageError, .writeFailed(EINVAL))
+        }
     }
 
     private func unwrapped<T>(

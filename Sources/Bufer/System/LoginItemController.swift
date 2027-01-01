@@ -362,49 +362,21 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
         in directoryDescriptor: Int32,
         fileName: String
     ) -> ExistingPlistState {
-        let descriptor = BuferPrivateStorage.retryOnEINTR {
-            openat(
-                directoryDescriptor,
-                fileName,
-                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-            )
-        }
-        guard descriptor >= 0 else {
-            return errno == ENOENT ? .missing : .foreign
-        }
-        defer {
-            close(descriptor)
-        }
-
-        var fileStat = stat()
-        guard fstat(descriptor, &fileStat) == 0,
-              (fileStat.st_mode & S_IFMT) == S_IFREG,
-              fileStat.st_uid == getuid(),
-              fileStat.st_size > 0,
-              fileStat.st_size <= Self.maxPlistByteCount else {
+        switch BuferPrivateStorage.readRegularFile(
+            named: fileName,
+            inDirectoryDescriptor: directoryDescriptor,
+            maxBytes: Self.maxPlistByteCount
+        ) {
+        case .missing:
+            return .missing
+        case .rejected:
             return .foreign
-        }
-
-        var data = Data()
-        data.reserveCapacity(Int(fileStat.st_size))
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let bytesRead = read(descriptor, &buffer, buffer.count)
-            if bytesRead > 0 {
-                if data.count + bytesRead > Self.maxPlistByteCount {
-                    return .foreign
-                }
-                data.append(contentsOf: buffer[0..<bytesRead])
-            } else if bytesRead == 0 {
-                break
-            } else if errno == EINTR {
-                continue
-            } else {
+        case let .read(data):
+            guard !data.isEmpty else {
                 return .foreign
             }
+            return isOwnedPlistData(data) ? .owned : .foreign
         }
-
-        return isOwnedPlistData(data) ? .owned : .foreign
     }
 
     private func isOwnedPlistData(_ data: Data) -> Bool {
@@ -455,48 +427,18 @@ final class LaunchAgentLoginItemService: LoginItemServicing {
             throw LoginItemError.foreignLaunchAgent
         }
 
-        let tempName = BuferPrivateStorage.temporaryFileName(for: fileName)
-        let descriptor = BuferPrivateStorage.retryOnEINTR {
-            openat(
-                directoryDescriptor,
-                tempName,
-                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
-                0o600
+        do {
+            try BuferPrivateStorage.writeAtomically(
+                data,
+                named: fileName,
+                inDirectoryDescriptor: directoryDescriptor
             )
-        }
-        guard descriptor >= 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-
-        var shouldRemoveTemp = true
-        defer {
-            if shouldRemoveTemp {
-                unlinkat(directoryDescriptor, tempName, 0)
+        } catch let error as BuferPrivateStorageError {
+            switch error {
+            case let .writeFailed(code), let .atomicReplaceFailed(code):
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
         }
-
-        var writeError: Int32?
-        if fchmod(descriptor, 0o600) != 0 {
-            writeError = errno
-        } else if !BuferConstants.writeAll(data, to: descriptor) {
-            writeError = errno
-        } else if BuferPrivateStorage.retryOnEINTR({ fsync(descriptor) }) != 0 {
-            let syncError = errno
-            if syncError != EINVAL && syncError != ENOTSUP {
-                writeError = syncError
-            }
-        }
-        if close(descriptor) != 0, writeError == nil {
-            writeError = errno
-        }
-        if let writeError {
-            throw POSIXError(POSIXErrorCode(rawValue: writeError) ?? .EIO)
-        }
-
-        guard renameat(directoryDescriptor, tempName, directoryDescriptor, fileName) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        shouldRemoveTemp = false
     }
 
     func unregister() throws {

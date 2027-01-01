@@ -6,6 +6,12 @@ public enum BuferPrivateStorageError: Error, Equatable, Sendable {
     case atomicReplaceFailed(Int32)
 }
 
+public enum BuferRegularFileReadResult: Equatable, Sendable {
+    case read(Data)
+    case missing
+    case rejected
+}
+
 public enum BuferPrivateStorage {
     // MARK: - POSIX helpers
 
@@ -22,6 +28,22 @@ public enum BuferPrivateStorage {
 
     public static func isPlainFileName(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/")
+    }
+
+    /// Decodes `dirent.d_name` bounded by `min(Int(entry.d_namlen), buffer.count)`.
+    /// Returns `nil` when `d_namlen` is zero or the bounded slice contains a NUL byte.
+    public static func directoryEntryName(_ entry: dirent) -> String? {
+        let nameLength = Int(entry.d_namlen)
+        guard nameLength > 0 else {
+            return nil
+        }
+        return withUnsafeBytes(of: entry.d_name) { rawBuffer in
+            let slice = rawBuffer.prefix(min(nameLength, rawBuffer.count))
+            guard !slice.isEmpty, !slice.contains(0) else {
+                return nil
+            }
+            return String(decoding: slice, as: UTF8.self)
+        }
     }
 
     /// Strips trailing slashes from the standardized path. May return `/`; callers that must
@@ -81,35 +103,18 @@ public enum BuferPrivateStorage {
 
     // MARK: - File operations
 
-    /// Writes `data` atomically with `0o600` permissions inside a private `0o700` directory.
+    /// Writes `data` atomically with `0o600` permissions inside an already-opened directory
+    /// descriptor without modifying the directory's own permissions.
     /// The record is created with `openat(O_CREAT | O_EXCL | O_NOFOLLOW)`, chmodded with
     /// `fchmod(0o600)`, synced with `fsync`, and moved into place with `renameat`.
     public static func writeAtomically(
         _ data: Data,
-        to fileURL: URL,
-        fileManager: FileManager = .default
+        named fileName: String,
+        inDirectoryDescriptor directoryDescriptor: Int32
     ) throws {
-        let directoryURL = fileURL.deletingLastPathComponent()
-        let fileName = fileURL.lastPathComponent
         guard isPlainFileName(fileName) else {
             throw BuferPrivateStorageError.writeFailed(EINVAL)
         }
-
-        let directoryDescriptor: Int32
-        do {
-            directoryDescriptor = try BuferConstants.openOrCreatePrivateDirectory(
-                at: directoryURL,
-                fileManager: fileManager
-            )
-        } catch let error as BuferPrivateDirectoryError {
-            switch error {
-            case let .creationFailed(code):
-                throw BuferPrivateStorageError.writeFailed(code)
-            case .invalidDirectory:
-                throw BuferPrivateStorageError.writeFailed(EACCES)
-            }
-        }
-        defer { close(directoryDescriptor) }
 
         let tempName = temporaryFileName(for: fileName)
         let descriptor = retryOnEINTR {
@@ -149,10 +154,98 @@ public enum BuferPrivateStorage {
             throw BuferPrivateStorageError.writeFailed(writeError)
         }
 
-        guard renameat(directoryDescriptor, tempName, directoryDescriptor, fileName) == 0 else {
+        guard retryOnEINTR({ renameat(directoryDescriptor, tempName, directoryDescriptor, fileName) }) == 0 else {
             throw BuferPrivateStorageError.atomicReplaceFailed(errno)
         }
         shouldRemoveTemp = false
+    }
+
+    /// Writes `data` atomically with `0o600` permissions inside a private `0o700` directory.
+    /// The record is created with `openat(O_CREAT | O_EXCL | O_NOFOLLOW)`, chmodded with
+    /// `fchmod(0o600)`, synced with `fsync`, and moved into place with `renameat`.
+    public static func writeAtomically(
+        _ data: Data,
+        to fileURL: URL,
+        fileManager: FileManager = .default
+    ) throws {
+        let directoryURL = fileURL.deletingLastPathComponent()
+        let fileName = fileURL.lastPathComponent
+        guard isPlainFileName(fileName) else {
+            throw BuferPrivateStorageError.writeFailed(EINVAL)
+        }
+
+        let directoryDescriptor: Int32
+        do {
+            directoryDescriptor = try BuferConstants.openOrCreatePrivateDirectory(
+                at: directoryURL,
+                fileManager: fileManager
+            )
+        } catch let error as BuferPrivateDirectoryError {
+            switch error {
+            case let .creationFailed(code):
+                throw BuferPrivateStorageError.writeFailed(code)
+            case .invalidDirectory:
+                throw BuferPrivateStorageError.writeFailed(EACCES)
+            }
+        }
+        defer { close(directoryDescriptor) }
+
+        try writeAtomically(data, named: fileName, inDirectoryDescriptor: directoryDescriptor)
+    }
+
+    /// Reads a bounded regular file directly inside an already-opened directory descriptor.
+    /// Distinguishes `.missing` (`ENOENT`) from `.rejected` (symlinks, non-regular, wrong owner,
+    /// wrong permissions when required, oversized, or unreadable files).
+    public static func readRegularFile(
+        named fileName: String,
+        inDirectoryDescriptor directoryDescriptor: Int32,
+        maxBytes: Int,
+        requirePrivatePermissions: Bool = false
+    ) -> BuferRegularFileReadResult {
+        guard isPlainFileName(fileName), maxBytes >= 0 else {
+            return .rejected
+        }
+
+        let descriptor = retryOnEINTR {
+            openat(directoryDescriptor, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else {
+            return errno == ENOENT ? .missing : .rejected
+        }
+        defer { close(descriptor) }
+
+        var fileStat = stat()
+        guard fstat(descriptor, &fileStat) == 0,
+              (fileStat.st_mode & S_IFMT) == S_IFREG,
+              fileStat.st_uid == getuid() else {
+            return .rejected
+        }
+        if requirePrivatePermissions, (fileStat.st_mode & 0o7777) != 0o600 {
+            return .rejected
+        }
+        guard fileStat.st_size >= 0, fileStat.st_size <= Int64(maxBytes) else {
+            return .rejected
+        }
+
+        var data = Data()
+        data.reserveCapacity(Int(fileStat.st_size))
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let bytesRead = read(descriptor, &buffer, buffer.count)
+            if bytesRead > 0 {
+                if bytesRead > maxBytes - data.count {
+                    return .rejected
+                }
+                data.append(contentsOf: buffer[0..<bytesRead])
+            } else if bytesRead == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return .rejected
+            }
+        }
+        return .read(data)
     }
 
     /// Reads a bounded regular file that lives directly in a private directory.
@@ -173,44 +266,13 @@ public enum BuferPrivateStorage {
         }
         defer { close(directoryDescriptor) }
 
-        let descriptor = retryOnEINTR {
-            openat(directoryDescriptor, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        }
-        guard descriptor >= 0 else {
+        guard case let .read(data) = readRegularFile(
+            named: fileName,
+            inDirectoryDescriptor: directoryDescriptor,
+            maxBytes: maxBytes,
+            requirePrivatePermissions: requirePrivatePermissions
+        ) else {
             return nil
-        }
-        defer { close(descriptor) }
-
-        var fileStat = stat()
-        guard fstat(descriptor, &fileStat) == 0,
-              (fileStat.st_mode & S_IFMT) == S_IFREG,
-              fileStat.st_uid == getuid() else {
-            return nil
-        }
-        if requirePrivatePermissions, (fileStat.st_mode & 0o7777) != 0o600 {
-            return nil
-        }
-        guard fileStat.st_size >= 0, fileStat.st_size <= Int64(maxBytes) else {
-            return nil
-        }
-
-        var data = Data()
-        data.reserveCapacity(Int(fileStat.st_size))
-        var buffer = [UInt8](repeating: 0, count: 65_536)
-        while true {
-            let bytesRead = read(descriptor, &buffer, buffer.count)
-            if bytesRead > 0 {
-                data.append(contentsOf: buffer[0..<bytesRead])
-                if data.count > maxBytes {
-                    return nil
-                }
-            } else if bytesRead == 0 {
-                break
-            } else if errno == EINTR {
-                continue
-            } else {
-                return nil
-            }
         }
         return data
     }
@@ -354,11 +416,8 @@ public enum BuferPrivateStorage {
                 }
                 return .absent
             }
-            let nameLength = Int(entryPointer.pointee.d_namlen)
-            let name = withUnsafePointer(to: &entryPointer.pointee.d_name) { namePointer in
-                namePointer.withMemoryRebound(to: CChar.self, capacity: nameLength + 1) { cChars in
-                    String(cString: cChars)
-                }
+            guard let name = directoryEntryName(entryPointer.pointee) else {
+                continue
             }
             if name.hasPrefix(prefix) && name.hasSuffix(".json") {
                 return .present
@@ -517,11 +576,8 @@ public enum BuferPrivateStorage {
                 }
                 break
             }
-            let nameLength = Int(entryPointer.pointee.d_namlen)
-            let name = withUnsafePointer(to: &entryPointer.pointee.d_name) { namePointer in
-                namePointer.withMemoryRebound(to: CChar.self, capacity: nameLength + 1) { cChars in
-                    String(cString: cChars)
-                }
+            guard let name = directoryEntryName(entryPointer.pointee) else {
+                continue
             }
             if name == "." || name == ".." {
                 continue
