@@ -1791,7 +1791,17 @@ final class HistoryViewModel {
                       store.items.contains(where: { $0.id == itemID }) else {
                     return nil
                 }
-                await recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
+                await recordDerivedText(
+                    extracted,
+                    expectedClearGeneration: expectedClearGeneration,
+                    extractionGeneration: generation
+                )
+                guard isImageExtractionCurrent(
+                    generation: generation,
+                    expectedClearGeneration: expectedClearGeneration
+                ) else {
+                    return nil
+                }
                 let outcome = await pasteDispatcher.copyText(extracted, target: capturedTarget)
                 if outcome == .failed {
                     showPasteFailedBanner()
@@ -1838,13 +1848,34 @@ final class HistoryViewModel {
             showStatusBanner(emptyMessage)
             return nil
         }
-        storeImageExtractionCache(.found(extracted), for: cacheKey)
-        await recordDerivedText(extracted, expectedClearGeneration: expectedClearGeneration)
+        await recordDerivedText(
+            extracted,
+            expectedClearGeneration: expectedClearGeneration,
+            extractionGeneration: generation
+        )
+        guard isImageExtractionCurrent(
+            generation: generation,
+            expectedClearGeneration: expectedClearGeneration
+        ) else {
+            return nil
+        }
+        if store.items.contains(where: { $0.type == .image && $0.contentHash == cacheKey.contentHash }) {
+            storeImageExtractionCache(.found(extracted), for: cacheKey)
+        }
         let outcome = await pasteDispatcher.copyText(extracted, target: capturedTarget)
         if outcome == .failed {
             showPasteFailedBanner()
         }
         return extracted
+    }
+
+    private func isImageExtractionCurrent(
+        generation: UInt64,
+        expectedClearGeneration: UInt64
+    ) -> Bool {
+        !Task.isCancelled
+            && imageExtractionGeneration == generation
+            && store.currentClearGeneration() == expectedClearGeneration
     }
 
     private func readImageDataOffMainActor(for item: ClipboardItem) async -> Data? {
@@ -1901,9 +1932,19 @@ final class HistoryViewModel {
         return "Bufer-Image"
     }
 
-    private func recordDerivedText(_ text: String, expectedClearGeneration: UInt64) async {
+    private func recordDerivedText(
+        _ text: String,
+        expectedClearGeneration: UInt64,
+        extractionGeneration: UInt64
+    ) async {
         mutationTracker.begin()
         defer { mutationTracker.end() }
+        guard isImageExtractionCurrent(
+            generation: extractionGeneration,
+            expectedClearGeneration: expectedClearGeneration
+        ) else {
+            return
+        }
         let currentConfig = configProvider()
         guard !currentConfig.isTrackingPaused else {
             return
@@ -1922,6 +1963,12 @@ final class HistoryViewModel {
             now: now(),
             expectedClearGeneration: expectedClearGeneration
         ) {
+            guard isImageExtractionCurrent(
+                generation: extractionGeneration,
+                expectedClearGeneration: expectedClearGeneration
+            ) else {
+                return
+            }
             reloadItems()
             selectedItemID = recorded.id
         }

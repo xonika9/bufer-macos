@@ -2799,6 +2799,215 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testClearHistoryDuringFreshImageExtractionRecordDerivedTextSkipsClipboardAndPanelClose() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Fresh Secret OCR", qrResult: nil)
+        let harness = try makeHarness(directory: directory, imageTextExtractor: extractor)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+
+        let task = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+        XCTAssertTrue(viewModel.hasPendingMutations)
+
+        _ = try harness.store.clearUnpinned()
+        gate.release()
+        let result = await task.value
+
+        XCTAssertNil(result)
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertEqual(harness.closePanel.count, 0)
+        XCTAssertEqual(harness.activator.requestedActivations.count, 0)
+        XCTAssertEqual(harness.store.itemCount, 0)
+        XCTAssertFalse(viewModel.hasPendingMutations)
+
+        // Fresh extraction must not have populated the cache after Clear History.
+        harness.store.onBeforeAsyncOperationForTesting = nil
+        let reRecorded = try recordImage(width: 32, height: 24, source: nil, at: date(14, 1), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(reRecorded.id)
+        let followUp = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(followUp, "Fresh Secret OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 2)
+    }
+
+    @MainActor
+    func testClearHistoryDuringCachedImageExtractionRecordDerivedTextSkipsClipboardAndPanelClose() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Cached Secret OCR", qrResult: nil)
+        let harness = try makeHarness(directory: directory, imageTextExtractor: extractor)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+        let image = try recordImage(width: 36, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let initial = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(initial, "Cached Secret OCR")
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+        let writesBefore = harness.writer.payloads.count
+        let closesBefore = harness.closePanel.count
+        let activationsBefore = harness.activator.requestedActivations.count
+
+        viewModel.selectItem(image.id)
+        let gate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+
+        let task = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+        XCTAssertTrue(viewModel.hasPendingMutations)
+
+        _ = try harness.store.clearUnpinned()
+        gate.release()
+        let result = await task.value
+
+        XCTAssertNil(result)
+        XCTAssertEqual(extractor.ocrCallCount, 1)
+        XCTAssertEqual(harness.writer.payloads.count, writesBefore)
+        XCTAssertEqual(harness.closePanel.count, closesBefore)
+        XCTAssertEqual(harness.activator.requestedActivations.count, activationsBefore)
+        XCTAssertEqual(harness.store.itemCount, 0)
+        XCTAssertFalse(viewModel.hasPendingMutations)
+    }
+
+    @MainActor
+    func testCancelPendingImageExtractionDuringRecordDerivedTextDoesNotCopyOrOverwriteSelection() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "Stale Cancelled OCR", qrResult: nil)
+        let harness = try makeHarness(directory: directory, imageTextExtractor: extractor)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        let other = try recordText("Keep Selected", source: nil, at: date(13, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        // Fresh-extraction branch cancelled while recordDerivedText is paused.
+        let freshGate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { freshGate.enter() }
+        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+
+        let freshTask = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await freshGate.waitUntilEntered()
+        XCTAssertTrue(freshGate.hasEntered)
+        XCTAssertTrue(viewModel.hasPendingMutations)
+
+        viewModel.selectItem(other.id)
+        viewModel.cancelPendingImageExtraction()
+        freshGate.release()
+        let freshResult = await freshTask.value
+
+        XCTAssertNil(freshResult)
+        XCTAssertTrue(harness.writer.payloads.isEmpty)
+        XCTAssertEqual(harness.closePanel.count, 0)
+        XCTAssertEqual(harness.activator.requestedActivations.count, 0)
+        XCTAssertEqual(viewModel.selectedItemID, other.id)
+        XCTAssertFalse(viewModel.hasPendingMutations)
+
+        // Populate cache normally, then cancel cache-hit branch while recordDerivedText is paused.
+        harness.store.onBeforeAsyncOperationForTesting = nil
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+        let seeded = await viewModel.performCopyTextFromImage()
+        XCTAssertEqual(seeded, "Stale Cancelled OCR")
+        let writesBefore = harness.writer.payloads.count
+        let closesBefore = harness.closePanel.count
+        let activationsBefore = harness.activator.requestedActivations.count
+
+        viewModel.selectItem(image.id)
+        let cachedGate = MutationHookGate()
+        harness.store.onBeforeAsyncOperationForTesting = { cachedGate.enter() }
+
+        let cachedTask = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await cachedGate.waitUntilEntered()
+        XCTAssertTrue(cachedGate.hasEntered)
+        XCTAssertTrue(viewModel.hasPendingMutations)
+
+        viewModel.selectItem(other.id)
+        viewModel.cancelPendingImageExtraction()
+        cachedGate.release()
+        let cachedResult = await cachedTask.value
+
+        XCTAssertNil(cachedResult)
+        XCTAssertEqual(harness.writer.payloads.count, writesBefore)
+        XCTAssertEqual(harness.closePanel.count, closesBefore)
+        XCTAssertEqual(harness.activator.requestedActivations.count, activationsBefore)
+        XCTAssertEqual(viewModel.selectedItemID, other.id)
+        XCTAssertFalse(viewModel.hasPendingMutations)
+    }
+
+    @MainActor
+    func testSupersedingImageExtractionDuringRecordDerivedTextDoesNotCopyOrOverwriteSelection() async throws {
+        let directory = try makeDirectory()
+        let extractor = FakeImageTextExtractor(ocrResult: "First OCR", qrResult: "https://second.qr")
+        let harness = try makeHarness(directory: directory, imageTextExtractor: extractor)
+        let viewModel = harness.viewModel
+        viewModel.setTargetApplication(
+            TargetApplication(processIdentifier: 4242, localizedName: "TextEdit")
+        )
+        let image = try recordImage(width: 32, height: 24, source: nil, at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(image.id)
+
+        let gate = MutationHookGate(blockCount: 1)
+        harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
+        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+
+        let firstTask = Task { @MainActor in
+            await viewModel.performCopyTextFromImage()
+        }
+        await gate.waitUntilEntered()
+        XCTAssertTrue(gate.hasEntered)
+        XCTAssertTrue(viewModel.hasPendingMutations)
+
+        let secondTask = Task { @MainActor in
+            await viewModel.performCopyTextFromQRCode()
+        }
+        for _ in 0..<200 where extractor.qrCallCount == 0 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(extractor.qrCallCount, 1)
+
+        gate.release()
+        let firstResult = await firstTask.value
+        let secondResult = await secondTask.value
+
+        XCTAssertNil(firstResult)
+        XCTAssertEqual(secondResult, "https://second.qr")
+        XCTAssertEqual(harness.writer.payloads.map(\.plainText), ["https://second.qr"])
+        XCTAssertEqual(harness.closePanel.count, 1)
+        XCTAssertEqual(harness.activator.requestedActivations.count, 1)
+        let qrItem = try XCTUnwrap(harness.store.items.first(where: { $0.plainText == "https://second.qr" }))
+        XCTAssertEqual(viewModel.selectedItemID, qrItem.id)
+        XCTAssertFalse(viewModel.hasPendingMutations)
+    }
+
+    @MainActor
     func testOpenLinkAndComposeEmailEnforceURLSchemeAllowlists() throws {
         let directory = try makeDirectory()
         let now = date(14, 0)
