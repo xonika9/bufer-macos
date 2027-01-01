@@ -580,13 +580,33 @@ final class LinkMetadataFetcher: LinkMetadataFetching, @unchecked Sendable {
         return octets
     }
 
-    /// Parses a canonical IPv6 literal, requiring any trailing IPv4-embedded suffix (e.g. `::ffff:a.b.c.d`)
-    /// to satisfy `parseCanonicalIPv4` so macOS `inet_pton(AF_INET6, ...)` cannot accept leading-zero octets.
+    /// Parses a canonical IPv6 literal, restricting characters to `[0-9a-fA-F:.]` (rejecting Darwin
+    /// `inet_pton` `%<zone>` suffixes and embedded NULs) and requiring any trailing IPv4-embedded
+    /// suffix (e.g. `::ffff:a.b.c.d`) to satisfy `parseCanonicalIPv4`.
     private static func parseCanonicalIPv6(_ address: String) -> in6_addr? {
-        guard address.contains(":") else {
+        let bytes = Array(address.utf8)
+        guard !bytes.isEmpty else {
             return nil
         }
-        if address.contains(".") {
+        var hasColon = false
+        var hasDot = false
+        for byte in bytes {
+            if byte == UInt8(ascii: ":") {
+                hasColon = true
+            } else if byte == UInt8(ascii: ".") {
+                hasDot = true
+            } else if !(
+                (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+                    || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
+                    || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "F"))
+            ) {
+                return nil
+            }
+        }
+        guard hasColon else {
+            return nil
+        }
+        if hasDot {
             guard let lastColon = address.lastIndex(of: ":") else {
                 return nil
             }
