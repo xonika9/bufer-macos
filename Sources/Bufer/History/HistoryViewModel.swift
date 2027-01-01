@@ -210,9 +210,11 @@ final class HistoryViewModel {
             }
             if oldValue == .rename && activeOverlay != .rename {
                 renamingItemID = nil
+                renameOverlaySession &+= 1
             }
             if oldValue == .editContent && activeOverlay != .editContent {
                 editingItemID = nil
+                editOverlaySession &+= 1
             }
             if oldValue == .deleteRecent && activeOverlay != .deleteRecent {
                 deleteRecentCounts = [:]
@@ -332,6 +334,8 @@ final class HistoryViewModel {
     @ObservationIgnored let store: HistoryStore
     @ObservationIgnored let calendar: Calendar
     @ObservationIgnored var onOpenSettings: (() -> Void)?
+    @ObservationIgnored var onEnqueueHistoryAction: ((@escaping @MainActor () async -> Void) -> Void)?
+    @ObservationIgnored var captureOverlayPresentationGuard: (() -> @MainActor () -> Bool)?
     @ObservationIgnored var itemSharer: any ItemSharing
 
     @ObservationIgnored private let accessibilityChecker: any AccessibilityTrustChecking
@@ -386,6 +390,8 @@ final class HistoryViewModel {
     @ObservationIgnored private var hasCommittedActionsMenuSelection = false
     @ObservationIgnored private let mutationTracker = PendingMutationTracker()
     @ObservationIgnored private var isHistoryConfirmationInFlight = false
+    @ObservationIgnored private var standaloneActionTask: Task<Void, Never>?
+    @ObservationIgnored private var standaloneActionGeneration: UInt64 = 0
     private var editingItemID: UUID?
     private(set) var editingItemIsFormattedText = false
     @ObservationIgnored private var statusBannerTask: Task<Void, Never>?
@@ -783,6 +789,34 @@ final class HistoryViewModel {
 
     func waitForPendingMutations() async {
         await mutationTracker.waitUntilIdle()
+    }
+
+    var hasPendingUIActions: Bool {
+        standaloneActionTask != nil
+    }
+
+    func waitForPendingUIActions() async {
+        while let task = standaloneActionTask {
+            await task.value
+        }
+    }
+
+    private func enqueueUIAction(_ operation: @escaping @MainActor () async -> Void) {
+        if let onEnqueueHistoryAction {
+            onEnqueueHistoryAction(operation)
+            return
+        }
+        let previous = standaloneActionTask
+        standaloneActionGeneration &+= 1
+        let generation = standaloneActionGeneration
+        standaloneActionTask = Task { @MainActor [weak self] in
+            await previous?.value
+            await operation()
+            guard let self, self.standaloneActionGeneration == generation else {
+                return
+            }
+            self.standaloneActionTask = nil
+        }
     }
 
     func requestSearchFocus() {
@@ -1202,6 +1236,37 @@ final class HistoryViewModel {
         )
     }
 
+    func makeMenuActionRequest(for kind: HistoryActionKind) -> SelectedMenuActionRequest? {
+        guard isActionsMenuOpen, !hasCommittedActionsMenuSelection else {
+            return nil
+        }
+        guard filteredActions.contains(where: { $0.kind == kind }) else {
+            return nil
+        }
+        hasCommittedActionsMenuSelection = true
+        return SelectedMenuActionRequest(
+            kind: kind,
+            itemID: selectedItem?.id,
+            overlayToken: actionsMenuOverlaySession
+        )
+    }
+
+    @discardableResult
+    func submitActionsMenuAction(_ kind: HistoryActionKind) -> Bool {
+        guard let request = makeMenuActionRequest(for: kind) else {
+            return false
+        }
+        let canPresentOverlay = captureOverlayPresentationGuard?() ?? { true }
+        enqueueUIAction { [weak self] in
+            guard let self else { return }
+            _ = await self.performSelectedMenuAction(
+                request,
+                canPresentOverlay: canPresentOverlay()
+            )
+        }
+        return true
+    }
+
     @discardableResult
     func performSelectedMenuAction() async -> Bool {
         guard let request = makeSelectedMenuActionRequest() else {
@@ -1419,6 +1484,27 @@ final class HistoryViewModel {
             showPasteFailedBanner()
         }
         return ClipboardWriteResult(outcome: outcome, showedStorageError: showedStorageError)
+    }
+
+    @discardableResult
+    func submitPrimaryAction() -> Bool {
+        guard let itemID = selectedItem?.id else {
+            return false
+        }
+        return submitPrimaryAction(for: itemID)
+    }
+
+    @discardableResult
+    func submitPrimaryAction(for itemID: UUID) -> Bool {
+        guard flatItemIndexByID[itemID] != nil else {
+            return false
+        }
+        selectItem(itemID)
+        enqueueUIAction { [weak self] in
+            guard let self else { return }
+            _ = await self.performPrimaryAction(itemID: itemID)
+        }
+        return true
     }
 
     @discardableResult
@@ -2065,6 +2151,18 @@ final class HistoryViewModel {
     }
 
     @discardableResult
+    func submitRenameConfirmation() -> Bool {
+        guard let request = makeRenameConfirmationRequest() else {
+            return false
+        }
+        enqueueUIAction { [weak self] in
+            guard let self else { return }
+            _ = await self.confirmRename(request)
+        }
+        return true
+    }
+
+    @discardableResult
     func confirmRename() async -> Bool {
         guard !isHistoryConfirmationInFlight else { return false }
         let token = renameOverlaySession
@@ -2160,6 +2258,18 @@ final class HistoryViewModel {
             draft: editDraft,
             overlayToken: editOverlaySession
         )
+    }
+
+    @discardableResult
+    func submitEditContentConfirmation() -> Bool {
+        guard let request = makeEditContentConfirmationRequest() else {
+            return false
+        }
+        enqueueUIAction { [weak self] in
+            guard let self else { return }
+            _ = await self.confirmEditContent(request)
+        }
+        return true
     }
 
     @discardableResult
@@ -2466,13 +2576,34 @@ final class HistoryViewModel {
 
     func makeDeleteRecentConfirmationRequest() -> DeleteRecentConfirmationRequest? {
         let windows = RecentDeleteWindow.allCases
-        guard activeOverlay == .deleteRecent, windows.indices.contains(selectedDeleteRecentIndex) else {
+        guard windows.indices.contains(selectedDeleteRecentIndex) else {
+            return nil
+        }
+        return makeDeleteRecentConfirmationRequest(for: windows[selectedDeleteRecentIndex])
+    }
+
+    func makeDeleteRecentConfirmationRequest(
+        for window: RecentDeleteWindow
+    ) -> DeleteRecentConfirmationRequest? {
+        guard activeOverlay == .deleteRecent else {
             return nil
         }
         return DeleteRecentConfirmationRequest(
-            window: windows[selectedDeleteRecentIndex],
+            window: window,
             overlayToken: deleteRecentOverlaySession
         )
+    }
+
+    @discardableResult
+    func submitDeleteRecentConfirmation(for window: RecentDeleteWindow) -> Bool {
+        guard let request = makeDeleteRecentConfirmationRequest(for: window) else {
+            return false
+        }
+        enqueueUIAction { [weak self] in
+            guard let self else { return }
+            _ = await self.confirmDeleteRecentCaptured(request)
+        }
+        return true
     }
 
     @discardableResult
@@ -2560,6 +2691,18 @@ final class HistoryViewModel {
             return nil
         }
         return ClearHistoryConfirmationRequest(overlayToken: clearHistoryOverlaySession)
+    }
+
+    @discardableResult
+    func submitClearHistoryConfirmation() -> Bool {
+        guard let request = makeClearHistoryConfirmationRequest() else {
+            return false
+        }
+        enqueueUIAction { [weak self] in
+            guard let self else { return }
+            _ = await self.confirmClearHistory(request)
+        }
+        return true
     }
 
     @discardableResult

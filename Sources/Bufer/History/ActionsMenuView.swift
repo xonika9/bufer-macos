@@ -157,16 +157,7 @@ struct ActionsMenuView: View {
 
     private func actionRow(_ action: HistoryActionItem, index: Int, targetIcon: NSImage?) -> some View {
         Button {
-            switch action.kind {
-            case .copyTextFromImage:
-                model.startCopyTextFromImageTask()
-            case .copyTextFromQRCode:
-                model.startCopyTextFromQRCodeTask()
-            default:
-                Task { @MainActor in
-                    await model.performAction(action.kind)
-                }
-            }
+            _ = model.submitActionsMenuAction(action.kind)
         } label: {
             HStack(spacing: 9) {
                 actionIcon(for: action, targetIcon: targetIcon)

@@ -375,6 +375,15 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         closer?.controller = self
         defaultSharer?.controller = self
         wrappedImageSaver.controller = self
+        model.onEnqueueHistoryAction = { [weak self] operation in
+            self?.enqueueHistoryAction(operation)
+        }
+        model.captureOverlayPresentationGuard = { [weak self] in
+            guard let self else {
+                return { false }
+            }
+            return self.makeOverlayPresentationGuard()
+        }
         configurePanel(panel, effect: effect, hosting: hosting)
         applyAppearance(appearance)
     }
@@ -1036,6 +1045,19 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         await waitForPendingHistoryAction()
     }
 
+    private func makeOverlayPresentationGuard() -> @MainActor () -> Bool {
+        let presentationGeneration = self.presentationGeneration
+        let wasVisible = self.isVisible
+        return { [weak self] in
+            guard let self else {
+                return false
+            }
+            return (!wasVisible || self.isVisible)
+                && self.presentationGeneration == presentationGeneration
+                && self.navigationState.mode == .history
+        }
+    }
+
     private func enqueueHistoryAction(_ operation: @escaping @MainActor () async -> Void) {
         let previous = pendingHistoryActionTask
         historyActionGeneration &+= 1
@@ -1252,20 +1274,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 if isReturn && modifiers.isEmpty {
                     guard !isRepeat else { return true }
                     if let request = viewModel.makeSelectedMenuActionRequest() {
-                        let presentationGeneration = self.presentationGeneration
-                        let wasVisible = self.isVisible
-                        enqueueHistoryAction { [weak self, viewModel] in
-                            let canPresentOverlay: Bool
-                            if let self {
-                                canPresentOverlay = (!wasVisible || self.isVisible)
-                                    && self.presentationGeneration == presentationGeneration
-                                    && self.navigationState.mode == .history
-                            } else {
-                                canPresentOverlay = false
-                            }
+                        let canPresentOverlay = makeOverlayPresentationGuard()
+                        enqueueHistoryAction { [viewModel] in
                             _ = await viewModel.performSelectedMenuAction(
                                 request,
-                                canPresentOverlay: canPresentOverlay
+                                canPresentOverlay: canPresentOverlay()
                             )
                         }
                     }

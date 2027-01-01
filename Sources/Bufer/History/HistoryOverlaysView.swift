@@ -91,7 +91,7 @@ struct RenameEntryOverlayView: View {
                     title: appLocalized("action.save", fallback: "Save"),
                     accessibilityIdentifier: "history.renameSaveButton"
                 ) {
-                    Task { @MainActor in _ = await model.confirmRename() }
+                    _ = model.submitRenameConfirmation()
                 }
             }
         }
@@ -174,7 +174,7 @@ struct EditContentOverlayView: View {
                     title: appLocalized("action.save", fallback: "Save"),
                     accessibilityIdentifier: "history.editSaveButton"
                 ) {
-                    Task { @MainActor in _ = await model.confirmEditContent() }
+                    _ = model.submitEditContentConfirmation()
                 }
                 .disabled(!canSave)
             }
@@ -414,7 +414,7 @@ struct ClearHistoryConfirmationView: View {
                     kind: .destructive,
                     accessibilityIdentifier: "history.clearConfirmButton"
                 ) {
-                    Task { @MainActor in _ = await model.confirmClearHistory() }
+                    _ = model.submitClearHistoryConfirmation()
                 }
             }
         }
@@ -456,7 +456,7 @@ struct DeleteRecentOverlayView: View {
                     let count = model.deleteRecentCount(for: window)
                     let isEnabled = count > 0
                     Button {
-                        Task { @MainActor in _ = await model.confirmDeleteRecent(window) }
+                        _ = model.submitDeleteRecentConfirmation(for: window)
                     } label: {
                         HStack(spacing: 10) {
                             Text(windowTitle(window))

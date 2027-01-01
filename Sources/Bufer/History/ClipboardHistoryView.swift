@@ -420,10 +420,7 @@ struct ClipboardHistoryView: View {
                 .id(item.id)
                 .simultaneousGesture(
                     TapGesture(count: 2).onEnded {
-                        model.selectItem(item.id)
-                        Task { @MainActor in
-                            _ = await model.performPrimaryAction()
-                        }
+                        _ = model.submitPrimaryAction(for: item.id)
                     }
                 )
             }
@@ -527,9 +524,7 @@ struct ClipboardHistoryView: View {
         let hasActions = model.hasAvailableActions
         return HStack(spacing: 4) {
             Button {
-                Task { @MainActor in
-                    _ = await model.performPrimaryAction()
-                }
+                _ = model.submitPrimaryAction()
             } label: {
                 HStack(spacing: 7) {
                     Text(model.primaryActionTitle)

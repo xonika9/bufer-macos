@@ -653,6 +653,266 @@ final class PanelActionQueueTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(harness.writer.payloads.map(\.plainText), ["Second target"])
     }
 
+    @MainActor
+    func testOverlayConfirmationClicksFollowedSynchronouslyByCancelAndSelectionChangeDoNotMutateStore() async throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(trustInitially: true)
+        let controller = harness.controller
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+
+        let first = try recordText("First entry", at: date(14, 56), in: harness.store)
+        let second = try recordText("Second entry", at: date(14, 50), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(first.id)
+
+        // 1. Rename confirm click + synchronous Escape + selection change -> no rename on either item.
+        viewModel.beginRename()
+        viewModel.renameDraft = "Cancelled Rename"
+        XCTAssertTrue(viewModel.submitRenameConfirmation())
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(viewModel.activeOverlay)
+        viewModel.selectItem(second.id)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertNil(harness.store.items.first(where: { $0.id == first.id })?.customTitle)
+        XCTAssertNil(harness.store.items.first(where: { $0.id == second.id })?.customTitle)
+
+        // 2. Edit Content confirm click + synchronous Escape + selection change -> no content edit on either item.
+        viewModel.selectItem(first.id)
+        viewModel.beginEditContent()
+        viewModel.editDraft = "Cancelled Edit"
+        XCTAssertTrue(viewModel.submitEditContentConfirmation())
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(viewModel.activeOverlay)
+        viewModel.selectItem(second.id)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.plainText, "First entry")
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == second.id })?.plainText, "Second entry")
+
+        // 3. Clear History confirm click + synchronous Escape + selection change -> store is not cleared.
+        viewModel.requestClearHistory()
+        XCTAssertTrue(viewModel.submitClearHistoryConfirmation())
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(viewModel.activeOverlay)
+        viewModel.selectItem(first.id)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), [first.id, second.id])
+
+        // 4. Delete Recent confirm click + synchronous Escape + selection change -> store is not mutated.
+        viewModel.requestDeleteRecent()
+        XCTAssertTrue(viewModel.submitDeleteRecentConfirmation(for: .fifteenMinutes))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertNil(viewModel.activeOverlay)
+        viewModel.selectItem(second.id)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), [first.id, second.id])
+    }
+
+    @MainActor
+    func testActionsMenuClickDoubleClickAndClickPlusReturnExecuteOnceOnCapturedItem() async throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(trustInitially: true)
+        let controller = harness.controller
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+
+        let first = try recordText("First entry", at: date(14, 20), in: harness.store)
+        let second = try recordText("Second entry", at: date(14, 10), in: harness.store)
+        let third = try recordText("Third entry", at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(first.id)
+
+        // 1. Double-clicking Toggle Pin executes once on the captured item.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        XCTAssertTrue(viewModel.submitActionsMenuAction(.togglePin))
+        XCTAssertFalse(viewModel.submitActionsMenuAction(.togglePin))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.isPinned, true)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == second.id })?.isPinned, false)
+
+        // 2. Clicking Toggle Pin + synchronous Return executes once (unpinning first, not re-pinning).
+        viewModel.selectItem(first.id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        viewModel.selectedActionIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .togglePin })
+        )
+        XCTAssertTrue(viewModel.submitActionsMenuAction(.togglePin))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertEqual(harness.store.items.first(where: { $0.id == first.id })?.isPinned, false)
+
+        // 3. Double-clicking Delete deletes only the captured entry, leaving others intact.
+        viewModel.selectItem(first.id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        XCTAssertTrue(viewModel.submitActionsMenuAction(.delete))
+        XCTAssertFalse(viewModel.submitActionsMenuAction(.delete))
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertNil(harness.store.items.first(where: { $0.id == first.id }))
+        XCTAssertEqual(Set(harness.store.items.map(\.id)), [second.id, third.id])
+
+        // 4. Clicking Delete + synchronous Return + Escape + selection move deletes only the captured item.
+        viewModel.selectItem(second.id)
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+        viewModel.selectedActionIndex = try XCTUnwrap(
+            viewModel.filteredActions.firstIndex(where: { $0.kind == .delete })
+        )
+        XCTAssertTrue(viewModel.submitActionsMenuAction(.delete))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Return), modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_Escape), modifiers: []))
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
+        XCTAssertEqual(viewModel.selectedItemID, third.id)
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertNil(harness.store.items.first(where: { $0.id == second.id }))
+        XCTAssertEqual(harness.store.items.map(\.id), [third.id])
+    }
+
+    @MainActor
+    func testActionsMenuClickOverlayActionsFollowedSynchronouslyByHideKeepOverlayNil() async throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(trustInitially: true)
+        let controller = harness.controller
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+
+        let item = try recordText("Overlay click target", at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+
+        for actionKind in [HistoryActionKind.rename, .editContent, .quickLook] {
+            controller.show(previousApplication: nil)
+            XCTAssertTrue(controller.isVisible)
+            viewModel.selectItem(item.id)
+
+            XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_ANSI_K), modifiers: .command))
+            XCTAssertEqual(viewModel.activeOverlay, .actionsMenu)
+
+            XCTAssertTrue(viewModel.submitActionsMenuAction(actionKind))
+            XCTAssertTrue(controller.hasPendingHistoryActions)
+            controller.hide()
+            XCTAssertFalse(controller.isVisible)
+            XCTAssertNil(viewModel.activeOverlay)
+
+            await controller.waitForPendingHistoryActions()
+            XCTAssertFalse(controller.hasPendingHistoryActions)
+            XCTAssertFalse(controller.isVisible)
+            XCTAssertNil(viewModel.activeOverlay, "Expected activeOverlay to stay nil after hide for \(actionKind)")
+        }
+    }
+
+    @MainActor
+    func testRowDoubleClickFollowedSynchronouslyBySelectionMoveActsOnClickedItemAndTracksQueue() async throws {
+        _ = NSApplication.shared
+        let harness = try makeHarness(trustInitially: true)
+        let controller = harness.controller
+        defer { controller.hide() }
+        let viewModel = controller.viewModel
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 4242, localizedName: "Notes"))
+
+        let first = try recordText("Double-clicked entry", at: date(14, 10), in: harness.store)
+        let second = try recordText("Other entry", at: date(14, 0), in: harness.store)
+        viewModel.reloadItems()
+        viewModel.selectItem(second.id)
+
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertTrue(viewModel.submitPrimaryAction(for: first.id))
+        XCTAssertEqual(viewModel.selectedItemID, first.id)
+        XCTAssertTrue(controller.hasPendingHistoryActions)
+
+        // Move selection synchronously to another row before the queued primary action runs.
+        XCTAssertTrue(controller.handlePanelKeyDown(keyCode: UInt16(kVK_DownArrow), modifiers: []))
+        XCTAssertEqual(viewModel.selectedItemID, second.id)
+
+        await controller.waitForPendingHistoryActions()
+        XCTAssertFalse(controller.hasPendingHistoryActions)
+        XCTAssertEqual(harness.writer.payloads.map(\.plainText), ["Double-clicked entry"])
+        XCTAssertEqual(harness.poster.postCount, 1)
+    }
+
+    @MainActor
+    func testStandaloneHistoryViewModelUIActionHelpersHonorGuardsAndCompleteWithoutController() async throws {
+        let directory = try makeDirectory(prefix: "BuferStandaloneUIActionTests")
+        let store = HistoryStore(directoryURL: directory)
+        let trust = TestAccessibilityTrustChecker(trusted: true)
+        let writer = QueuePasteboardWriter()
+        let dispatcher = PasteDispatcher(
+            trustChecker: trust,
+            pasteboard: writer,
+            payloadLoader: HistoryStorePastePayloadLoader(store: store),
+            activator: QueueActivator(),
+            modifierChecker: QueueModifierChecker(),
+            eventPoster: QueueEventPoster(),
+            closePanel: {},
+            reopenPanel: {},
+            sleep: { _ in },
+            activationPollAttempts: 2,
+            activationPollInterval: .zero,
+            postActivationSettleDelay: .zero,
+            modifierWaitAttempts: 2,
+            modifierPollInterval: .zero
+        )
+        let viewModel = HistoryViewModel(
+            store: store,
+            accessibilityChecker: trust,
+            pasteDispatcher: dispatcher,
+            now: { self.date(15, 0) },
+            calendar: fixedCalendar()
+        )
+        viewModel.setTargetApplication(TargetApplication(processIdentifier: 4242, localizedName: "Notes"))
+
+        let first = try recordText("Standalone first", at: date(14, 56), in: store)
+        let second = try recordText("Standalone second", at: date(14, 50), in: store)
+        viewModel.reloadItems()
+        viewModel.selectItem(first.id)
+
+        // Cancelled rename does not mutate either item standalone.
+        viewModel.beginRename()
+        viewModel.renameDraft = "Should Not Apply"
+        XCTAssertTrue(viewModel.submitRenameConfirmation())
+        XCTAssertTrue(viewModel.hasPendingUIActions)
+        viewModel.cancelRename()
+        viewModel.selectItem(second.id)
+        await viewModel.waitForPendingUIActions()
+        XCTAssertFalse(viewModel.hasPendingUIActions)
+        XCTAssertNil(store.items.first(where: { $0.id == first.id })?.customTitle)
+        XCTAssertNil(store.items.first(where: { $0.id == second.id })?.customTitle)
+
+        // Confirmed rename applies cleanly standalone.
+        viewModel.selectItem(first.id)
+        viewModel.beginRename()
+        viewModel.renameDraft = "Standalone Custom"
+        XCTAssertTrue(viewModel.submitRenameConfirmation())
+        await viewModel.waitForPendingUIActions()
+        XCTAssertEqual(store.items.first(where: { $0.id == first.id })?.customTitle, "Standalone Custom")
+
+        // Double-click ActionsMenu executes once standalone.
+        viewModel.toggleActionsMenu()
+        XCTAssertTrue(viewModel.submitActionsMenuAction(.togglePin))
+        XCTAssertFalse(viewModel.submitActionsMenuAction(.togglePin))
+        await viewModel.waitForPendingUIActions()
+        XCTAssertEqual(store.items.first(where: { $0.id == first.id })?.isPinned, true)
+
+        // Row double-click + synchronous selection change acts on captured item standalone.
+        XCTAssertTrue(viewModel.submitPrimaryAction(for: first.id))
+        viewModel.selectItem(second.id)
+        await viewModel.waitForPendingUIActions()
+        XCTAssertFalse(viewModel.hasPendingUIActions)
+        XCTAssertEqual(writer.payloads.map(\.plainText), ["Standalone first"])
+    }
+
     // MARK: - Helpers
 
     @MainActor
