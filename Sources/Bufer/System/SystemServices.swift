@@ -238,7 +238,7 @@ final class SystemImageAnnotator: ImageAnnotating {
         var namesToUnlink: [String] = []
 
         while let entry = readdir(directoryStream) {
-            guard let name = BuferPrivateStorage.directoryEntryName(entry.pointee),
+            guard let name = BuferPrivateStorage.directoryEntryName(entry),
                   BuferPrivateStorage.isPlainFileName(name) else {
                 continue
             }

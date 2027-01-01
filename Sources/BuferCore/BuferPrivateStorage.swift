@@ -27,23 +27,41 @@ public enum BuferPrivateStorage {
     }
 
     public static func isPlainFileName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/")
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.utf8.contains(0)
     }
 
-    /// Decodes `dirent.d_name` bounded by `min(Int(entry.d_namlen), buffer.count)`.
-    /// Returns `nil` when `d_namlen` is zero or the bounded slice contains a NUL byte.
-    public static func directoryEntryName(_ entry: dirent) -> String? {
-        let nameLength = Int(entry.d_namlen)
+    /// Decodes `dirent.d_name` in place without copying the full `dirent` struct, because
+    /// `readdir(3)` returns variable-length records sized by `d_reclen` inside `DIR.__dd_buf`.
+    /// Bounds the slice by `d_namlen`, `MAXPATHLEN`, the struct capacity, and `d_reclen` when positive.
+    /// Returns `nil` for empty names, invalid record lengths, or embedded NUL bytes.
+    public static func directoryEntryName(_ entryPointer: UnsafePointer<dirent>) -> String? {
+        guard let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name),
+              let nameLengthPointer = entryPointer.pointer(to: \.d_namlen),
+              let recordLengthPointer = entryPointer.pointer(to: \.d_reclen) else {
+            return nil
+        }
+        let nameLength = Int(nameLengthPointer.pointee)
         guard nameLength > 0 else {
             return nil
         }
-        return withUnsafeBytes(of: entry.d_name) { rawBuffer in
-            let slice = rawBuffer.prefix(min(nameLength, rawBuffer.count))
-            guard !slice.isEmpty, !slice.contains(0) else {
+        var availableNameBytes = min(Int(MAXPATHLEN), MemoryLayout<dirent>.size - nameOffset)
+        let recordLength = Int(recordLengthPointer.pointee)
+        if recordLength > 0 {
+            guard recordLength > nameOffset else {
                 return nil
             }
-            return String(decoding: slice, as: UTF8.self)
+            availableNameBytes = min(availableNameBytes, recordLength - nameOffset)
         }
+        let boundedLength = min(nameLength, availableNameBytes)
+        guard boundedLength > 0 else {
+            return nil
+        }
+        let rawName = UnsafeRawPointer(entryPointer).advanced(by: nameOffset)
+        let slice = UnsafeRawBufferPointer(start: rawName, count: boundedLength)
+        guard !slice.contains(0) else {
+            return nil
+        }
+        return String(decoding: slice, as: UTF8.self)
     }
 
     /// Strips trailing slashes from the standardized path. May return `/`; callers that must
@@ -416,7 +434,7 @@ public enum BuferPrivateStorage {
                 }
                 return .absent
             }
-            guard let name = directoryEntryName(entryPointer.pointee) else {
+            guard let name = directoryEntryName(entryPointer) else {
                 continue
             }
             if name.hasPrefix(prefix) && name.hasSuffix(".json") {
@@ -576,7 +594,7 @@ public enum BuferPrivateStorage {
                 }
                 break
             }
-            guard let name = directoryEntryName(entryPointer.pointee) else {
+            guard let name = directoryEntryName(entryPointer) else {
                 continue
             }
             if name == "." || name == ".." {

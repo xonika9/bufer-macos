@@ -2837,7 +2837,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: orphanURL.path))
     }
 
-    func testDirectoryEntryNameBoundsDecodingAndRejectsInvalidSlices() {
+    func testDirectoryEntryNameBoundsDecodingAndRejectsInvalidSlices() throws {
         var normal = dirent()
         let expected = "preview.png"
         let bufferSize = MemoryLayout.size(ofValue: normal.d_name)
@@ -2848,7 +2848,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             }
         }
         normal.d_namlen = UInt16(expected.utf8.count)
-        XCTAssertEqual(BuferPrivateStorage.directoryEntryName(normal), expected)
+        XCTAssertEqual(withUnsafePointer(to: &normal) { BuferPrivateStorage.directoryEntryName($0) }, expected)
 
         var utf8Entry = dirent()
         let utf8Name = "файл-1.png"
@@ -2859,11 +2859,11 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             }
         }
         utf8Entry.d_namlen = UInt16(utf8Name.utf8.count)
-        XCTAssertEqual(BuferPrivateStorage.directoryEntryName(utf8Entry), utf8Name)
+        XCTAssertEqual(withUnsafePointer(to: &utf8Entry) { BuferPrivateStorage.directoryEntryName($0) }, utf8Name)
 
         var zeroLength = normal
         zeroLength.d_namlen = 0
-        XCTAssertNil(BuferPrivateStorage.directoryEntryName(zeroLength))
+        XCTAssertNil(withUnsafePointer(to: &zeroLength) { BuferPrivateStorage.directoryEntryName($0) })
 
         var embeddedNul = dirent()
         withUnsafeMutableBytes(of: &embeddedNul.d_name) { rawBuffer in
@@ -2872,16 +2872,48 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             rawBuffer[2] = UInt8(ascii: "b")
         }
         embeddedNul.d_namlen = 3
-        XCTAssertNil(BuferPrivateStorage.directoryEntryName(embeddedNul))
+        XCTAssertNil(withUnsafePointer(to: &embeddedNul) { BuferPrivateStorage.directoryEntryName($0) })
 
         var oversizedLength = dirent()
         _ = withUnsafeMutableBytes(of: &oversizedLength.d_name) { rawBuffer in
             rawBuffer.initializeMemory(as: UInt8.self, repeating: UInt8(ascii: "a"))
         }
         oversizedLength.d_namlen = UInt16(bufferSize + 10)
-        let clamped = BuferPrivateStorage.directoryEntryName(oversizedLength)
+        let clamped = withUnsafePointer(to: &oversizedLength) { BuferPrivateStorage.directoryEntryName($0) }
         XCTAssertEqual(clamped?.utf8.count, bufferSize)
         XCTAssertEqual(clamped, String(repeating: "a", count: bufferSize))
+
+        // Variable-length heap allocation matching readdir(3)'s packed record layout (d_reclen << sizeof(dirent)).
+        let nameOffset = try XCTUnwrap(MemoryLayout<dirent>.offset(of: \.d_name))
+        let reclenOffset = try XCTUnwrap(MemoryLayout<dirent>.offset(of: \.d_reclen))
+        let namlenOffset = try XCTUnwrap(MemoryLayout<dirent>.offset(of: \.d_namlen))
+        let tightName = "short.bin"
+        let tightNameBytes = Array(tightName.utf8)
+        let tightRecLen = nameOffset + tightNameBytes.count + 1
+        XCTAssertLessThan(tightRecLen, MemoryLayout<dirent>.size)
+
+        let tightBuffer = UnsafeMutableRawPointer.allocate(byteCount: tightRecLen, alignment: MemoryLayout<dirent>.alignment)
+        defer { tightBuffer.deallocate() }
+        tightBuffer.initializeMemory(as: UInt8.self, repeating: 0, count: tightRecLen)
+        tightBuffer.storeBytes(of: UInt16(tightRecLen), toByteOffset: reclenOffset, as: UInt16.self)
+        tightBuffer.storeBytes(of: UInt16(tightNameBytes.count), toByteOffset: namlenOffset, as: UInt16.self)
+        tightBuffer.advanced(by: nameOffset).copyMemory(from: tightNameBytes, byteCount: tightNameBytes.count)
+
+        let tightPointer = tightBuffer.assumingMemoryBound(to: dirent.self)
+        XCTAssertEqual(BuferPrivateStorage.directoryEntryName(tightPointer), tightName)
+
+        // When d_namlen exceeds d_reclen - nameOffset, decoding must stop at d_reclen.
+        let truncatedRecLen = nameOffset + 5
+        tightBuffer.storeBytes(of: UInt16(truncatedRecLen), toByteOffset: reclenOffset, as: UInt16.self)
+        XCTAssertEqual(BuferPrivateStorage.directoryEntryName(tightPointer), "short")
+
+        // When d_reclen leaves no room for d_name, return nil.
+        tightBuffer.storeBytes(of: UInt16(nameOffset), toByteOffset: reclenOffset, as: UInt16.self)
+        XCTAssertNil(BuferPrivateStorage.directoryEntryName(tightPointer))
+
+        // isPlainFileName rejects embedded NUL bytes.
+        XCTAssertTrue(BuferPrivateStorage.isPlainFileName("valid.json"))
+        XCTAssertFalse(BuferPrivateStorage.isPlainFileName("bad\0name.json"))
     }
 
     func testPrivateStorageMaxBytesBoundaryAndDescriptorHelpersPreserveDirectoryMode() throws {
