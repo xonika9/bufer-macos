@@ -136,6 +136,55 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.items.count, 1)
     }
 
+    func testSingleItemLookupHelpersReflectMutationsAndRemoval() throws {
+        let (store, _) = try makeStore()
+        let t0 = fixedDate(hour: 12)
+        let missingID = UUID()
+
+        XCTAssertNil(store.item(id: missingID))
+        XCTAssertFalse(store.contains(id: missingID))
+        XCTAssertFalse(store.contains(type: .text, contentHash: "missing"))
+
+        let first = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "alpha"), config: .default, now: t0)
+        )
+        let second = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "beta"), config: .default, now: t0.addingTimeInterval(5))
+        )
+
+        XCTAssertEqual(store.item(id: first.id), first)
+        XCTAssertEqual(store.item(id: second.id), second)
+        XCTAssertTrue(store.contains(id: first.id))
+        XCTAssertFalse(store.contains(id: missingID))
+        XCTAssertTrue(store.contains(type: .text, contentHash: first.contentHash))
+        XCTAssertFalse(store.contains(type: .image, contentHash: first.contentHash))
+        XCTAssertFalse(store.contains(type: .text, contentHash: "missing"))
+
+        // Re-copying updates the stored entry in place (deduplicated).
+        let recopied = try XCTUnwrap(
+            try store.record(snapshot: PasteboardSnapshot(plainText: "alpha"), config: .default, now: t0.addingTimeInterval(15))
+        )
+        XCTAssertEqual(recopied.id, first.id)
+        XCTAssertEqual(store.item(id: first.id)?.timesCopied, 2)
+        XCTAssertEqual(store.item(id: first.id)?.lastCopiedAt, t0.addingTimeInterval(15))
+
+        // Pinning keeps an entry across clearUnpinned.
+        _ = try store.togglePin(id: second.id, now: t0.addingTimeInterval(20))
+        XCTAssertEqual(store.item(id: second.id)?.isPinned, true)
+
+        _ = try store.delete(id: first.id)
+        XCTAssertNil(store.item(id: first.id))
+        XCTAssertFalse(store.contains(id: first.id))
+        XCTAssertFalse(store.contains(type: .text, contentHash: first.contentHash))
+        XCTAssertTrue(store.contains(id: second.id))
+
+        _ = try store.togglePin(id: second.id, now: t0.addingTimeInterval(25))
+        _ = try store.clearUnpinned()
+        XCTAssertNil(store.item(id: second.id))
+        XCTAssertFalse(store.contains(id: second.id))
+        XCTAssertFalse(store.contains(type: .text, contentHash: second.contentHash))
+    }
+
     // MARK: - Blobs
 
     func testImageBlobsAreWrittenReadAndDeleted() throws {

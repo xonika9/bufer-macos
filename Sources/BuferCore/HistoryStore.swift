@@ -150,6 +150,18 @@ public final class HistoryStore: @unchecked Sendable {
         lock.withLock { storedItems }
     }
 
+    public func item(id: UUID) -> ClipboardItem? {
+        lock.withLock { storedItems.first(where: { $0.id == id }) }
+    }
+
+    public func contains(id: UUID) -> Bool {
+        lock.withLock { storedItems.contains(where: { $0.id == id }) }
+    }
+
+    public func contains(type: ClipboardItemType, contentHash: String) -> Bool {
+        lock.withLock { storedItems.contains(where: { $0.type == type && $0.contentHash == contentHash }) }
+    }
+
     public var itemCount: Int {
         lock.withLock { storedItems.count }
     }

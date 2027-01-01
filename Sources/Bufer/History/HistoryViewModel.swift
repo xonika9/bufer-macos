@@ -455,7 +455,7 @@ final class HistoryViewModel {
 
     var editingItem: ClipboardItem? {
         if let editingItemID {
-            return store.items.first(where: { $0.id == editingItemID })
+            return store.item(id: editingItemID)
         }
         return selectedItem
     }
@@ -1382,7 +1382,7 @@ final class HistoryViewModel {
     }
 
     private func item(for itemID: UUID) -> ClipboardItem? {
-        store.items.first(where: { $0.id == itemID })
+        store.item(id: itemID)
     }
 
     /// Runs a clipboard write for `item`; a successful write promotes the entry before any banner is shown.
@@ -1788,7 +1788,7 @@ final class HistoryViewModel {
                 return nil
             case let .found(extracted):
                 guard store.currentClearGeneration() == expectedClearGeneration,
-                      store.items.contains(where: { $0.id == itemID }) else {
+                      store.contains(id: itemID) else {
                     return nil
                 }
                 await recordDerivedText(
@@ -1819,7 +1819,7 @@ final class HistoryViewModel {
             return nil
         }
         guard store.currentClearGeneration() == expectedClearGeneration,
-              store.items.contains(where: { $0.id == itemID }) else {
+              store.contains(id: itemID) else {
             clearScanningBannerIfActive()
             return nil
         }
@@ -1840,7 +1840,7 @@ final class HistoryViewModel {
         clearScanningBannerIfActive()
 
         guard store.currentClearGeneration() == expectedClearGeneration,
-              store.items.contains(where: { $0.id == itemID }) else {
+              store.contains(id: itemID) else {
             return nil
         }
         guard let extracted, !extracted.isEmpty else {
@@ -1859,7 +1859,7 @@ final class HistoryViewModel {
         ) else {
             return nil
         }
-        if store.items.contains(where: { $0.type == .image && $0.contentHash == cacheKey.contentHash }) {
+        if store.contains(type: .image, contentHash: cacheKey.contentHash) {
             storeImageExtractionCache(.found(extracted), for: cacheKey)
         }
         let outcome = await pasteDispatcher.copyText(extracted, target: capturedTarget)
@@ -2188,7 +2188,7 @@ final class HistoryViewModel {
         guard activeOverlay == .editContent, editOverlaySession == request.overlayToken else {
             return false
         }
-        guard let item = store.items.first(where: { $0.id == request.itemID }),
+        guard let item = store.item(id: request.itemID),
               supportsContentEditing(item) else {
             dismissEditOverlayIfStillPresenting(token: request.overlayToken)
             showEntryRemovedBanner()
@@ -2228,7 +2228,7 @@ final class HistoryViewModel {
             return false
         }
         guard let updated else {
-            if !store.items.contains(where: { $0.id == itemID }) {
+            if !store.contains(id: itemID) {
                 dismissEditOverlayIfStillPresenting(token: overlayToken)
                 showEntryRemovedBanner()
                 reloadItems()
@@ -2274,7 +2274,7 @@ final class HistoryViewModel {
     ) async -> Bool {
         mutationTracker.begin()
         defer { mutationTracker.end() }
-        guard store.items.contains(where: { $0.id == itemID }) else {
+        guard store.contains(id: itemID) else {
             return false
         }
         dismissActionsMenuIfMatching(token: actionsMenuToken)
@@ -2387,7 +2387,7 @@ final class HistoryViewModel {
     func performDelete(itemID: UUID, actionsMenuToken: UInt64? = nil) async {
         mutationTracker.begin()
         defer { mutationTracker.end() }
-        guard store.items.contains(where: { $0.id == itemID }) else {
+        guard store.contains(id: itemID) else {
             return
         }
         dismissActionsMenuIfMatching(token: actionsMenuToken)

@@ -443,19 +443,6 @@ public enum BuferPrivateStorage {
         }
     }
 
-    /// Whether `preserveCorruptFile` left a backup with `backupPrefix` in the directory. Only entry
-    /// names are inspected; backups are never opened. Returns `nil` when the directory can't be listed.
-    static func containsPreservedCorruptFile(in directoryURL: URL, backupPrefix: String) -> Bool? {
-        switch preservedCorruptFileState(in: directoryURL, backupPrefix: backupPrefix) {
-        case .present:
-            return true
-        case .absent:
-            return false
-        case .directoryMissing, .unreadable:
-            return nil
-        }
-    }
-
     struct PreservedCorruptFileInfo: Equatable {
         let name: String
         let timestamp: Int?

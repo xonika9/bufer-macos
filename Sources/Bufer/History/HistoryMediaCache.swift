@@ -329,32 +329,16 @@ final class HistoryMediaCache {
         thumbnailLoads[id]?.task
     }
 
-    func isLoadingLinkPreviewImage(for id: UUID) -> Bool {
-        linkPreviewImageLoads[id] != nil
-    }
-
     func linkPreviewImageTask(for id: UUID) -> Task<Void, Never>? {
         linkPreviewImageLoads[id]?.task
-    }
-
-    func isLoadingLinkFavicon(for id: UUID) -> Bool {
-        linkFaviconLoads[id] != nil
     }
 
     func linkFaviconTask(for id: UUID) -> Task<Void, Never>? {
         linkFaviconLoads[id]?.task
     }
 
-    func isLoadingFileIcon(forPath path: String) -> Bool {
-        fileIconLoads[path] != nil
-    }
-
     func fileIconTask(forPath path: String) -> Task<Void, Never>? {
         fileIconLoads[path]?.task
-    }
-
-    func isLoadingAppIcon(for bundleIdentifier: String) -> Bool {
-        appIconLoads[bundleIdentifier] != nil
     }
 
     func appIconTask(for bundleIdentifier: String) -> Task<Void, Never>? {
@@ -416,7 +400,7 @@ final class HistoryMediaCache {
             return
         }
         thumbnailLoads.removeValue(forKey: id)
-        guard let current = store.items.first(where: { $0.id == id }),
+        guard let current = store.item(id: id),
               Self.thumbnailSourceKey(for: current) == sourceKey else {
             return
         }
@@ -466,7 +450,7 @@ final class HistoryMediaCache {
             return
         }
         linkPreviewImageLoads.removeValue(forKey: id)
-        guard let current = store.items.first(where: { $0.id == id }),
+        guard let current = store.item(id: id),
               current.linkMetadata?.previewImageFilename == filename else {
             return
         }
@@ -520,7 +504,7 @@ final class HistoryMediaCache {
             return
         }
         linkFaviconLoads.removeValue(forKey: id)
-        guard let current = store.items.first(where: { $0.id == id }),
+        guard let current = store.item(id: id),
               current.linkMetadata?.faviconFilename == filename else {
             return
         }
@@ -653,7 +637,7 @@ final class HistoryMediaCache {
             return
         }
         imagePreviewLoads.removeValue(forKey: id)
-        guard store.items.contains(where: { $0.id == id }) else {
+        guard store.contains(id: id) else {
             return
         }
         if let decoded {
@@ -752,7 +736,7 @@ final class HistoryMediaCache {
         // Cancelling or replacing a load drops its token, so a stale decode never reaches the cache.
         guard self[keyPath: keyPath][id]?.token == token else { return }
         self[keyPath: keyPath].removeValue(forKey: id)
-        guard store.items.first(where: { $0.id == id })?.lastCopiedAt == lastCopiedAt else { return }
+        guard store.item(id: id)?.lastCopiedAt == lastCopiedAt else { return }
         commit(self, id, lastCopiedAt, value)
         onImagePreviewLoaded?()
     }
