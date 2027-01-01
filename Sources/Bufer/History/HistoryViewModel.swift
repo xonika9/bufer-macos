@@ -1967,6 +1967,7 @@ final class HistoryViewModel {
                 generation: extractionGeneration,
                 expectedClearGeneration: expectedClearGeneration
             ) else {
+                syncFromStore(prefetchLinks: false)
                 return
             }
             reloadItems()

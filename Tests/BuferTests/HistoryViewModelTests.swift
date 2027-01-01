@@ -2813,7 +2813,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         let gate = MutationHookGate()
         harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
-        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+        defer {
+            harness.store.onBeforeAsyncOperationForTesting = nil
+            gate.release()
+        }
 
         let task = Task { @MainActor in
             await viewModel.performCopyTextFromImage()
@@ -2867,7 +2870,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.selectItem(image.id)
         let gate = MutationHookGate()
         harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
-        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+        defer {
+            harness.store.onBeforeAsyncOperationForTesting = nil
+            gate.release()
+        }
 
         let task = Task { @MainActor in
             await viewModel.performCopyTextFromImage()
@@ -2906,7 +2912,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         // Fresh-extraction branch cancelled while recordDerivedText is paused.
         let freshGate = MutationHookGate()
         harness.store.onBeforeAsyncOperationForTesting = { freshGate.enter() }
-        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+        defer {
+            harness.store.onBeforeAsyncOperationForTesting = nil
+            freshGate.release()
+        }
 
         let freshTask = Task { @MainActor in
             await viewModel.performCopyTextFromImage()
@@ -2924,12 +2933,14 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(harness.writer.payloads.isEmpty)
         XCTAssertEqual(harness.closePanel.count, 0)
         XCTAssertEqual(harness.activator.requestedActivations.count, 0)
+        XCTAssertEqual(viewModel.totalItemCount, harness.store.itemCount)
+        XCTAssertEqual(Set(viewModel.flatItems.map(\.id)), Set(harness.store.items.map(\.id)))
+        XCTAssertTrue(viewModel.flatItems.contains(where: { $0.plainText == "Stale Cancelled OCR" }))
         XCTAssertEqual(viewModel.selectedItemID, other.id)
         XCTAssertFalse(viewModel.hasPendingMutations)
 
         // Populate cache normally, then cancel cache-hit branch while recordDerivedText is paused.
         harness.store.onBeforeAsyncOperationForTesting = nil
-        viewModel.reloadItems()
         viewModel.selectItem(image.id)
         let seeded = await viewModel.performCopyTextFromImage()
         XCTAssertEqual(seeded, "Stale Cancelled OCR")
@@ -2940,6 +2951,7 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         viewModel.selectItem(image.id)
         let cachedGate = MutationHookGate()
         harness.store.onBeforeAsyncOperationForTesting = { cachedGate.enter() }
+        defer { cachedGate.release() }
 
         let cachedTask = Task { @MainActor in
             await viewModel.performCopyTextFromImage()
@@ -2957,6 +2969,9 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(harness.writer.payloads.count, writesBefore)
         XCTAssertEqual(harness.closePanel.count, closesBefore)
         XCTAssertEqual(harness.activator.requestedActivations.count, activationsBefore)
+        XCTAssertEqual(viewModel.totalItemCount, harness.store.itemCount)
+        XCTAssertEqual(Set(viewModel.flatItems.map(\.id)), Set(harness.store.items.map(\.id)))
+        XCTAssertTrue(viewModel.flatItems.contains(where: { $0.plainText == "Stale Cancelled OCR" }))
         XCTAssertEqual(viewModel.selectedItemID, other.id)
         XCTAssertFalse(viewModel.hasPendingMutations)
     }
@@ -2976,7 +2991,10 @@ final class HistoryViewModelTests: TemporaryDirectoryTestCase {
 
         let gate = MutationHookGate(blockCount: 1)
         harness.store.onBeforeAsyncOperationForTesting = { gate.enter() }
-        defer { harness.store.onBeforeAsyncOperationForTesting = nil }
+        defer {
+            harness.store.onBeforeAsyncOperationForTesting = nil
+            gate.release()
+        }
 
         let firstTask = Task { @MainActor in
             await viewModel.performCopyTextFromImage()
