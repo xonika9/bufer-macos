@@ -403,19 +403,27 @@ private struct RTFPlainTextParser {
             return
         }
         if let decoded = String(bytes: pendingEncodedBytes, encoding: textEncoding) {
-            output.append(decoded)
+            appendWithoutNUL(decoded)
         } else {
             for byte in pendingEncodedBytes {
                 if let decodedByte = String(bytes: [byte], encoding: textEncoding) {
-                    output.append(decodedByte)
+                    appendWithoutNUL(decodedByte)
                 } else if let fallbackByte = String(bytes: [byte], encoding: .windowsCP1252) {
-                    output.append(fallbackByte)
-                } else {
+                    appendWithoutNUL(fallbackByte)
+                } else if byte != 0 {
                     output.append(Character(UnicodeScalar(byte)))
                 }
             }
         }
         pendingEncodedBytes.removeAll(keepingCapacity: true)
+    }
+
+    private mutating func appendWithoutNUL(_ text: String) {
+        if text.unicodeScalars.contains(where: { $0.value == 0 }) {
+            output.append(String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.value != 0 })))
+        } else {
+            output.append(text)
+        }
     }
 
     private mutating func breakTextRun() {
@@ -428,7 +436,8 @@ private struct RTFPlainTextParser {
             return
         }
         pendingHighSurrogate = nil
-        guard byte != 0 else {
+        if byte == 0 {
+            flushEncodedBytes()
             return
         }
         if byte >= 0x80 {
@@ -489,7 +498,9 @@ private struct RTFPlainTextParser {
         }
         if !skip {
             let value = (high << 4) | low
-            if value != 0 {
+            if value == 0 {
+                flushEncodedBytes()
+            } else {
                 pendingEncodedBytes.append(value)
             }
         }

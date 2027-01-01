@@ -884,6 +884,18 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let rawResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: Data(rawBytes))))
         XCTAssertEqual(rawResult.plainText, "XY")
         XCTAssertFalse(rawResult.plainText?.unicodeScalars.contains("\0") ?? true)
+
+        // UTF-7 (+AAA-) decodes from non-zero bytes to U+0000 and must be stripped
+        let utf7RTF = Data("{\\rtf1\\ansicpg65000 A\\'2b\\'41\\'41\\'41\\'2dB}".utf8)
+        let utf7Result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: utf7RTF)))
+        XCTAssertEqual(utf7Result.plainText, "AB")
+        XCTAssertFalse(utf7Result.plainText?.unicodeScalars.contains("\0") ?? true)
+
+        // Dropped NUL must flush pending multibyte sequences so bytes do not splice into "é"
+        let splitUTF8RTF = Data("{\\rtf1\\ansicpg65001 \\'c3\\'00\\'a9}".utf8)
+        let splitUTF8Result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: splitUTF8RTF)))
+        XCTAssertNotEqual(splitUTF8Result.plainText, "é")
+        XCTAssertFalse(splitUTF8Result.plainText?.unicodeScalars.contains("\0") ?? true)
     }
 
     func testHTMLEntityDecoderRejectsSignedNumericEntities() {
