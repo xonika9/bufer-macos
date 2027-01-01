@@ -505,14 +505,7 @@ final class ClipboardMonitor {
             submitCapture(snapshot)
             return
         }
-        switch reader.accessBehavior {
-        case .ask:
-            accessState = .requiresApproval
-        case .alwaysDeny:
-            accessState = .denied
-        default:
-            break
-        }
+        refreshAccessState()
     }
 
     private func captureIfAllowed(

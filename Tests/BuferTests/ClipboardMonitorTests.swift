@@ -524,6 +524,97 @@ final class ClipboardMonitorTests: XCTestCase {
         }
     }
 
+    func testDefaultBehaviorRecoversFromRestrictedStateAcrossNonPayloadAndAlwaysAllowReads() async throws {
+        let initialStates: [(NSPasteboard.AccessBehavior, PasteboardAccessState)] = [
+            (.ask, .requiresApproval),
+            (.alwaysDeny, .denied)
+        ]
+        let outcomes: [(PasteboardReadOutcome, Int)] = [
+            (.noItems, 2),
+            (.ignored, 2),
+            (.changeCountMismatch, 1),
+            (.snapshot(PasteboardSnapshot()), 2)
+        ]
+        let behaviorsAfterRead: [NSPasteboard.AccessBehavior?] = [nil, .alwaysAllow]
+
+        for (initialBehavior, expectedInitialState) in initialStates {
+            for (outcome, expectedChangeCount) in outcomes {
+                for behaviorAfterRead in behaviorsAfterRead {
+                    let directory = try makeTestDirectory(prefix: "BuferMonitorDefaultRecover")
+                    defer { removeTestDirectory(directory) }
+                    let store = makeStore(in: directory)
+                    let reader = FakePasteboardReader()
+                    reader.accessBehavior = initialBehavior
+                    let monitor = makeMonitor(reader: reader, appProvider: TestFrontmostAppProvider(), store: store)
+                    defer { monitor.stop() }
+
+                    var transitions: [PasteboardAccessState] = []
+                    monitor.onAccessStateChanged = { transitions.append($0) }
+                    monitor.start()
+
+                    reader.changeCount = 1
+                    monitor.pollOnce()
+                    XCTAssertEqual(monitor.accessState, expectedInitialState)
+                    XCTAssertEqual(monitor.lastChangeCount, 1)
+                    XCTAssertEqual(transitions, [expectedInitialState])
+                    XCTAssertEqual(reader.readCallCount, 0)
+
+                    reader.accessBehavior = .default
+                    reader.behaviorAfterRead = behaviorAfterRead
+                    reader.readOutcomeOverride = outcome
+                    reader.changeCount = 2
+                    monitor.pollOnce()
+                    await monitor.flushPendingCaptures()
+
+                    XCTAssertEqual(
+                        monitor.accessState,
+                        .allowed,
+                        "Expected recovery from \(expectedInitialState) on \(outcome) with behaviorAfterRead=\(String(describing: behaviorAfterRead))"
+                    )
+                    XCTAssertEqual(transitions, [expectedInitialState, .allowed])
+                    XCTAssertEqual(monitor.lastChangeCount, expectedChangeCount)
+                    XCTAssertEqual(reader.readCallCount, 1)
+                    XCTAssertTrue(store.items.isEmpty)
+                }
+            }
+        }
+    }
+
+    func testDefaultBehaviorRecoversFromRestrictedStateOnReadableSnapshot() async throws {
+        for (initialBehavior, expectedInitialState) in [
+            (NSPasteboard.AccessBehavior.ask, PasteboardAccessState.requiresApproval),
+            (.alwaysDeny, .denied)
+        ] {
+            let directory = try makeTestDirectory(prefix: "BuferMonitorDefaultRecoverPayload")
+            defer { removeTestDirectory(directory) }
+            let store = makeStore(in: directory)
+            let reader = FakePasteboardReader()
+            reader.accessBehavior = initialBehavior
+            let monitor = makeMonitor(reader: reader, appProvider: TestFrontmostAppProvider(), store: store)
+            defer { monitor.stop() }
+
+            var transitions: [PasteboardAccessState] = []
+            monitor.onAccessStateChanged = { transitions.append($0) }
+            monitor.start()
+
+            reader.changeCount = 1
+            monitor.pollOnce()
+            XCTAssertEqual(monitor.accessState, expectedInitialState)
+            XCTAssertEqual(transitions, [expectedInitialState])
+
+            reader.accessBehavior = .default
+            reader.snapshot = PasteboardSnapshot(plainText: "recovered")
+            reader.changeCount = 2
+            monitor.pollOnce()
+            await monitor.flushPendingCaptures()
+
+            XCTAssertEqual(monitor.accessState, .allowed)
+            XCTAssertEqual(transitions, [expectedInitialState, .allowed])
+            XCTAssertEqual(monitor.lastChangeCount, 2)
+            XCTAssertEqual(store.items.map(\.plainText), ["recovered"])
+        }
+    }
+
     func testImageCaptureRunsOffMainAndNotifiesObserverOnMainActor() async throws {
         let directory = try makeTestDirectory(prefix: "BuferMonitorImage")
         defer { removeTestDirectory(directory) }
