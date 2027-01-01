@@ -350,12 +350,19 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         }
         XCTAssertEqual(sut.historyStore.itemCount, 105)
 
+        var historyChangedCount = 0
+        var historyClearedCount = 0
+        sut.model.onHistoryChanged = { historyChangedCount += 1 }
+        sut.model.onHistoryCleared = { historyClearedCount += 1 }
+
         await sut.model.setHistoryLimit(.items100)
 
         XCTAssertEqual(sut.model.historyLimit, .items100)
         XCTAssertEqual(sut.model.config.historyLimit, .items100)
         XCTAssertEqual(sut.configStore.load().historyLimit, .items100)
         XCTAssertEqual(sut.historyStore.itemCount, 100)
+        XCTAssertEqual(historyChangedCount, 1)
+        XCTAssertEqual(historyClearedCount, 0)
         XCTAssertNil(sut.historyStore.items.first(where: { $0.plainText == "item-0" }))
         XCTAssertNotNil(sut.historyStore.items.first(where: { $0.plainText == "item-104" }))
     }
@@ -381,11 +388,18 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(sut.historyStore.itemCount, 2)
 
+        var historyChangedCount = 0
+        var historyClearedCount = 0
+        sut.model.onHistoryChanged = { historyChangedCount += 1 }
+        sut.model.onHistoryCleared = { historyClearedCount += 1 }
+
         await sut.model.setRetentionPeriod(.sevenDays)
 
         XCTAssertEqual(sut.model.retentionPeriod, .sevenDays)
         XCTAssertEqual(sut.model.config.retentionPeriod, .sevenDays)
         XCTAssertEqual(sut.configStore.load().retentionPeriod, .sevenDays)
+        XCTAssertEqual(historyChangedCount, 1)
+        XCTAssertEqual(historyClearedCount, 0)
         XCTAssertEqual(sut.historyStore.items.map(\.plainText), ["recent"])
     }
 
@@ -461,12 +475,15 @@ final class SettingsViewModelTests: TemporaryDirectoryTestCase {
         )
         XCTAssertEqual(sut.historyStore.itemCount, 3)
 
+        var changedCount = 0
         var clearedCount = 0
+        sut.model.onHistoryChanged = { changedCount += 1 }
         sut.model.onHistoryCleared = { clearedCount += 1 }
 
         let removed = await sut.model.clearUnpinnedHistory()
 
         XCTAssertEqual(removed, 2)
+        XCTAssertEqual(changedCount, 0)
         XCTAssertEqual(clearedCount, 1)
         XCTAssertEqual(sut.historyStore.items.map(\.id), [pinned.id])
         XCTAssertEqual(sut.historyStore.items.first?.isPinned, true)

@@ -61,7 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updaterStartupID: UUID?
     private var hasRepliedToTermination = false
     private(set) var isTerminating = false
-    private var pendingContextClearHistoryTask: Task<Void, Never>?
+    private(set) var pendingContextClearHistoryTask: Task<Void, Never>?
+    private var pendingContextClearHistoryTaskID: UUID?
+    private var isPresentingClearHistoryConfirmation = false
     private(set) var terminationTask: Task<Void, Never>?
     private(set) var maintenanceTimer: Timer?
     private(set) var maintenanceTask: Task<Void, Never>?
@@ -435,6 +437,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings.onPasteboardAccessStateChanged = { [weak self] _ in
             self?.updateStatusItemAppearance()
+        }
+        settings.onHistoryChanged = { [weak self] in
+            self?.historyViewModel.reloadItems()
         }
         settings.onHistoryCleared = { [weak self] in
             guard let self else { return }
@@ -813,7 +818,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func contextClearHistory() {
-        guard !isTerminating else { return }
+        guard !isTerminating,
+              !isPresentingClearHistoryConfirmation,
+              pendingContextClearHistoryTask == nil else {
+            return
+        }
+        isPresentingClearHistoryConfirmation = true
         let confirmed: Bool
         if let clearHistoryConfirmation {
             confirmed = clearHistoryConfirmation()
@@ -823,13 +833,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.window.level = .modalPanel
             confirmed = alert.runModal() == .alertFirstButtonReturn
         }
-        guard confirmed else { return }
-        pendingContextClearHistoryTask = Task { @MainActor [weak self] in
+        isPresentingClearHistoryConfirmation = false
+        guard !isTerminating,
+              confirmed,
+              pendingContextClearHistoryTask == nil else {
+            return
+        }
+        let id = UUID()
+        pendingContextClearHistoryTaskID = id
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            _ = await settings.clearUnpinnedHistory()
-            if settings.configErrorMessage != nil {
-                showSettings()
+            defer {
+                if self.pendingContextClearHistoryTaskID == id {
+                    self.pendingContextClearHistoryTaskID = nil
+                    self.pendingContextClearHistoryTask = nil
+                }
             }
+            _ = await self.settings.clearUnpinnedHistory()
+            if !self.isTerminating, self.settings.configErrorMessage != nil {
+                self.showSettings()
+            }
+        }
+        if pendingContextClearHistoryTaskID == id {
+            pendingContextClearHistoryTask = task
         }
     }
 

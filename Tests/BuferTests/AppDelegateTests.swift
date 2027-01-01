@@ -178,10 +178,235 @@ final class AppDelegateTests: XCTestCase {
         delegate.contextClearHistory()
         await delegate.waitForPendingContextClearHistory()
 
+        XCTAssertNil(delegate.pendingContextClearHistoryTask)
         XCTAssertNotNil(delegate.settings.configErrorMessage)
         XCTAssertTrue(delegate.panelController.isVisible)
         XCTAssertEqual(delegate.panelController.mode, .settings)
         XCTAssertEqual(context.historyStore.itemCount, 1)
+    }
+
+    func testContextClearHistorySkipsLaunchWhenTerminationStartsDuringConfirmation() async throws {
+        let context = try makeContext(shutdownFlushTimeout: .seconds(2))
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "keep-on-shutdown"),
+            config: .default
+        )
+        delegate.historyViewModel.reloadItems()
+
+        context.confirmationBox.result = true
+        context.confirmationBox.onConfirm = {
+            _ = delegate.applicationShouldTerminate(.shared)
+        }
+        delegate.contextClearHistory()
+        XCTAssertEqual(context.confirmationBox.confirmCount, 1)
+        XCTAssertNil(delegate.pendingContextClearHistoryTask)
+
+        await delegate.terminationTask?.value
+        await delegate.waitForPendingContextClearHistory()
+
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+        XCTAssertEqual(context.historyStore.itemCount, 1)
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 1)
+    }
+
+    func testContextClearHistoryClearsTaskOnCompletionAndPreventsInFlightOverwrite() async throws {
+        let context = try makeContext(shutdownFlushTimeout: .seconds(2))
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "clear-me"),
+            config: .default
+        )
+
+        let gate = MutationHookGate()
+        context.historyStore.onBeforeAsyncOperationForTesting = { gate.enter() }
+        context.confirmationBox.result = true
+
+        delegate.contextClearHistory()
+        let firstTask = try XCTUnwrap(delegate.pendingContextClearHistoryTask)
+        await gate.waitUntilEntered()
+        XCTAssertEqual(context.confirmationBox.confirmCount, 1)
+
+        delegate.contextClearHistory()
+        XCTAssertEqual(context.confirmationBox.confirmCount, 1)
+        XCTAssertEqual(delegate.pendingContextClearHistoryTask, firstTask)
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateLater)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(
+            context.terminationRecorder.replies.isEmpty,
+            "Termination must await the original in-flight clear history task"
+        )
+
+        gate.release()
+        await firstTask.value
+        await delegate.waitForPendingContextClearHistory()
+        await delegate.terminationTask?.value
+        context.historyStore.onBeforeAsyncOperationForTesting = nil
+
+        XCTAssertNil(delegate.pendingContextClearHistoryTask)
+        XCTAssertEqual(context.terminationRecorder.replies, [true])
+        XCTAssertEqual(context.historyStore.itemCount, 0)
+    }
+
+    func testContextClearHistoryAllowsSubsequentClearAfterCompletion() async throws {
+        let context = try makeContext()
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "first"),
+            config: .default
+        )
+        context.confirmationBox.result = true
+        delegate.contextClearHistory()
+        XCTAssertNotNil(delegate.pendingContextClearHistoryTask)
+        await delegate.waitForPendingContextClearHistory()
+        XCTAssertNil(delegate.pendingContextClearHistoryTask)
+        XCTAssertEqual(context.historyStore.itemCount, 0)
+
+        try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "second"),
+            config: .default
+        )
+        delegate.contextClearHistory()
+        XCTAssertNotNil(delegate.pendingContextClearHistoryTask)
+        await delegate.waitForPendingContextClearHistory()
+        XCTAssertNil(delegate.pendingContextClearHistoryTask)
+        XCTAssertEqual(context.confirmationBox.confirmCount, 2)
+        XCTAssertEqual(context.historyStore.itemCount, 0)
+    }
+
+    func testRetentionChangesReloadHistoryWithoutPurgingPreviewFiles() async throws {
+        var config = BuferConfig.default
+        config.historyLimit = .items1000
+        config.retentionPeriod = .forever
+        let context = try makeContext(initialConfig: config)
+        defer { cleanUp(context) }
+        let delegate = context.delegate
+
+        let (staleFile, recentFile) = try seedPreviewFiles(
+            in: context.previewDirectory,
+            staleName: "active-stale.png",
+            recentName: "active-recent.png"
+        )
+
+        let oldDate = Date(timeIntervalSince1970: 1_577_836_800)
+        let recentBase = Date(timeIntervalSince1970: 4_102_444_800)
+        try context.historyStore.record(
+            snapshot: PasteboardSnapshot(plainText: "expired-by-retention"),
+            config: config,
+            now: oldDate
+        )
+        for index in 0..<105 {
+            try context.historyStore.record(
+                snapshot: PasteboardSnapshot(plainText: "limit-\(index)"),
+                config: config,
+                now: recentBase.addingTimeInterval(TimeInterval(index))
+            )
+        }
+        delegate.historyViewModel.reloadItems()
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 106)
+
+        await delegate.settings.setRetentionPeriod(.sevenDays)
+        XCTAssertEqual(context.historyStore.itemCount, 105)
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 105)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staleFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recentFile.path))
+
+        await delegate.settings.setHistoryLimit(.items100)
+        XCTAssertEqual(context.historyStore.itemCount, 100)
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 100)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staleFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recentFile.path))
+
+        _ = await delegate.settings.clearUnpinnedHistory()
+        XCTAssertEqual(context.historyStore.itemCount, 0)
+        XCTAssertEqual(delegate.historyViewModel.totalItemCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recentFile.path))
+    }
+
+    // MARK: - PendingMutationTracker
+
+    func testPendingMutationTrackerIdleFastPath() async {
+        let tracker = PendingMutationTracker()
+        XCTAssertTrue(tracker.isIdle)
+        await tracker.waitUntilIdle()
+        XCTAssertTrue(tracker.isIdle)
+    }
+
+    func testPendingMutationTrackerWaitsForOutermostNestedEnd() async {
+        let tracker = PendingMutationTracker()
+        tracker.begin()
+        tracker.begin()
+        XCTAssertFalse(tracker.isIdle)
+
+        var waiterStarted = false
+        var events: [String] = []
+        let waiter = Task { @MainActor in
+            waiterStarted = true
+            await tracker.waitUntilIdle()
+            events.append("resumed")
+        }
+        while !waiterStarted {
+            await Task.yield()
+        }
+
+        tracker.end()
+        events.append("inner-ended")
+        XCTAssertFalse(tracker.isIdle)
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        XCTAssertEqual(events, ["inner-ended"])
+
+        tracker.end()
+        events.append("outer-ended")
+        XCTAssertTrue(tracker.isIdle)
+        await waiter.value
+        XCTAssertEqual(events, ["inner-ended", "outer-ended", "resumed"])
+    }
+
+    func testPendingMutationTrackerResumesAllConcurrentWaiters() async {
+        let tracker = PendingMutationTracker()
+        tracker.begin()
+        XCTAssertFalse(tracker.isIdle)
+
+        let waiterCount = 5
+        var startedCount = 0
+        var resumedIDs: [Int] = []
+        let waiters = (0..<waiterCount).map { id in
+            Task { @MainActor in
+                startedCount += 1
+                await tracker.waitUntilIdle()
+                resumedIDs.append(id)
+            }
+        }
+        while startedCount < waiterCount {
+            await Task.yield()
+        }
+        XCTAssertTrue(resumedIDs.isEmpty)
+
+        tracker.end()
+        XCTAssertTrue(tracker.isIdle)
+        for waiter in waiters {
+            await waiter.value
+        }
+
+        XCTAssertEqual(resumedIDs.count, waiterCount)
+        XCTAssertEqual(Set(resumedIDs), Set(0..<waiterCount))
+
+        // Subsequent idle wait and fresh begin/end cycle still work cleanly.
+        await tracker.waitUntilIdle()
+        tracker.begin()
+        XCTAssertFalse(tracker.isIdle)
+        tracker.end()
+        XCTAssertTrue(tracker.isIdle)
     }
 
     func testPresentExcludedAppPickerPreservesSettingsPanelAndRejectsBundlelessApp() throws {
@@ -1747,10 +1972,12 @@ private final class AppDelegateTerminationRecorder {
 @MainActor
 private final class AppDelegateConfirmationBox {
     var result = true
+    var onConfirm: (@MainActor () -> Void)?
     private(set) var confirmCount = 0
 
     func confirm() -> Bool {
         confirmCount += 1
+        onConfirm?()
         return result
     }
 }

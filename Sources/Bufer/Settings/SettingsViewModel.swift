@@ -39,6 +39,7 @@ final class SettingsViewModel {
     @ObservationIgnored var onTrackingPausedChanged: ((Bool) -> Void)?
     @ObservationIgnored var onHistoryWriteFailureChanged: ((Bool) -> Void)?
     @ObservationIgnored var onPasteboardAccessStateChanged: ((PasteboardAccessState) -> Void)?
+    @ObservationIgnored var onHistoryChanged: (() -> Void)?
     @ObservationIgnored var onHistoryCleared: (() -> Void)?
     @ObservationIgnored var onAppearanceChanged: ((AppearanceMode) -> Void)?
     @ObservationIgnored var onFetchLinkPreviewsChanged: ((Bool) -> Void)?
@@ -381,7 +382,7 @@ final class SettingsViewModel {
         }
         refreshHistoryStatus()
         if removed > 0 {
-            onHistoryCleared?()
+            onHistoryChanged?()
         }
     }
 
