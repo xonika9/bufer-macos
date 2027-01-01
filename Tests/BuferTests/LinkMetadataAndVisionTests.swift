@@ -826,7 +826,63 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
     }
 
     func testConcurrentDNSLookupsRespectConcurrencyCapAndPositiveCache() async throws {
+        final class WaveGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private let target: Int
+            private var arrived = 0
+            private var opened = false
+            private let releaseSemaphore = DispatchSemaphore(value: 0)
+            private let filledSemaphore = DispatchSemaphore(value: 0)
+            private var waiterCount = 0
+
+            init(target: Int) {
+                self.target = target
+            }
+
+            func arriveAndWaitIfNeeded(timeout: DispatchTime) {
+                let (shouldWait, didFill) = lock.withLock { () -> (Bool, Bool) in
+                    arrived += 1
+                    let filled = arrived == target
+                    let wait = !opened && arrived <= target
+                    if wait {
+                        waiterCount += 1
+                    }
+                    return (wait, filled)
+                }
+                if didFill {
+                    filledSemaphore.signal()
+                }
+                if shouldWait {
+                    _ = releaseSemaphore.wait(timeout: timeout)
+                }
+            }
+
+            func waitUntilFilled(timeout: DispatchTime) async -> Bool {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async { [filledSemaphore] in
+                        continuation.resume(returning: filledSemaphore.wait(timeout: timeout) == .success)
+                    }
+                }
+            }
+
+            func open() {
+                let toSignal = lock.withLock { () -> Int in
+                    opened = true
+                    let count = waiterCount
+                    waiterCount = 0
+                    return count
+                }
+                for _ in 0..<toSignal {
+                    releaseSemaphore.signal()
+                }
+            }
+        }
+
         let tracker = ConcurrencyTracker()
+        let concurrencyCap = LinkMetadataFetcher.maxConcurrentDNSLookups
+        let waveGate = WaveGate(target: concurrencyCap)
+        defer { waveGate.open() }
+
         let faviconPNG = makeTestPNG(width: 16, height: 16)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockLinkURLProtocol.self]
@@ -860,7 +916,9 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
                 if host == "flaky-private.example.com" {
                     return tracker.lookupCount(for: host) == 1 ? ["127.0.0.1"] : ["93.184.216.34"]
                 }
-                Thread.sleep(forTimeInterval: 0.03)
+                if host.hasPrefix("host-") {
+                    waveGate.arriveAndWaitIfNeeded(timeout: .now() + 5)
+                }
                 return ["93.184.216.34"]
             }
         )
@@ -873,6 +931,17 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
                     await fetcher.dnsResolver.isSafePublicURLAsync(url)
                 }
             }
+            let filled = await waveGate.waitUntilFilled(timeout: .now() + 5)
+            XCTAssertTrue(filled, "Timed out waiting for \(concurrencyCap) concurrent DNS lookups")
+            // Briefly hold all cap slots open so any regression above the cap can enter.
+            try? await Task.sleep(nanoseconds: 15_000_000)
+            XCTAssertEqual(
+                tracker.maxConcurrent,
+                concurrencyCap,
+                "Observed \(tracker.maxConcurrent) concurrent DNS lookups; expected cap \(concurrencyCap)"
+            )
+            waveGate.open()
+
             var collected: [Bool] = []
             for await result in group {
                 collected.append(result)
@@ -882,12 +951,11 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
 
         XCTAssertEqual(results.count, totalLookups)
         XCTAssertTrue(results.allSatisfy { $0 })
-        XCTAssertLessThanOrEqual(
+        XCTAssertEqual(
             tracker.maxConcurrent,
-            LinkMetadataFetcher.maxConcurrentDNSLookups,
-            "Observed \(tracker.maxConcurrent) concurrent DNS lookups exceeding cap \(LinkMetadataFetcher.maxConcurrentDNSLookups)"
+            concurrencyCap,
+            "Observed \(tracker.maxConcurrent) concurrent DNS lookups; expected cap \(concurrencyCap)"
         )
-        XCTAssertGreaterThanOrEqual(tracker.maxConcurrent, 2)
 
         let metadataResult = await fetcher.fetchMetadata(for: "https://cached.example.com/deep/page")
         let metadata = try XCTUnwrap(metadataResult)
@@ -1493,15 +1561,20 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(unresolved.hasTransientAssetFailure)
         XCTAssertNil(unresolved.previewImageData)
 
+        let releaseSlowDNS = DispatchSemaphore(value: 0)
+        defer { releaseSlowDNS.signal() }
         let slowDNS = try await fetchAssetPage(
             image: pngResponse(),
             icon: pngResponse(),
             resolveHostAddresses: { host in
-                if host == "img.example.com" { Thread.sleep(forTimeInterval: 0.6) }
+                if host == "img.example.com" {
+                    _ = releaseSlowDNS.wait(timeout: .now() + 5)
+                }
                 return ["93.184.216.34"]
             },
-            dnsLookupTimeoutSeconds: 0.2
+            dnsLookupTimeoutSeconds: 0.08
         )
+        releaseSlowDNS.signal()
         XCTAssertTrue(slowDNS.hasTransientAssetFailure)
 
         let unresolvedRedirect = try await fetchAssetPage(

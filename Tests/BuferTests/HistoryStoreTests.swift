@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import ImageIO
 import XCTest
+import zlib
 @testable import BuferCore
 
 final class HistoryStoreTests: TemporaryDirectoryTestCase {
@@ -2139,31 +2140,11 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: nestedBlob.path))
     }
 
-    private func makePinnedItemsExemptFromEviction(
-        count: Int,
-        plainText: String,
-        startingAt start: Date
-    ) -> [ClipboardItem] {
-        (0..<count).map { index in
-            let timestamp = start.addingTimeInterval(Double(index))
-            return makeItem(
-                title: "filler-\(index)",
-                plainText: plainText,
-                lastCopiedAt: timestamp,
-                pinned: true,
-                pinnedAt: timestamp
-            )
-        }
-    }
-
     func testPersistFailureRollsBackInMemoryStateAndCleansUpNewlyWrittenBlobs() throws {
+        XCTAssertEqual(BuferConstants.maxHistoryManifestBytes, 64 * 1024 * 1024)
+
         let directory = try makeDirectory()
         let now = fixedDate()
-        var seeded = makePinnedItemsExemptFromEviction(
-            count: 31,
-            plainText: String(repeating: "z", count: BuferConstants.maxTextPayloadBytes),
-            startingAt: now
-        )
         let targetLink = makeItem(
             type: .link,
             title: "https://example.com/rollback",
@@ -2182,30 +2163,16 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
             pinned: true,
             pinnedAt: now.addingTimeInterval(60)
         )
-        seeded.append(targetLink)
-        seeded.append(targetText)
-
-        let padPlaceholder = makeItem(
-            title: "pad",
-            plainText: "",
-            lastCopiedAt: now.addingTimeInterval(70),
-            pinned: true,
-            pinnedAt: now.addingTimeInterval(70)
-        )
-        seeded.append(padPlaceholder)
+        let seeded = [targetLink, targetText]
         try writeManifest(seeded, into: directory)
+
         let historyURL = directory.appendingPathComponent("history.json")
-        let baseSize = try Data(contentsOf: historyURL).count
-        let headroomTooSmallForAnyMutation = 100
-        let padLength = BuferConstants.maxHistoryManifestBytes - baseSize - headroomTooSmallForAnyMutation
-        XCTAssertGreaterThan(padLength, 0)
-        XCTAssertLessThanOrEqual(padLength, BuferConstants.maxTextPayloadBytes)
-        seeded[seeded.count - 1].plainText = String(repeating: "p", count: padLength)
-        try writeManifest(seeded, into: directory)
-
         let baselineDiskData = try Data(contentsOf: historyURL)
-        XCTAssertLessThanOrEqual(baselineDiskData.count, BuferConstants.maxHistoryManifestBytes)
-        let store = HistoryStore(directoryURL: directory)
+        let headroomTooSmallForAnyMutation = 100
+        let manifestBudget = baselineDiskData.count + headroomTooSmallForAnyMutation
+        XCTAssertLessThanOrEqual(baselineDiskData.count, manifestBudget)
+
+        let store = HistoryStore(directoryURL: directory, maxManifestBytes: manifestBudget)
         XCTAssertEqual(store.itemCount, seeded.count)
         let baselineItems = store.items
         let blobsDirectory = directory.appendingPathComponent("blobs", isDirectory: true)
@@ -2326,7 +2293,7 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
 
     func testRecopyingImageLargerThanThumbnailLimitKeepsExistingBlob() throws {
         let (store, _) = try makeStore()
-        let png = makeNoisePNG(side: 1_024)
+        let png = makeUncompressedPNG(side: 728)
         XCTAssertGreaterThan(png.count, HistoryStore.maxThumbnailBlobBytes)
         let snapshot = PasteboardSnapshot(imageData: png, imageIsPNG: true)
 
@@ -3022,28 +2989,76 @@ final class HistoryStoreTests: TemporaryDirectoryTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    private func makeNoisePNG(side: Int) -> Data {
-        var state: UInt32 = 0x1234_5678
-        var pixels = [UInt8](repeating: 255, count: side * side * 4)
-        for index in pixels.indices where index % 4 != 3 {
-            state ^= state << 13
-            state ^= state >> 17
-            state ^= state << 5
-            pixels[index] = UInt8(truncatingIfNeeded: state)
+    /// Produces a valid RGBA PNG using uncompressed (stored) DEFLATE blocks so callers can
+    /// exceed byte-size thresholds deterministically without spending time generating noise or
+    /// running zlib compression.
+    private func makeUncompressedPNG(side: Int) -> Data {
+        let rowBytes = side * 4
+        let rawRowCount = 1 + rowBytes
+        let rawLength = side * rawRowCount
+        var raw = Data(count: rawLength)
+        raw.withUnsafeMutableBytes { buf in
+            guard let base = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for y in 0..<side {
+                let row = base + y * rawRowCount
+                row[0] = 0
+                memset(row + 1, 0xFF, rowBytes)
+            }
         }
-        let context = CGContext(
-            data: &pixels,
-            width: side,
-            height: side,
-            bitsPerComponent: 8,
-            bytesPerRow: side * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        let output = CFDataCreateMutable(nil, 0)!
-        let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil)!
-        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-        return output as Data
+
+        func appendBigEndianUInt32(_ value: UInt32, to data: inout Data) {
+            var bigEndian = value.bigEndian
+            withUnsafeBytes(of: &bigEndian) { data.append(contentsOf: $0) }
+        }
+
+        func appendChunk(type: StaticString, payload: Data, to data: inout Data) {
+            appendBigEndianUInt32(UInt32(payload.count), to: &data)
+            let typeStart = data.count
+            data.append(type.utf8Start, count: type.utf8CodeUnitCount)
+            data.append(payload)
+            let crc = data[typeStart..<data.count].withUnsafeBytes { ptr -> UInt32 in
+                let initial = zlib.crc32(0, nil, 0)
+                let bytes = ptr.baseAddress?.assumingMemoryBound(to: Bytef.self)
+                return UInt32(truncatingIfNeeded: zlib.crc32(initial, bytes, uInt(ptr.count)))
+            }
+            appendBigEndianUInt32(crc, to: &data)
+        }
+
+        var png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        var ihdr = Data(capacity: 13)
+        appendBigEndianUInt32(UInt32(side), to: &ihdr)
+        appendBigEndianUInt32(UInt32(side), to: &ihdr)
+        ihdr.append(contentsOf: [8, 6, 0, 0, 0])
+        appendChunk(type: "IHDR", payload: ihdr, to: &png)
+
+        let maxBlockSize = 65_535
+        var idat = Data(capacity: rawLength + (rawLength / maxBlockSize + 1) * 5 + 6)
+        idat.append(contentsOf: [0x78, 0x01])
+        var offset = 0
+        raw.withUnsafeBytes { ptr in
+            let bytes = ptr.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            repeat {
+                let len = min(rawLength - offset, maxBlockSize)
+                let isFinal = (offset + len) == rawLength
+                idat.append(isFinal ? 0x01 : 0x00)
+                let nlen = ~UInt16(len)
+                idat.append(UInt8(len & 0xFF))
+                idat.append(UInt8((len >> 8) & 0xFF))
+                idat.append(UInt8(nlen & 0xFF))
+                idat.append(UInt8((nlen >> 8) & 0xFF))
+                idat.append(bytes + offset, count: len)
+                offset += len
+            } while offset < rawLength
+        }
+        let adler = raw.withUnsafeBytes { ptr -> UInt32 in
+            let initial = zlib.adler32(0, nil, 0)
+            let bytes = ptr.baseAddress?.assumingMemoryBound(to: Bytef.self)
+            return UInt32(truncatingIfNeeded: zlib.adler32(initial, bytes, uInt(ptr.count)))
+        }
+        appendBigEndianUInt32(adler, to: &idat)
+        appendChunk(type: "IDAT", payload: idat, to: &png)
+        appendChunk(type: "IEND", payload: Data(), to: &png)
+        return png
     }
 }
