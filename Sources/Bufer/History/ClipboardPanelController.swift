@@ -1247,8 +1247,10 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                 }
                 if isReturn && modifiers.isEmpty {
                     guard !isRepeat else { return true }
-                    Task { @MainActor in
-                        _ = await viewModel.performSelectedMenuAction()
+                    if let request = viewModel.makeSelectedMenuActionRequest() {
+                        enqueueHistoryAction { [viewModel] in
+                            _ = await viewModel.performSelectedMenuAction(request)
+                        }
                     }
                     return true
                 }
@@ -1296,8 +1298,11 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                charactersIgnoringModifiers: charactersIgnoringModifiers
            ) {
             guard !isRepeat else { return true }
-            Task { @MainActor in
-                _ = await viewModel.triggerItemAtOneBasedIndex(digit)
+            if let itemID = viewModel.itemID(atOneBasedIndex: digit) {
+                viewModel.selectItem(itemID)
+                enqueueHistoryAction { [viewModel] in
+                    _ = await viewModel.performPrimaryAction(itemID: itemID)
+                }
             }
             return true
         }
@@ -1516,24 +1521,34 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
         switch command {
         case .paste:
-            Task { @MainActor in
-                _ = await viewModel.performPrimaryAction()
+            if let itemID = viewModel.selectedItem?.id {
+                enqueueHistoryAction { [viewModel] in
+                    _ = await viewModel.performPrimaryAction(itemID: itemID)
+                }
             }
         case .pasteSecondary:
-            Task { @MainActor in
-                if viewModel.selectedItem?.type == .image {
-                    _ = await viewModel.performPasteAsPNG()
-                } else {
-                    _ = await viewModel.performPasteWithoutFormatting()
+            if let item = viewModel.selectedItem {
+                let itemID = item.id
+                let isImage = item.type == .image
+                enqueueHistoryAction { [viewModel] in
+                    if isImage {
+                        _ = await viewModel.performPasteAsPNG(itemID: itemID)
+                    } else {
+                        _ = await viewModel.performPasteWithoutFormatting(itemID: itemID)
+                    }
                 }
             }
         case .pasteAndKeepOpen:
-            Task { @MainActor in
-                _ = await viewModel.performPasteAndKeepOpen()
+            if let itemID = viewModel.selectedItem?.id {
+                enqueueHistoryAction { [viewModel] in
+                    _ = await viewModel.performPasteAndKeepOpen(itemID: itemID)
+                }
             }
         case .copy:
-            Task { @MainActor in
-                _ = await viewModel.performCopy()
+            if let itemID = viewModel.selectedItem?.id {
+                enqueueHistoryAction { [viewModel] in
+                    _ = await viewModel.performCopy(itemID: itemID)
+                }
             }
         case .copyTextFromImage:
             viewModel.startCopyTextFromImageTask()

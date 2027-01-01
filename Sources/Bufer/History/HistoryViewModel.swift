@@ -126,6 +126,11 @@ struct ClearHistoryConfirmationRequest: Equatable {
     let overlayToken: UInt64
 }
 
+struct SelectedMenuActionRequest: Equatable {
+    let kind: HistoryActionKind
+    let itemID: UUID?
+}
+
 @Observable
 @MainActor
 final class HistoryViewModel {
@@ -194,6 +199,9 @@ final class HistoryViewModel {
     private(set) var selectionKeyboardScrollToken: Int = 0
     var activeOverlay: HistoryOverlay? = nil {
         didSet {
+            if oldValue == .actionsMenu || activeOverlay == .actionsMenu {
+                hasCommittedActionsMenuSelection = false
+            }
             if oldValue == .actionsMenu && activeOverlay != .actionsMenu {
                 actionSearchQuery = ""
                 invalidateCachedActions()
@@ -372,6 +380,7 @@ final class HistoryViewModel {
     @ObservationIgnored private var editOverlaySession: UInt64 = 0
     @ObservationIgnored private var deleteRecentOverlaySession: UInt64 = 0
     @ObservationIgnored private var clearHistoryOverlaySession: UInt64 = 0
+    @ObservationIgnored private var hasCommittedActionsMenuSelection = false
     @ObservationIgnored private let mutationTracker = PendingMutationTracker()
     @ObservationIgnored private var isHistoryConfirmationInFlight = false
     private var editingItemID: UUID?
@@ -1163,78 +1172,141 @@ final class HistoryViewModel {
         actionKeyboardScrollToken &+= 1
     }
 
-    @discardableResult
-    func performSelectedMenuAction() async -> Bool {
-        guard isActionsMenuOpen else {
-            return false
+    func makeSelectedMenuActionRequest() -> SelectedMenuActionRequest? {
+        guard isActionsMenuOpen, !hasCommittedActionsMenuSelection else {
+            return nil
         }
         let actions = filteredActions
         guard actions.indices.contains(selectedActionIndex) else {
             closeActionsMenu()
+            return nil
+        }
+        hasCommittedActionsMenuSelection = true
+        return SelectedMenuActionRequest(
+            kind: actions[selectedActionIndex].kind,
+            itemID: selectedItem?.id
+        )
+    }
+
+    @discardableResult
+    func performSelectedMenuAction() async -> Bool {
+        guard let request = makeSelectedMenuActionRequest() else {
             return false
         }
-        let kind = actions[selectedActionIndex].kind
-        switch kind {
+        return await performSelectedMenuAction(request)
+    }
+
+    @discardableResult
+    func performSelectedMenuAction(_ request: SelectedMenuActionRequest) async -> Bool {
+        switch request.kind {
         case .quickLook, .editContent, .rename, .deleteRecent, .clearHistory:
-            await performAction(kind)
+            await performAction(request.kind, itemID: request.itemID)
             if isActionsMenuOpen {
                 isActionsMenuOpen = false
             }
         default:
             isActionsMenuOpen = false
-            await performAction(kind)
+            await performAction(request.kind, itemID: request.itemID)
         }
         return true
     }
 
     func performAction(_ kind: HistoryActionKind) async {
+        await performAction(kind, itemID: selectedItem?.id)
+    }
+
+    func performAction(_ kind: HistoryActionKind, itemID: UUID?) async {
         switch kind {
         case .paste:
-            _ = await performPrimaryAction()
+            if let itemID {
+                _ = await performPrimaryAction(itemID: itemID)
+            }
         case .pasteWithoutFormatting:
-            _ = await performPasteWithoutFormatting()
+            if let itemID {
+                _ = await performPasteWithoutFormatting(itemID: itemID)
+            }
         case .pasteAsPNG:
-            _ = await performPasteAsPNG()
+            if let itemID {
+                _ = await performPasteAsPNG(itemID: itemID)
+            }
         case .pasteAndKeepOpen:
-            _ = await performPasteAndKeepOpen()
+            if let itemID {
+                _ = await performPasteAndKeepOpen(itemID: itemID)
+            }
         case .copy:
-            _ = await performCopy()
+            if let itemID {
+                _ = await performCopy(itemID: itemID)
+            }
         case .enableAutoPaste:
             performEnableAutoPaste()
         case .share:
-            _ = performShare()
+            if let itemID {
+                _ = performShare(itemID: itemID)
+            }
         case .copyColorHEX:
-            _ = await performCopyColorFormat(.hex)
+            if let itemID {
+                _ = await performCopyColorFormat(.hex, itemID: itemID)
+            }
         case .copyColorRGB:
-            _ = await performCopyColorFormat(.rgb)
+            if let itemID {
+                _ = await performCopyColorFormat(.rgb, itemID: itemID)
+            }
         case .copyColorHSL:
-            _ = await performCopyColorFormat(.hsl)
+            if let itemID {
+                _ = await performCopyColorFormat(.hsl, itemID: itemID)
+            }
         case .copyColorOKLCH:
-            _ = await performCopyColorFormat(.oklch)
+            if let itemID {
+                _ = await performCopyColorFormat(.oklch, itemID: itemID)
+            }
         case .copyTextFromImage:
-            startCopyTextFromImageTask()
+            if let itemID {
+                startCopyTextFromImageTask(itemID: itemID)
+            }
         case .copyTextFromQRCode:
-            startCopyTextFromQRCodeTask()
+            if let itemID {
+                startCopyTextFromQRCodeTask(itemID: itemID)
+            }
         case .saveImage:
-            _ = performSaveImage()
+            if let itemID {
+                _ = performSaveImage(itemID: itemID)
+            }
         case .annotateInPreview:
-            _ = performAnnotateInPreview()
+            if let itemID {
+                _ = performAnnotateInPreview(itemID: itemID)
+            }
         case .quickLook:
-            toggleQuickLook()
+            if let itemID {
+                openQuickLook(itemID: itemID)
+            }
         case .editContent:
-            beginEditContent()
+            if let itemID {
+                beginEditContent(itemID: itemID)
+            }
         case .rename:
-            beginRename()
+            if let itemID {
+                beginRename(itemID: itemID)
+            }
         case .togglePin:
-            _ = await performTogglePin()
+            if let itemID {
+                _ = await performTogglePin(itemID: itemID)
+            }
         case .openLink:
-            performOpenLink()
+            if let itemID {
+                performOpenLink(itemID: itemID)
+            }
         case .composeEmail:
-            performComposeEmail()
+            if let itemID {
+                performComposeEmail(itemID: itemID)
+            }
         case .revealInFinder:
-            performRevealInFinder()
+            if let itemID {
+                performRevealInFinder(itemID: itemID)
+            }
         case .delete:
-            await performDeleteSelected()
+            if let itemID {
+                await performDelete(itemID: itemID)
+            }
         case .deleteRecent:
             requestDeleteRecent()
         case .clearHistory:
@@ -1276,6 +1348,10 @@ final class HistoryViewModel {
         let showedStorageError: Bool
     }
 
+    private func item(for itemID: UUID) -> ClipboardItem? {
+        store.items.first(where: { $0.id == itemID })
+    }
+
     /// Runs a clipboard write for `item`; a successful write promotes the entry before any banner is shown.
     private func performClipboardWrite(
         of item: ClipboardItem,
@@ -1288,6 +1364,8 @@ final class HistoryViewModel {
             (@MainActor () -> Void)?
         ) async -> PasteOutcome
     ) async -> ClipboardWriteResult {
+        mutationTracker.begin()
+        defer { mutationTracker.end() }
         closeActionsMenu()
         if checksMissingFiles, hasMissingFilePayload(for: item) {
             showMissingFileBanner()
@@ -1311,7 +1389,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performPrimaryAction() async -> PasteOutcome? {
-        guard let item = selectedItem else {
+        guard let itemID = selectedItem?.id else {
+            return nil
+        }
+        return await performPrimaryAction(itemID: itemID)
+    }
+
+    @discardableResult
+    func performPrimaryAction(itemID: UUID) async -> PasteOutcome? {
+        guard let item = item(for: itemID) else {
             return nil
         }
         return await performClipboardWrite(
@@ -1323,7 +1409,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performPasteAndKeepOpen() async -> PasteOutcome? {
-        guard let item = selectedItem else {
+        guard let itemID = selectedItem?.id else {
+            return nil
+        }
+        return await performPasteAndKeepOpen(itemID: itemID)
+    }
+
+    @discardableResult
+    func performPasteAndKeepOpen(itemID: UUID) async -> PasteOutcome? {
+        guard let item = item(for: itemID) else {
             return nil
         }
         let result = await performClipboardWrite(
@@ -1348,7 +1442,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performShare() -> Bool {
-        guard let item = selectedItem else {
+        guard let itemID = selectedItem?.id else {
+            return false
+        }
+        return performShare(itemID: itemID)
+    }
+
+    @discardableResult
+    func performShare(itemID: UUID) -> Bool {
+        guard let item = item(for: itemID) else {
             return false
         }
         closeActionsMenu()
@@ -1390,7 +1492,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performAnnotateInPreview() -> Bool {
-        guard let item = selectedItem, item.type == .image else {
+        guard let itemID = selectedItem?.id else {
+            return false
+        }
+        return performAnnotateInPreview(itemID: itemID)
+    }
+
+    @discardableResult
+    func performAnnotateInPreview(itemID: UUID) -> Bool {
+        guard let item = item(for: itemID), item.type == .image else {
             return false
         }
         closeActionsMenu()
@@ -1404,7 +1514,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performPasteWithoutFormatting() async -> PasteOutcome? {
-        guard let item = selectedItem, supportsPlainTextPaste(item) else {
+        guard let itemID = selectedItem?.id else {
+            return nil
+        }
+        return await performPasteWithoutFormatting(itemID: itemID)
+    }
+
+    @discardableResult
+    func performPasteWithoutFormatting(itemID: UUID) async -> PasteOutcome? {
+        guard let item = item(for: itemID), supportsPlainTextPaste(item) else {
             return nil
         }
         return await performClipboardWrite(
@@ -1416,7 +1534,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performPasteAsPNG() async -> PasteOutcome? {
-        guard let item = selectedItem, item.type == .image else {
+        guard let itemID = selectedItem?.id else {
+            return nil
+        }
+        return await performPasteAsPNG(itemID: itemID)
+    }
+
+    @discardableResult
+    func performPasteAsPNG(itemID: UUID) async -> PasteOutcome? {
+        guard let item = item(for: itemID), item.type == .image else {
             return nil
         }
         return await performClipboardWrite(
@@ -1427,7 +1553,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performCopy() async -> PasteOutcome? {
-        guard let item = selectedItem else {
+        guard let itemID = selectedItem?.id else {
+            return nil
+        }
+        return await performCopy(itemID: itemID)
+    }
+
+    @discardableResult
+    func performCopy(itemID: UUID) async -> PasteOutcome? {
+        guard let item = item(for: itemID) else {
             return nil
         }
         return await performClipboardWrite(
@@ -1442,7 +1576,23 @@ final class HistoryViewModel {
         _ format: ColorFormat,
         closePanelOnSuccess: Bool = true
     ) async -> PasteOutcome? {
-        guard let item = selectedItem, let color = item.color else {
+        guard let itemID = selectedItem?.id else {
+            return nil
+        }
+        return await performCopyColorFormat(
+            format,
+            itemID: itemID,
+            closePanelOnSuccess: closePanelOnSuccess
+        )
+    }
+
+    @discardableResult
+    func performCopyColorFormat(
+        _ format: ColorFormat,
+        itemID: UUID,
+        closePanelOnSuccess: Bool = true
+    ) async -> PasteOutcome? {
+        guard let item = item(for: itemID), let color = item.color else {
             return nil
         }
         isActionsMenuOpen = false
@@ -1466,8 +1616,9 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func performCopyTextFromImage() async -> String? {
+    func performCopyTextFromImage(itemID: UUID? = nil) async -> String? {
         await performImageExtraction(
+            itemID: itemID,
             mode: .ocr,
             scanningMessage: appLocalized("status.ocr.scanning", fallback: "Recognizing text…"),
             emptyMessage: appLocalized("status.ocr.noText", fallback: "No text found in image"),
@@ -1476,8 +1627,9 @@ final class HistoryViewModel {
     }
 
     @discardableResult
-    func performCopyTextFromQRCode() async -> String? {
+    func performCopyTextFromQRCode(itemID: UUID? = nil) async -> String? {
         await performImageExtraction(
+            itemID: itemID,
             mode: .qr,
             scanningMessage: appLocalized("status.qr.scanning", fallback: "Scanning QR code…"),
             emptyMessage: appLocalized("status.qr.none", fallback: "No QR code found in image"),
@@ -1486,11 +1638,29 @@ final class HistoryViewModel {
     }
 
     func startCopyTextFromImageTask() {
-        startImageExtractionTask { await $0.performCopyTextFromImage() }
+        guard let itemID = selectedItem?.id else {
+            closeActionsMenu()
+            cancelPendingImageExtraction()
+            return
+        }
+        startCopyTextFromImageTask(itemID: itemID)
+    }
+
+    func startCopyTextFromImageTask(itemID: UUID) {
+        startImageExtractionTask { await $0.performCopyTextFromImage(itemID: itemID) }
     }
 
     func startCopyTextFromQRCodeTask() {
-        startImageExtractionTask { await $0.performCopyTextFromQRCode() }
+        guard let itemID = selectedItem?.id else {
+            closeActionsMenu()
+            cancelPendingImageExtraction()
+            return
+        }
+        startCopyTextFromQRCodeTask(itemID: itemID)
+    }
+
+    func startCopyTextFromQRCodeTask(itemID: UUID) {
+        startImageExtractionTask { await $0.performCopyTextFromQRCode(itemID: itemID) }
     }
 
     private func startImageExtractionTask(
@@ -1511,6 +1681,7 @@ final class HistoryViewModel {
     }
 
     private func performImageExtraction(
+        itemID: UUID?,
         mode: ImageExtractionMode,
         scanningMessage: String,
         emptyMessage: String,
@@ -1519,7 +1690,12 @@ final class HistoryViewModel {
         guard !Task.isCancelled else {
             return nil
         }
-        guard let item = selectedItem, item.type == .image else {
+        let targetItem: ClipboardItem? = if let itemID {
+            item(for: itemID)
+        } else {
+            selectedItem
+        }
+        guard let item = targetItem, item.type == .image else {
             return nil
         }
         closeActionsMenu()
@@ -1681,7 +1857,15 @@ final class HistoryViewModel {
 
     @discardableResult
     func performSaveImage() -> Bool {
-        guard let item = selectedItem, item.type == .image else {
+        guard let itemID = selectedItem?.id else {
+            return false
+        }
+        return performSaveImage(itemID: itemID)
+    }
+
+    @discardableResult
+    func performSaveImage(itemID: UUID) -> Bool {
+        guard let item = item(for: itemID), item.type == .image else {
             return false
         }
         closeActionsMenu()
@@ -1714,10 +1898,31 @@ final class HistoryViewModel {
         activeOverlay = .quickLook
     }
 
+    private func openQuickLook(itemID: UUID) {
+        if activeOverlay == .quickLook {
+            activeOverlay = nil
+            return
+        }
+        guard item(for: itemID) != nil, flatItemIndexByID[itemID] != nil else {
+            return
+        }
+        if selectedItemID != itemID {
+            selectedItemID = itemID
+        }
+        activeOverlay = .quickLook
+    }
+
     // MARK: - Rename & Edit Content
 
     func beginRename() {
-        guard let item = selectedItem else {
+        guard let itemID = selectedItem?.id else {
+            return
+        }
+        beginRename(itemID: itemID)
+    }
+
+    func beginRename(itemID: UUID) {
+        guard let item = item(for: itemID) else {
             return
         }
         renameOverlaySession &+= 1
@@ -1807,13 +2012,20 @@ final class HistoryViewModel {
     }
 
     func beginEditContent() {
-        guard let item = selectedItem, supportsContentEditing(item) else {
+        guard let itemID = selectedItem?.id else {
+            return
+        }
+        beginEditContent(itemID: itemID)
+    }
+
+    func beginEditContent(itemID: UUID) {
+        guard let item = item(for: itemID), supportsContentEditing(item) else {
             return
         }
         editOverlaySession &+= 1
         editDraft = item.plainText ?? item.urlString ?? item.color?.rawValue ?? item.title
         editingItemID = item.id
-        editingItemIsFormattedText = editingItem?.richText != nil
+        editingItemIsFormattedText = item.richText != nil
         activeOverlay = .editContent
     }
 
@@ -1960,7 +2172,14 @@ final class HistoryViewModel {
     ]
 
     func performOpenLink() {
-        guard let item = selectedItem, item.type == .link else {
+        guard let itemID = selectedItem?.id else {
+            return
+        }
+        performOpenLink(itemID: itemID)
+    }
+
+    func performOpenLink(itemID: UUID) {
+        guard let item = item(for: itemID), item.type == .link else {
             return
         }
         closeActionsMenu()
@@ -1976,7 +2195,14 @@ final class HistoryViewModel {
     }
 
     func performComposeEmail() {
-        guard let item = selectedItem, item.type == .email else {
+        guard let itemID = selectedItem?.id else {
+            return
+        }
+        performComposeEmail(itemID: itemID)
+    }
+
+    func performComposeEmail(itemID: UUID) {
+        guard let item = item(for: itemID), item.type == .email else {
             return
         }
         closeActionsMenu()
@@ -1994,7 +2220,14 @@ final class HistoryViewModel {
     }
 
     func performRevealInFinder() {
-        guard let item = selectedItem, item.type == .file else {
+        guard let itemID = selectedItem?.id else {
+            return
+        }
+        performRevealInFinder(itemID: itemID)
+    }
+
+    func performRevealInFinder(itemID: UUID) {
+        guard let item = item(for: itemID), item.type == .file else {
             return
         }
         closeActionsMenu()
@@ -2301,18 +2534,24 @@ final class HistoryViewModel {
         item.type == .file && existingFileURLs(for: item).isEmpty
     }
 
-    @discardableResult
-    func triggerItemAtOneBasedIndex(_ index: Int) async -> Bool {
+    func itemID(atOneBasedIndex index: Int) -> UUID? {
         guard index >= 1, index <= 9 else {
-            return false
+            return nil
         }
         let items = flatItems
         guard items.indices.contains(index - 1) else {
+            return nil
+        }
+        return items[index - 1].id
+    }
+
+    @discardableResult
+    func triggerItemAtOneBasedIndex(_ index: Int) async -> Bool {
+        guard let itemID = itemID(atOneBasedIndex: index) else {
             return false
         }
-        let item = items[index - 1]
-        selectedItemID = item.id
-        _ = await performPrimaryAction()
+        selectedItemID = itemID
+        _ = await performPrimaryAction(itemID: itemID)
         return true
     }
 
