@@ -455,6 +455,38 @@ final class HistoryQueryTests: XCTestCase {
         XCTAssertEqual(utcFallBack.id, "date-2026-11-01")
     }
 
+    func testSectionsIncludeYesterdayOnMidnightSpringForwardDST() throws {
+        var havanaCalendar = Calendar(identifier: .gregorian)
+        havanaCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Havana"))
+
+        func havanaDate(year: Int, month: Int, day: Int, hour: Int) -> Date {
+            DateComponents(
+                calendar: havanaCalendar,
+                timeZone: havanaCalendar.timeZone,
+                year: year,
+                month: month,
+                day: day,
+                hour: hour
+            ).date!
+        }
+
+        // America/Havana springs forward at midnight on 2026-03-08 (00:00 -> 01:00).
+        let havanaNow = havanaDate(year: 2026, month: 3, day: 8, hour: 12)
+        let today = makeItem(title: "Today", lastCopiedAt: havanaDate(year: 2026, month: 3, day: 8, hour: 9))
+        let yesterday = makeItem(title: "Yesterday", lastCopiedAt: havanaDate(year: 2026, month: 3, day: 7, hour: 15))
+
+        let sections = HistoryQuery.sections(
+            from: [yesterday, today],
+            now: havanaNow,
+            calendar: havanaCalendar
+        )
+
+        XCTAssertEqual(sections.map(\.kind), [.today, .yesterday])
+        XCTAssertEqual(sections.map(\.id), ["today", "yesterday"])
+        XCTAssertEqual(sections[0].items.map(\.id), [today.id])
+        XCTAssertEqual(sections[1].items.map(\.id), [yesterday.id])
+    }
+
     func testEqualTimestampTieBreakerMatchesUUIDStringOrder() {
         let sameDate = date(day: 19, hour: 10)
         let items = (0..<25).map { index in

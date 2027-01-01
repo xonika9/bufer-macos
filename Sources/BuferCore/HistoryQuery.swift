@@ -196,8 +196,10 @@ public enum HistoryQuery {
         }
 
         let todayStart = calendar.startOfDay(for: now)
-        let yesterdayStart = calendar.date(byAdding: .day, value: -1, to: todayStart)
-            ?? todayStart.addingTimeInterval(-24 * 60 * 60)
+        let yesterdayStart = calendar.startOfDay(
+            for: calendar.date(byAdding: .day, value: -1, to: todayStart)
+                ?? todayStart.addingTimeInterval(-24 * 60 * 60)
+        )
 
         var buckets: [Date: [ClipboardItem]] = [:]
         for item in filtered where !item.isPinned {

@@ -343,7 +343,7 @@ public enum ContentClassifier {
             guard !remainder.hasPrefix("//") else {
                 return nil
             }
-            let addressPart = remainder.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+            let addressPart = remainder.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
             guard isValidEmailAddress(addressPart) else {
                 return nil
             }
@@ -474,7 +474,7 @@ public enum ContentClassifier {
                 return nil
             }
             let remainder = String(trimmed.dropFirst("mailto:".count))
-            let addressPart = remainder.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+            let addressPart = remainder.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
             let recipients = addressPart.split(separator: ",", omittingEmptySubsequences: false)
             guard !recipients.isEmpty,
                   recipients.allSatisfy({ isValidEmailAddress(String($0)) }) else {

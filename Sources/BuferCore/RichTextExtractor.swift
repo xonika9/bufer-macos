@@ -154,7 +154,7 @@ enum RichTextExtractor {
                 let nameStart = scan
                 while scan < end {
                     let ch = scalars[scan]
-                    if ContentClassifier.isASCIIAlphaScalar(ch) || (ch >= "0" && ch <= "9") {
+                    if isTagNameCharacter(ch) {
                         scan = scalars.index(after: scan)
                     } else {
                         break
@@ -268,7 +268,7 @@ enum RichTextExtractor {
                         }
                         cursor = scalars.index(after: cursor)
                     }
-                    if matched {
+                    if matched, cursor < end, !isTagNameCharacter(scalars[cursor]) {
                         while cursor < end && (scalars[cursor] == " " || scalars[cursor] == "\t"
                             || scalars[cursor] == "\r" || scalars[cursor] == "\n") {
                             cursor = scalars.index(after: cursor)
@@ -282,6 +282,15 @@ enum RichTextExtractor {
             scan = scalars.index(after: scan)
         }
         return end
+    }
+
+    private static func isTagNameCharacter(_ ch: UnicodeScalar) -> Bool {
+        ContentClassifier.isASCIIAlphaScalar(ch)
+            || (ch >= "0" && ch <= "9")
+            || ch == "-"
+            || ch == "_"
+            || ch == "."
+            || ch == ":"
     }
 
     private static func decodeHTMLEntity(
@@ -470,6 +479,8 @@ private struct RTFPlainTextParser {
         switch symbol {
         case Self.backslash, Self.openBrace, Self.closeBrace:
             appendLiteral(String(UnicodeScalar(symbol)))
+        case Self.carriageReturn, Self.lineFeed:
+            appendLiteral("\n")
         case UInt8(ascii: "~"):
             appendLiteral("\u{00A0}")
         case UInt8(ascii: "_"):

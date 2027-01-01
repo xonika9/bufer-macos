@@ -931,4 +931,64 @@ final class ColorParserAndClassifierTests: XCTestCase {
         let result = ContentClassifier.classify(PasteboardSnapshot(htmlData: html))
         XCTAssertEqual(result?.plainText, "&#+65; &#x+41; &#-65; A A")
     }
+
+    func testRTFExtractorTreatsEscapedLineBreaksAsParagraphBreaks() throws {
+        for escapedBreak in ["\n", "\r\n", "\r"] {
+            let rtf = Data("{\\rtf1\\ansi First line\\\(escapedBreak)Second line}".utf8)
+            let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(rtfData: rtf)))
+            XCTAssertEqual(result.plainText, "First line\nSecond line")
+            XCTAssertEqual(result.title, "First line")
+            XCTAssertEqual(result.wordCount, 4)
+        }
+    }
+
+    func testHTMLExtractorPreservesCustomElementNamesAndSkipsRealRawTags() throws {
+        let customHTML = Data(
+            "<template-card>Hello</template-card><head-bar>Nav</head-bar><p>World</p>".utf8
+        )
+        let customResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: customHTML)))
+        XCTAssertEqual(customResult.plainText, "HelloNav\nWorld")
+
+        let badgeHTML = Data("<p-badge>A</p-badge><p-badge>B</p-badge>".utf8)
+        let badgeResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: badgeHTML)))
+        XCTAssertEqual(badgeResult.plainText, "AB")
+
+        let realSkippedHTML = Data(
+            "<template>Hidden</template><script>/*</script-fake>*/x()</script><p>Visible</p>".utf8
+        )
+        let realSkippedResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: realSkippedHTML)))
+        XCTAssertEqual(realSkippedResult.plainText, "Visible")
+
+        let xmlNameHTML = Data(
+            "<script_x>One</script_x><style.x>Two</style.x><head:bar>Three</head:bar>".utf8
+        )
+        let xmlNameResult = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(htmlData: xmlNameHTML)))
+        XCTAssertEqual(xmlNameResult.plainText, "OneTwoThree")
+    }
+
+    func testClassifierRejectsQueryOnlyMailtoAndPreservesValidMailto() throws {
+        for queryOnly in [
+            "mailto:?to=user@example.com",
+            "mailto:?subject=foo@bar.com",
+            "mailto:?cc=a@b.com,b@c.com",
+            "mailto:?user@example.com"
+        ] {
+            let result = try XCTUnwrap(ContentClassifier.classify(PasteboardSnapshot(plainText: queryOnly)))
+            XCTAssertEqual(result.type, .text, "Expected plain text for '\(queryOnly)'")
+            XCTAssertNil(result.urlString, "Expected nil urlString for '\(queryOnly)'")
+        }
+
+        let singleMailto = try XCTUnwrap(
+            ContentClassifier.classify(PasteboardSnapshot(plainText: "mailto:user@example.com?subject=hi"))
+        )
+        XCTAssertEqual(singleMailto.type, .email)
+        XCTAssertEqual(singleMailto.title, "user@example.com")
+        XCTAssertEqual(singleMailto.urlString, "mailto:user@example.com?subject=hi")
+
+        let multiMailto = try XCTUnwrap(
+            ContentClassifier.classify(PasteboardSnapshot(plainText: "mailto:a@b.com,b@c.com?subject=hi"))
+        )
+        XCTAssertEqual(multiMailto.type, .link)
+        XCTAssertEqual(multiMailto.urlString, "mailto:a@b.com,b@c.com?subject=hi")
+    }
 }
