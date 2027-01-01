@@ -33,8 +33,7 @@ enum LinkHTMLParser {
         }
 
         if let asciiPrefix = String(data: data.prefix(charsetPrescanBytes), encoding: .isoLatin1) {
-            let cleanedPrefix = stripNonMetadataBlocks(from: asciiPrefix)
-            if let sniffedCharset = sniffHTMLCharset(in: cleanedPrefix),
+            if let sniffedCharset = sniffHTMLCharset(in: asciiPrefix),
                let decoded = decodeString(data, charsetName: sniffedCharset) {
                 return decoded
             }
@@ -79,13 +78,18 @@ enum LinkHTMLParser {
                 return nil
             }
             let nsEncoding = CFStringConvertEncodingToNSStringEncoding(cfEncoding)
+            guard nsEncoding != UInt(kCFStringEncodingInvalidId) else {
+                return nil
+            }
             return String.Encoding(rawValue: nsEncoding)
         }
     }
 
     private static func sniffHTMLCharset(in htmlPrefix: String) -> String? {
-        for tag in extractTags(named: "meta", in: htmlPrefix) {
-            let attributes = parseAttributes(in: tag)
+        let utf8 = htmlPrefix.utf8
+        let scanned = scanHeadElements(in: htmlPrefix, stopAtHeadClose: false)
+        for range in scanned.metaTagRanges {
+            let attributes = parseAttributes(in: utf8[range])
             if let charset = attributes["charset"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                !charset.isEmpty {
                 return charset
@@ -126,7 +130,9 @@ enum LinkHTMLParser {
     }
 
     static func parseHTMLMetadata(_ html: String, baseURL: URL) -> ParsedLinkHTML {
-        let headSlice = extractHeadSection(from: html)
+        let bounded = prefixUTF8Bytes(html, maxBytes: BuferConstants.maxLinkHTMLBytes)
+        let utf8 = bounded.utf8
+        let scanned = scanHeadElements(in: bounded, stopAtHeadClose: true)
 
         var ogTitle: String?
         var twitterTitle: String?
@@ -134,8 +140,8 @@ enum LinkHTMLParser {
         var twitterImage: URL?
         var scoredFavicons: [(priority: Int, url: URL)] = []
 
-        for tag in extractTags(named: "meta", in: headSlice) {
-            let attributes = parseAttributes(in: tag)
+        for range in scanned.metaTagRanges {
+            let attributes = parseAttributes(in: utf8[range])
             let key = (attributes["property"] ?? attributes["name"] ?? "").lowercased()
             guard let content = attributes["content"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !content.isEmpty else {
@@ -159,8 +165,8 @@ enum LinkHTMLParser {
             }
         }
 
-        for tag in extractTags(named: "link", in: headSlice) {
-            let attributes = parseAttributes(in: tag)
+        for range in scanned.linkTagRanges {
+            let attributes = parseAttributes(in: utf8[range])
             guard let relRaw = attributes["rel"]?.lowercased(),
                   let href = attributes["href"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !href.isEmpty else {
@@ -192,7 +198,7 @@ enum LinkHTMLParser {
             scoredFavicons.append((priority, resolved))
         }
 
-        let documentTitle = extractTitleElement(in: headSlice).map { decodeHTMLEntities($0) }
+        let documentTitle = scanned.documentTitle.map { decodeHTMLEntities($0) }
         let resolvedTitle = [ogTitle, twitterTitle, documentTitle]
             .compactMap { candidate -> String? in
                 guard let candidate else { return nil }
@@ -262,122 +268,155 @@ enum LinkHTMLParser {
         return String(string[..<charIndex])
     }
 
-    private static func extractHeadSection(from html: String) -> String {
-        let bounded = prefixUTF8Bytes(html, maxBytes: BuferConstants.maxLinkHTMLBytes)
-        let cleaned = stripNonMetadataBlocks(from: bounded)
-        if let endHead = findClosingTagRange(named: "head", in: cleaned) {
-            return String(cleaned[..<endHead.upperBound])
-        }
-        return cleaned
+    private struct ScannedHeadElements {
+        var metaTagRanges: [Range<String.UTF8View.Index>] = []
+        var linkTagRanges: [Range<String.UTF8View.Index>] = []
+        var documentTitle: String?
     }
 
-    private static func stripNonMetadataBlocks(from html: String) -> String {
-        var result = ""
-        var copyStart = html.startIndex
-        var scanCursor = html.startIndex
-        let end = html.endIndex
-        var didReserve = false
+    private enum TagScanState {
+        case beforeAttributeName
+        case attributeName
+        case afterAttributeName
+        case beforeAttributeValue
+        case doubleQuotedValue
+        case singleQuotedValue
+        case unquotedValue
+    }
 
-        // `result` stays empty while blocks are adjacent, so its emptiness can't mark the first pass.
-        func reserveOnce() {
-            guard !didReserve else {
-                return
-            }
-            didReserve = true
-            result.reserveCapacity(html.utf8.count)
-        }
+    private struct TagEndMatch {
+        let index: String.UTF8View.Index
+        let isSelfClosing: Bool
+    }
 
-        while scanCursor < end {
-            guard let lt = html[scanCursor...].firstIndex(of: "<") else {
+    /// Single-pass UTF-8 scanner over HTML markup. Operating on UTF-8 bytes avoids Swift
+    /// extended-grapheme-cluster boundary mismatches (e.g. a combining mark right after
+    /// `<!--`, `-->`, `>`, or `"`) and skips comments, `<script>`, `<style>`, `<title>` RCDATA,
+    /// and quoted attribute bodies without scanning inside them for tags.
+    private static func scanHeadElements(
+        in html: String,
+        stopAtHeadClose: Bool
+    ) -> ScannedHeadElements {
+        var scanned = ScannedHeadElements()
+        let utf8 = html.utf8
+        let end = utf8.endIndex
+        var cursor = utf8.startIndex
+
+        while cursor < end {
+            guard let lt = utf8[cursor...].firstIndex(of: UInt8(ascii: "<")) else {
                 break
             }
+            let afterLT = utf8.index(after: lt)
+            guard afterLT < end else {
+                break
+            }
+            let firstByte = utf8[afterLT]
 
-            if matchesASCIIPrefix("<!--", in: html, at: lt) {
-                reserveOnce()
-                result.append(contentsOf: html[copyStart..<lt])
-                let afterOpen = html.utf8.index(lt, offsetBy: 4)
-                guard afterOpen < html.utf8.endIndex,
-                      let searchFrom = afterOpen.samePosition(in: html),
-                      let commentEnd = html.range(of: "-->", range: searchFrom..<end) else {
-                    copyStart = end
+            if firstByte == UInt8(ascii: "!"),
+               let afterCommentOpen = matchASCIIPrefixEnd("<!--", in: utf8, at: lt) {
+                guard let afterCommentClose = findCommentEnd(in: utf8, from: afterCommentOpen) else {
                     break
                 }
-                copyStart = commentEnd.upperBound
-                scanCursor = commentEnd.upperBound
+                cursor = afterCommentClose
                 continue
             }
 
-            if let matched = matchRawElementOpen(in: html, at: lt) {
-                reserveOnce()
-                result.append(contentsOf: html[copyStart..<lt])
-                guard let openEnd = findTagEnd(in: html, from: matched.afterName) else {
-                    copyStart = end
-                    break
+            if firstByte == UInt8(ascii: "/") {
+                if stopAtHeadClose,
+                   let afterHeadName = matchASCIIPrefixEnd("</head", in: utf8, at: lt) {
+                    var check = afterHeadName
+                    while check < end, isASCIIWhitespace(utf8[check]) {
+                        check = utf8.index(after: check)
+                    }
+                    if check < end, utf8[check] == UInt8(ascii: ">") {
+                        break
+                    }
                 }
-                let bodyStart = html.index(after: openEnd)
-                guard let closeRange = findClosingTagRange(named: matched.tagName, in: html, from: bodyStart) else {
-                    copyStart = end
-                    break
-                }
-                copyStart = closeRange.upperBound
-                scanCursor = closeRange.upperBound
+                cursor = afterLT
                 continue
             }
 
-            scanCursor = html.index(after: lt)
+            guard isASCIIAlpha(firstByte) else {
+                cursor = afterLT
+                continue
+            }
+
+            var nameEnd = utf8.index(after: afterLT)
+            while nameEnd < end,
+                  !isASCIIWhitespace(utf8[nameEnd]),
+                  utf8[nameEnd] != UInt8(ascii: ">"),
+                  utf8[nameEnd] != UInt8(ascii: "/") {
+                nameEnd = utf8.index(after: nameEnd)
+            }
+
+            guard let tagEnd = findTagEnd(in: utf8, from: nameEnd) else {
+                break
+            }
+            let afterTag = utf8.index(after: tagEnd.index)
+            let nameSlice = utf8[afterLT..<nameEnd]
+
+            if matchesASCIICaseInsensitive("script", in: nameSlice) {
+                guard let closeRange = findClosingTagRange(named: "script", in: utf8, from: afterTag) else {
+                    break
+                }
+                cursor = closeRange.upperBound
+                continue
+            }
+
+            if matchesASCIICaseInsensitive("style", in: nameSlice) {
+                guard let closeRange = findClosingTagRange(named: "style", in: utf8, from: afterTag) else {
+                    break
+                }
+                cursor = closeRange.upperBound
+                continue
+            }
+
+            if matchesASCIICaseInsensitive("title", in: nameSlice) {
+                if tagEnd.isSelfClosing {
+                    cursor = afterTag
+                    continue
+                }
+                guard let closeRange = findClosingTagRange(named: "title", in: utf8, from: afterTag) else {
+                    break
+                }
+                if scanned.documentTitle == nil {
+                    scanned.documentTitle = String(decoding: utf8[afterTag..<closeRange.lowerBound], as: UTF8.self)
+                }
+                cursor = closeRange.upperBound
+                continue
+            }
+
+            if matchesASCIICaseInsensitive("meta", in: nameSlice) {
+                scanned.metaTagRanges.append(nameEnd..<tagEnd.index)
+            } else if matchesASCIICaseInsensitive("link", in: nameSlice) {
+                scanned.linkTagRanges.append(nameEnd..<tagEnd.index)
+            }
+
+            cursor = afterTag
         }
 
-        if copyStart == html.startIndex {
-            return html
-        }
-        if copyStart < end {
-            result.append(contentsOf: html[copyStart...])
-        }
-        return result
+        return scanned
     }
 
-    private static func matchRawElementOpen(
-        in html: String,
-        at lt: String.Index
-    ) -> (tagName: String, afterName: String.Index)? {
-        let afterLT = html.utf8.index(after: lt)
-        guard afterLT < html.utf8.endIndex else {
-            return nil
-        }
-        for (tagName, literal): (String, StaticString) in [("script", "script"), ("style", "style")] {
-            guard let afterName = matchASCIIPrefixEnd(literal, in: html, at: afterLT) else {
-                continue
-            }
-            if afterName == html.utf8.endIndex {
-                return (tagName, html.endIndex)
-            }
-            guard let charIndex = afterName.samePosition(in: html) else {
-                continue
-            }
-            let nextChar = html[charIndex]
-            if nextChar.isWhitespace || nextChar == ">" || nextChar == "/" {
-                return (tagName, charIndex)
-            }
-        }
-        return nil
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C
     }
 
-    private static func matchesASCIIPrefix(_ target: StaticString, in html: String, at start: String.Index) -> Bool {
-        matchASCIIPrefixEnd(target, in: html, at: start) != nil
+    private static func isASCIIAlpha(_ byte: UInt8) -> Bool {
+        (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
     }
 
     private static func matchASCIIPrefixEnd(
         _ target: StaticString,
-        in html: String,
-        at start: String.Index
-    ) -> String.Index? {
-        let utf8 = html.utf8
+        in utf8: String.UTF8View,
+        at start: String.UTF8View.Index
+    ) -> String.UTF8View.Index? {
         var idx = start
         return target.withUTF8Buffer { bytes in
             for expected in bytes {
                 guard idx < utf8.endIndex else { return nil }
                 let byte = utf8[idx]
-                let lowered = (byte >= 65 && byte <= 90) ? (byte + 32) : byte
+                let lowered = (byte >= 0x41 && byte <= 0x5A) ? (byte + 0x20) : byte
                 if lowered != expected {
                     return nil
                 }
@@ -387,155 +426,221 @@ enum LinkHTMLParser {
         }
     }
 
-    private static func findClosingTagRange(
-        named tagName: String,
-        in html: String,
-        from start: String.Index? = nil
-    ) -> Range<String.Index>? {
-        let closeToken = "</\(tagName)"
-        var searchStart = start ?? html.startIndex
-        while searchStart < html.endIndex,
-              let match = html.range(of: closeToken, options: .caseInsensitive, range: searchStart..<html.endIndex) {
-            var cursor = match.upperBound
-            while cursor < html.endIndex, html[cursor].isWhitespace {
-                cursor = html.index(after: cursor)
-            }
-            if cursor < html.endIndex, html[cursor] == ">" {
-                return match.lowerBound..<html.index(after: cursor)
-            }
-            searchStart = match.upperBound
-        }
-        return nil
-    }
-
-    private static func extractTitleElement(in html: String) -> String? {
-        var searchStart = html.startIndex
-        while searchStart < html.endIndex,
-              let openRange = html.range(of: "<title", options: .caseInsensitive, range: searchStart..<html.endIndex) {
-            let afterName = openRange.upperBound
-            if afterName < html.endIndex {
-                let nextChar = html[afterName]
-                if !(nextChar.isWhitespace || nextChar == ">" || nextChar == "/") {
-                    searchStart = afterName
-                    continue
+    private static func matchesASCIICaseInsensitive(
+        _ expectedLowercased: StaticString,
+        in slice: String.UTF8View.SubSequence
+    ) -> Bool {
+        expectedLowercased.withUTF8Buffer { expected in
+            var sliceIndex = slice.startIndex
+            for expectedByte in expected {
+                guard sliceIndex < slice.endIndex else {
+                    return false
                 }
-            }
-            guard let openClose = findTagEnd(in: html, from: afterName) else {
-                return nil
-            }
-            if html[afterName..<openClose].trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("/") {
-                searchStart = html.index(after: openClose)
-                continue
-            }
-            let contentStart = html.index(after: openClose)
-            guard let closeRange = findClosingTagRange(named: "title", in: html, from: contentStart) else {
-                return nil
-            }
-            return String(html[contentStart..<closeRange.lowerBound])
-        }
-        return nil
-    }
-
-    private static func extractTags(named tagName: String, in html: String) -> [String] {
-        var tags: [String] = []
-        let target = "<\(tagName)"
-        var searchStart = html.startIndex
-        while searchStart < html.endIndex,
-              let range = html.range(of: target, options: .caseInsensitive, range: searchStart..<html.endIndex) {
-            let afterName = range.upperBound
-            if afterName < html.endIndex {
-                let nextChar = html[afterName]
-                if !(nextChar.isWhitespace || nextChar == "/" || nextChar == ">") {
-                    searchStart = afterName
-                    continue
+                let byte = slice[sliceIndex]
+                let lowered = (byte >= 0x41 && byte <= 0x5A) ? (byte + 0x20) : byte
+                if lowered != expectedByte {
+                    return false
                 }
+                sliceIndex = slice.index(after: sliceIndex)
             }
-            guard let endIndex = findTagEnd(in: html, from: afterName) else {
-                break
-            }
-            tags.append(String(html[afterName..<endIndex]))
-            searchStart = html.index(after: endIndex)
+            return sliceIndex == slice.endIndex
         }
-        return tags
     }
 
-    private static func findTagEnd(in html: String, from start: String.Index) -> String.Index? {
+    private static func findCommentEnd(
+        in utf8: String.UTF8View,
+        from start: String.UTF8View.Index
+    ) -> String.UTF8View.Index? {
         var index = start
-        var quote: Character?
-        while index < html.endIndex {
-            let char = html[index]
-            if let activeQuote = quote {
-                if char == activeQuote {
-                    quote = nil
+        let end = utf8.endIndex
+        var dashes = 0
+        while index < end {
+            let byte = utf8[index]
+            if byte == UInt8(ascii: "-") {
+                if dashes < 2 {
+                    dashes += 1
                 }
-            } else if char == "\"" || char == "'" {
-                quote = char
-            } else if char == ">" {
-                return index
+            } else if byte == UInt8(ascii: ">"), dashes == 2 {
+                return utf8.index(after: index)
+            } else {
+                dashes = 0
             }
-            index = html.index(after: index)
+            index = utf8.index(after: index)
         }
         return nil
     }
 
-    private static func parseAttributes(in tagBody: String) -> [String: String] {
+    private static func findClosingTagRange(
+        named tagName: StaticString,
+        in utf8: String.UTF8View,
+        from start: String.UTF8View.Index
+    ) -> Range<String.UTF8View.Index>? {
+        let end = utf8.endIndex
+        var cursor = start
+        while cursor < end,
+              let lt = utf8[cursor...].firstIndex(of: UInt8(ascii: "<")) {
+            let afterLT = utf8.index(after: lt)
+            if afterLT < end,
+               utf8[afterLT] == UInt8(ascii: "/"),
+               let afterName = matchASCIIPrefixEnd(tagName, in: utf8, at: utf8.index(after: afterLT)) {
+                var closeCursor = afterName
+                while closeCursor < end, isASCIIWhitespace(utf8[closeCursor]) {
+                    closeCursor = utf8.index(after: closeCursor)
+                }
+                if closeCursor < end, utf8[closeCursor] == UInt8(ascii: ">") {
+                    return lt..<utf8.index(after: closeCursor)
+                }
+            }
+            cursor = afterLT
+        }
+        return nil
+    }
+
+    private static func findTagEnd(
+        in utf8: String.UTF8View,
+        from start: String.UTF8View.Index
+    ) -> TagEndMatch? {
+        var index = start
+        let end = utf8.endIndex
+        var state: TagScanState = .beforeAttributeName
+        var sawTrailingSlash = false
+
+        while index < end {
+            let byte = utf8[index]
+            switch state {
+            case .beforeAttributeName:
+                if byte == UInt8(ascii: ">") {
+                    return TagEndMatch(index: index, isSelfClosing: sawTrailingSlash)
+                } else if byte == UInt8(ascii: "/") {
+                    sawTrailingSlash = true
+                } else if !isASCIIWhitespace(byte) {
+                    sawTrailingSlash = false
+                    state = .attributeName
+                }
+
+            case .attributeName:
+                if byte == UInt8(ascii: ">") {
+                    return TagEndMatch(index: index, isSelfClosing: false)
+                } else if byte == UInt8(ascii: "=") {
+                    state = .beforeAttributeValue
+                } else if byte == UInt8(ascii: "/") {
+                    sawTrailingSlash = true
+                    state = .beforeAttributeName
+                } else if isASCIIWhitespace(byte) {
+                    state = .afterAttributeName
+                }
+
+            case .afterAttributeName:
+                if byte == UInt8(ascii: ">") {
+                    return TagEndMatch(index: index, isSelfClosing: false)
+                } else if byte == UInt8(ascii: "=") {
+                    state = .beforeAttributeValue
+                } else if byte == UInt8(ascii: "/") {
+                    sawTrailingSlash = true
+                    state = .beforeAttributeName
+                } else if !isASCIIWhitespace(byte) {
+                    sawTrailingSlash = false
+                    state = .attributeName
+                }
+
+            case .beforeAttributeValue:
+                if byte == UInt8(ascii: ">") {
+                    return TagEndMatch(index: index, isSelfClosing: false)
+                } else if byte == UInt8(ascii: "\"") {
+                    state = .doubleQuotedValue
+                } else if byte == UInt8(ascii: "'") {
+                    state = .singleQuotedValue
+                } else if !isASCIIWhitespace(byte) {
+                    state = .unquotedValue
+                }
+
+            case .doubleQuotedValue:
+                if byte == UInt8(ascii: "\"") {
+                    sawTrailingSlash = false
+                    state = .beforeAttributeName
+                }
+
+            case .singleQuotedValue:
+                if byte == UInt8(ascii: "'") {
+                    sawTrailingSlash = false
+                    state = .beforeAttributeName
+                }
+
+            case .unquotedValue:
+                if byte == UInt8(ascii: ">") {
+                    return TagEndMatch(index: index, isSelfClosing: false)
+                } else if isASCIIWhitespace(byte) {
+                    sawTrailingSlash = false
+                    state = .beforeAttributeName
+                }
+            }
+            index = utf8.index(after: index)
+        }
+        return nil
+    }
+
+    private static func parseAttributes(in tagBody: String.UTF8View.SubSequence) -> [String: String] {
         var attributes: [String: String] = [:]
         var index = tagBody.startIndex
         let end = tagBody.endIndex
 
         while index < end {
-            while index < end, tagBody[index].isWhitespace || tagBody[index] == "/" {
+            while index < end, isASCIIWhitespace(tagBody[index]) || tagBody[index] == UInt8(ascii: "/") {
                 index = tagBody.index(after: index)
             }
             guard index < end else { break }
 
             let nameStart = index
-            while index < end, !tagBody[index].isWhitespace, tagBody[index] != "=", tagBody[index] != "/" {
+            while index < end,
+                  !isASCIIWhitespace(tagBody[index]),
+                  tagBody[index] != UInt8(ascii: "="),
+                  tagBody[index] != UInt8(ascii: "/") {
                 index = tagBody.index(after: index)
             }
-            let name = String(tagBody[nameStart..<index]).lowercased()
+            let name = String(decoding: tagBody[nameStart..<index], as: UTF8.self).lowercased()
             guard !name.isEmpty else {
                 index = tagBody.index(after: index)
                 continue
             }
 
-            while index < end, tagBody[index].isWhitespace {
+            while index < end, isASCIIWhitespace(tagBody[index]) {
                 index = tagBody.index(after: index)
             }
-            guard index < end, tagBody[index] == "=" else {
+            guard index < end, tagBody[index] == UInt8(ascii: "=") else {
                 attributes[name] = ""
                 continue
             }
             index = tagBody.index(after: index)
-            while index < end, tagBody[index].isWhitespace {
+            while index < end, isASCIIWhitespace(tagBody[index]) {
                 index = tagBody.index(after: index)
             }
             guard index < end else { break }
 
             let value: String
             let delimiter = tagBody[index]
-            if delimiter == "\"" || delimiter == "'" {
+            if delimiter == UInt8(ascii: "\"") || delimiter == UInt8(ascii: "'") {
                 index = tagBody.index(after: index)
                 let valueStart = index
                 while index < end, tagBody[index] != delimiter {
                     index = tagBody.index(after: index)
                 }
-                value = String(tagBody[valueStart..<index])
+                value = String(decoding: tagBody[valueStart..<index], as: UTF8.self)
                 if index < end {
                     index = tagBody.index(after: index)
                 }
             } else {
                 let valueStart = index
-                while index < end, !tagBody[index].isWhitespace {
+                while index < end, !isASCIIWhitespace(tagBody[index]) {
                     index = tagBody.index(after: index)
                 }
-                var rawValue = String(tagBody[valueStart..<index])
-                if rawValue.count > 1,
-                   rawValue.hasSuffix("/"),
-                   tagBody[index...].allSatisfy(\.isWhitespace) {
-                    rawValue.removeLast()
+                var valueEnd = index
+                if valueEnd > valueStart,
+                   tagBody[tagBody.index(before: valueEnd)] == UInt8(ascii: "/"),
+                   tagBody.index(after: valueStart) < valueEnd,
+                   tagBody[index...].allSatisfy(isASCIIWhitespace) {
+                    valueEnd = tagBody.index(before: valueEnd)
                 }
-                value = rawValue
+                value = String(decoding: tagBody[valueStart..<valueEnd], as: UTF8.self)
             }
             attributes[name] = value
         }

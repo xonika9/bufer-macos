@@ -1957,6 +1957,147 @@ final class LinkMetadataAndVisionTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(parsedQuoted.previewImageURL?.absoluteString, "https://cdn.example.org/pic.png?a=1&b=2")
     }
 
+    func testHTMLMetadataParserIgnoresEmbeddedTagsInsideTitleAndQuotedAttributes() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://example.org/article"))
+
+        let titleWithFakeTagsHTML = """
+        <html><head>
+          <title>Docs for <meta property="og:title" content="Wrong Title"> <meta property="og:image" content="/wrong-title.png"> <link rel="icon" type="image/png" href="/wrong-title-icon.png"> &amp; more</title>
+          <meta property="og:image" content="/real-after-title.png">
+          <link rel="icon" type="image/png" href="/real-after-title-icon.png">
+        </head></html>
+        """
+        let parsedTitle = LinkHTMLParser.parseHTMLMetadata(titleWithFakeTagsHTML, baseURL: baseURL)
+        XCTAssertEqual(
+            parsedTitle.title,
+            #"Docs for <meta property="og:title" content="Wrong Title"> <meta property="og:image" content="/wrong-title.png"> <link rel="icon" type="image/png" href="/wrong-title-icon.png"> & more"#
+        )
+        XCTAssertEqual(parsedTitle.previewImageURL?.absoluteString, "https://example.org/real-after-title.png")
+        XCTAssertEqual(
+            parsedTitle.faviconURLs.map(\.absoluteString),
+            ["https://example.org/real-after-title-icon.png", "https://example.org/favicon.ico"]
+        )
+
+        let titleOnlyWithFakeTagsHTML = """
+        <html><head>
+          <title>Real Title with <meta property="og:title" content="Wrong"> <meta property="og:image" content="/bad.png"> <link rel="icon" href="/bad.png"></title>
+        </head></html>
+        """
+        let parsedTitleOnly = LinkHTMLParser.parseHTMLMetadata(titleOnlyWithFakeTagsHTML, baseURL: baseURL)
+        XCTAssertEqual(
+            parsedTitleOnly.title,
+            #"Real Title with <meta property="og:title" content="Wrong"> <meta property="og:image" content="/bad.png"> <link rel="icon" href="/bad.png">"#
+        )
+        XCTAssertNil(parsedTitleOnly.previewImageURL)
+        XCTAssertEqual(parsedTitleOnly.faviconURLs.map(\.absoluteString), ["https://example.org/favicon.ico"])
+
+        let quotedAttrFakeTagsHTML = """
+        <html><head>
+          <meta name="description" content="Example <meta property='og:title' content='Wrong Double'> <meta property='og:image' content='/wrong-double.png'> <link rel='icon' href='/wrong-double-icon.png'> </head>">
+          <div data-snippet='<meta property="og:title" content="Wrong Single"><meta property="og:image" content="/wrong-single.png"><link rel="apple-touch-icon" href="/wrong-apple.png">'></div>
+          <meta property="og:title" content="Real OG Title">
+          <meta property="og:image" content="/real-og.png">
+          <link rel="icon" type="image/png" href="/real-icon.png">
+        </head></html>
+        """
+        let parsedQuotedAttr = LinkHTMLParser.parseHTMLMetadata(quotedAttrFakeTagsHTML, baseURL: baseURL)
+        XCTAssertEqual(parsedQuotedAttr.title, "Real OG Title")
+        XCTAssertEqual(parsedQuotedAttr.previewImageURL?.absoluteString, "https://example.org/real-og.png")
+        XCTAssertEqual(
+            parsedQuotedAttr.faviconURLs.map(\.absoluteString),
+            ["https://example.org/real-icon.png", "https://example.org/favicon.ico"]
+        )
+    }
+
+    func testHTMLMetadataParserHandlesQuotesInUnquotedAttributesAndQuotedAngleBrackets() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://example.org/books"))
+
+        let unquotedApostropheHTML = """
+        <html><head>
+          <meta name=author content=O'Reilly>
+          <meta property="og:title" content="Real Title">
+          <meta property="og:image" content="/cover.png">
+          <link rel="icon" type="image/png" href="/icon.png">
+        </head></html>
+        """
+        let parsedApostrophe = LinkHTMLParser.parseHTMLMetadata(unquotedApostropheHTML, baseURL: baseURL)
+        XCTAssertEqual(parsedApostrophe.title, "Real Title")
+        XCTAssertEqual(parsedApostrophe.previewImageURL?.absoluteString, "https://example.org/cover.png")
+        XCTAssertEqual(
+            parsedApostrophe.faviconURLs.map(\.absoluteString),
+            ["https://example.org/icon.png", "https://example.org/favicon.ico"]
+        )
+
+        let unquotedWithLaterQuotedApostropheHTML = """
+        <html><head>
+          <meta name=author content=O'Reilly>
+          <meta property="og:title" content="It's a test">
+          <meta property="og:image" content="/card.png">
+          <link rel="icon" type="image/png" href="/fav.png">
+        </head><body><meta property="og:title" content="Body Title"></body></html>
+        """
+        let parsedLaterApostrophe = LinkHTMLParser.parseHTMLMetadata(unquotedWithLaterQuotedApostropheHTML, baseURL: baseURL)
+        XCTAssertEqual(parsedLaterApostrophe.title, "It's a test")
+        XCTAssertEqual(parsedLaterApostrophe.previewImageURL?.absoluteString, "https://example.org/card.png")
+        XCTAssertEqual(
+            parsedLaterApostrophe.faviconURLs.map(\.absoluteString),
+            ["https://example.org/fav.png", "https://example.org/favicon.ico"]
+        )
+
+        let unquotedDoubleQuoteAndQuotedGTHtml = """
+        <html><head>
+          <meta name=publisher content=A"B>
+          <meta name="expr" content="left > right">
+          <meta property="og:title" content='She said "A > B"'>
+          <meta property="og:image" content="/quoted-gt.png">
+          <link rel="icon" type="image/png" href="/quoted-gt-icon.png">
+        </head></html>
+        """
+        let parsedDoubleQuote = LinkHTMLParser.parseHTMLMetadata(unquotedDoubleQuoteAndQuotedGTHtml, baseURL: baseURL)
+        XCTAssertEqual(parsedDoubleQuote.title, #"She said "A > B""#)
+        XCTAssertEqual(parsedDoubleQuote.previewImageURL?.absoluteString, "https://example.org/quoted-gt.png")
+        XCTAssertEqual(
+            parsedDoubleQuote.faviconURLs.map(\.absoluteString),
+            ["https://example.org/quoted-gt-icon.png", "https://example.org/favicon.ico"]
+        )
+    }
+
+    func testHTMLMetadataParserHandlesCombiningMarksAfterDelimitersAndUnknownCharsetFallback() throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://example.org/unicode"))
+
+        let combiningAfterCommentHTML = """
+        <html><head>
+          <!--\u{0301} <meta property="og:title" content="Wrong"> -->\u{0301}
+          <script>\u{0301}const x = '<meta property="og:title" content="WrongJS">';</script>\u{0301}
+          <style>\u{0301}/* <meta property="og:image" content="/wrong.png"> */</style>\u{0301}
+          <meta property="og:title" content="\u{0301}Combining Safe Title">\u{0301}
+          <meta property="og:image" content="/unicode.png">
+        </head></html>
+        """
+        let parsedCombining = LinkHTMLParser.parseHTMLMetadata(combiningAfterCommentHTML, baseURL: baseURL)
+        XCTAssertEqual(parsedCombining.title, "\u{0301}Combining Safe Title")
+        XCTAssertEqual(parsedCombining.previewImageURL?.absoluteString, "https://example.org/unicode.png")
+
+        let utf8WithUnknownMetaCharset = Data(
+            #"<html><head><meta charset="x-unknown-bogus-charset"><title>Привет Fallback</title></head></html>"#.utf8
+        )
+        let decodedFromInvalidHeader = try XCTUnwrap(
+            LinkHTMLParser.decodeHTMLString(from: utf8WithUnknownMetaCharset, encodingName: "x-invalid-http-charset")
+        )
+        XCTAssertEqual(
+            LinkHTMLParser.parseHTMLMetadata(decodedFromInvalidHeader, baseURL: baseURL).title,
+            "Привет Fallback"
+        )
+
+        let decodedFromUnknownMeta = try XCTUnwrap(
+            LinkHTMLParser.decodeHTMLString(from: utf8WithUnknownMetaCharset, encodingName: nil)
+        )
+        XCTAssertEqual(
+            LinkHTMLParser.parseHTMLMetadata(decodedFromUnknownMeta, baseURL: baseURL).title,
+            "Привет Fallback"
+        )
+    }
+
     func testFetchMetadataAbortsOnOversizedExpectedContentLengthAndRejectsDNSRebindingMetrics() async throws {
         let tinyPNG = makeTestPNG(width: 20, height: 16)
         let config = URLSessionConfiguration.ephemeral
