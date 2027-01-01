@@ -572,6 +572,178 @@ final class HistoryQueryTests: XCTestCase {
         }
         XCTAssertLessThan(indexed * 5, foundation)
     }
+
+    func testFastRejectClassificationForPunctuationCurrencyEmojiAndUnsafeScalars() {
+        let exactSamples = [
+            "Привет мир",
+            "Hello «world» 123",
+            "Résumé Café ΟΔΟΣ"
+        ]
+        for sample in exactSamples {
+            let folded = HistorySearchText(folding: sample)
+            XCTAssertTrue(folded.isExact, "Expected isExact for: \(sample)")
+            XCTAssertTrue(folded.canFastReject, "Expected canFastReject for: \(sample)")
+        }
+
+        let fastRejectSamples = [
+            "Текст — тире, – дефис, … многоточие, “кавычки”, • пункт",
+            "Итого: 1 500 ₽ / 20 € — №42 ™ ≠ 0 ⌘V",
+            "Статус ✅ ❤️ ⚠️ 👨‍👩‍👧 🇷🇺 1️⃣ 🚀",
+            "Straße ﬁle ﬃce ＡＢＣ cafe\u{0301} и\u{0306}од",
+            "Kelvin K and Angstrom Å"
+        ]
+        let missingNeedle = Array("щщщ".utf8)
+        for sample in fastRejectSamples {
+            let folded = HistorySearchText(folding: sample)
+            XCTAssertFalse(folded.isExact, "Expected !isExact for: \(sample)")
+            XCTAssertTrue(folded.canFastReject, "Expected canFastReject for: \(sample)")
+            XCTAssertFalse(folded.contains(missingNeedle), "Expected memmem miss for: \(sample)")
+        }
+
+        let unsafeSamples = [
+            "\u{1C80}есна",
+            "\u{1C82}кно",
+            "soft\u{00AD}hyphen",
+            "zero\u{200B}width",
+            "non\u{200C}joiner",
+            "\u{FEFF}bom",
+            "join\u{034F}er",
+            "а\u{0483}б",
+            "Ⱥ\u{0301}a",
+            "Ⱦ\u{FE0F}a",
+            "Ԑ\u{0301}a",
+            "ԑ\u{200C}a"
+        ]
+        for sample in unsafeSamples {
+            let folded = HistorySearchText(folding: sample)
+            XCTAssertFalse(folded.isExact, "Expected !isExact for: \(sample)")
+            XCTAssertFalse(folded.canFastReject, "Expected !canFastReject for: \(sample)")
+        }
+    }
+
+    func testIndexedSearchMatchesFoundationOnAdversarialUnicodeEdgeCases() {
+        let cases: [(text: String, queries: [String])] = [
+            ("a\u{00AD}b", ["ab", "a", "b", "xyz"]),
+            ("a\u{200B}b", ["ab", "a", "b", "xyz"]),
+            ("a\u{200C}b", ["ab", "a", "b", "xyz"]),
+            ("a\u{200D}b", ["ab", "a", "b", "xyz"]),
+            ("\u{FEFF}Hello", ["hello", "he", "missing"]),
+            ("a\u{034F}b", ["ab", "a", "b", "xyz"]),
+            ("a\u{FE0E}b a\u{FE0F}b", ["ab", "a", "b", "xyz"]),
+            ("—\u{FE0F}a ₽\u{200C}b", ["—a", "₽b", "a", "b", "missing"]),
+            ("№ 42 — счет", ["№", "no", "42", "счет", "счёт", "нет"]),
+            ("ﬁle ﬃce ﬂow", ["fi", "file", "f", "ffi", "fl", "missing"]),
+            ("ＡＢＣ １２３", ["abc", "a", "123", "ａｂｃ", "xyz"]),
+            ("Straße STRAẞE ſtraße", ["strasse", "ss", "s", "missing"]),
+            ("İSTANBUL ıstanbul", ["istanbul", "i", "İ", "ı", "missing"]),
+            ("Kelvin Ångstrom µm ΟΔΟΣ ς", ["kelvin", "angstrom", "μm", "οδος", "σ", "missing"]),
+            ("cafe\u{0301}\u{0323} и\u{0306}\u{0301}од", ["cafe", "café", "йод", "иод", "missing"]),
+            ("1\u{FE0F}\u{20E3}2 — ❤️ привет 👨‍👩‍👧 🇷🇺", ["12", "1", "привет", "👨", "missing"]),
+            ("\u{1C80}есна \u{1C81}ом \u{1C82}кно \u{1C83}вет \u{1C84}ест \u{1C85}ест \u{1C86} \u{1C87}", ["весна", "дом", "окно", "свет", "тест", "ъ", "ѣ", "нет"]),
+            ("Ⱥ\u{0301}a Ⱦ\u{FE0F}a Ԑ\u{0301}a ԑ\u{200C}a", ["Ⱥa", "Ⱦa", "Ԑa", "ԑa", "a", "missing"]),
+            ("Привет — 1 500 ₽, €20 • «тест»… 🚀", ["привет", "тест", "1", "₽", "€", "missing", "щщщ"])
+        ]
+
+        var index = HistorySearchIndex()
+        for (text, queries) in cases {
+            let item = makeItem(title: "0", plainText: text)
+            for query in queries {
+                let expected = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                XCTAssertEqual(
+                    HistoryQuery.matchesSearch(item, searchText: query),
+                    expected,
+                    "Fresh search mismatch for query \(query.unicodeScalars.map(\.value)) in \(text.unicodeScalars.map(\.value))"
+                )
+                let cachedMatch = !HistoryQuery.filteredItems(from: [item], searchText: query, index: &index).isEmpty
+                XCTAssertEqual(
+                    cachedMatch,
+                    expected,
+                    "Indexed search mismatch for query \(query.unicodeScalars.map(\.value)) in \(text.unicodeScalars.map(\.value))"
+                )
+            }
+        }
+    }
+
+    func testFastRejectAgreesWithFoundationAcrossAdversarialFuzz() {
+        let alphabet: [String] = [
+            "a", "A", "b", "e", "É", "i", "I", "İ", "ı", "s", "S", "ß", "ẞ", "ſ", "ŉ", "n",
+            "а", "Б", "в", "В", "е", "ё", "и", "й", "о", "с", "т", "\u{1C80}", "\u{1C82}", "\u{1C84}",
+            "Ⱥ", "Ԑ", "ԑ", "σ", "ς", "Σ", "µ", "μ",
+            "ﬁ", "ﬃ", "№", "K", "Å", "Ａ", "ａ", "1",
+            "—", "–", "…", "”", "•", "«", "₽", "€", "≠", "⌘",
+            "❤️", "👨", "👩", "🚀", "🇷", "🇺",
+            "\u{00AD}", "\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}", "\u{034F}",
+            "\u{FE0E}", "\u{FE0F}", "\u{0301}", "\u{0306}", "\u{0308}", "\u{0323}", "\u{0483}", "\u{20E3}"
+        ]
+        var generator = SeededGenerator(state: 0xFADED_C0DE)
+        var fastRejectCount = 0
+        var positiveCount = 0
+
+        for _ in 0..<8_000 {
+            let text = (0..<Int.random(in: 1...8, using: &generator))
+                .map { _ in alphabet.randomElement(using: &generator)! }.joined()
+            let query = (0..<Int.random(in: 1...2, using: &generator))
+                .map { _ in alphabet.randomElement(using: &generator)! }.joined()
+            let expected = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            positiveCount += expected ? 1 : 0
+
+            let folded = HistorySearchText(folding: text)
+            let composedQuery = query.precomposedStringWithCanonicalMapping
+            if !folded.isExact && folded.canFastReject
+                && composedQuery.unicodeScalars.allSatisfy(HistorySearchText.foldsToSingleScalar) {
+                let needle = HistorySearchText(folding: composedQuery).utf8
+                if !needle.isEmpty && !folded.contains(needle) {
+                    fastRejectCount += 1
+                    XCTAssertFalse(
+                        expected,
+                        "Fast-reject false negative for \(query.unicodeScalars.map(\.value)) in \(text.unicodeScalars.map(\.value))"
+                    )
+                }
+            }
+
+            let item = makeItem(title: "0", plainText: text)
+            var index = HistorySearchIndex()
+            // Run twice so both populate and cached-lookup paths are exercised.
+            XCTAssertEqual(
+                !HistoryQuery.filteredItems(from: [item], searchText: query, index: &index).isEmpty,
+                expected,
+                "First search mismatch for \(query.unicodeScalars.map(\.value)) in \(text.unicodeScalars.map(\.value))"
+            )
+            XCTAssertEqual(
+                !HistoryQuery.filteredItems(from: [item], searchText: query, index: &index).isEmpty,
+                expected,
+                "Cached search mismatch for \(query.unicodeScalars.map(\.value)) in \(text.unicodeScalars.map(\.value))"
+            )
+        }
+        XCTAssertGreaterThan(fastRejectCount, 500)
+        XCTAssertGreaterThan(positiveCount, 200)
+    }
+
+    func testRepeatedNegativeSearchWithPunctuationCurrencyAndEmojiUsesFastReject() {
+        let baseChunk = "Счёт №42 — «Bufer» • 1 500 ₽ / €20… Release notes – ready 🚀 ❤️ 👨‍👩‍👧 "
+        let text = String(repeating: baseChunk, count: 800)
+        let folded = HistorySearchText(folding: text)
+        XCTAssertFalse(folded.isExact)
+        XCTAssertTrue(folded.canFastReject)
+
+        let items = (0..<20).map { makeItem(title: "Запись — \($0) ₽", plainText: text + "\($0)") }
+        let clock = ContinuousClock()
+
+        let foundation = clock.measure {
+            for item in items {
+                XCTAssertNil(item.plainText?.range(of: "щщщ", options: [.caseInsensitive, .diacriticInsensitive]))
+            }
+        }
+        var index = HistorySearchIndex()
+        // Warm up the index once.
+        XCTAssertTrue(HistoryQuery.filteredItems(from: items, searchText: "щщ", index: &index).isEmpty)
+
+        let indexed = clock.measure {
+            XCTAssertTrue(HistoryQuery.filteredItems(from: items, searchText: "щщщ", index: &index).isEmpty)
+        }
+        XCTAssertLessThan(indexed * 5, foundation)
+        XCTAssertEqual(HistoryQuery.filteredItems(from: items, searchText: "счет ready", index: &index).count, items.count)
+    }
 }
 
 private struct SeededGenerator: RandomNumberGenerator {

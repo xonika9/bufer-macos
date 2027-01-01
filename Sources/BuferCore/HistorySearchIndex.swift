@@ -63,13 +63,28 @@ struct HistorySearchText: Sendable {
 
     let utf8: [UInt8]
     /// `true` when a byte match in `utf8` is always a match for `String.range(of:options:)`.
-    /// Otherwise a byte match may split a grapheme cluster or an expanded letter such as `ß`,
-    /// and only its absence is conclusive.
     let isExact: Bool
+    /// `true` when a missing byte match in `utf8` guarantees `String.range(of:options:)` is `nil`
+    /// for any query whose precomposed scalars satisfy `foldsToSingleScalar(_:)`.
+    /// When `isExact` is `false` and `canFastReject` is `true`, a byte match still verifies through
+    /// Foundation so grapheme boundaries and expanded letters such as `ß` or `ﬁ` never false-positive.
+    let canFastReject: Bool
 
     init(folding source: String) {
         utf8 = Array(source.folding(options: Self.compareOptions, locale: nil).utf8)
-        isExact = source.unicodeScalars.allSatisfy(Self.foldsToSingleScalar)
+        var exact = true
+        var fastReject = true
+        for scalar in source.unicodeScalars {
+            if !Self.foldsToSingleScalar(scalar) {
+                exact = false
+                if !Self.canFastRejectNonExactScalar(scalar) {
+                    fastReject = false
+                    break
+                }
+            }
+        }
+        isExact = exact
+        canFastReject = fastReject
     }
 
     func contains(_ needle: [UInt8]) -> Bool {
@@ -83,12 +98,49 @@ struct HistorySearchText: Sendable {
         }
     }
 
-    /// Latin, Greek, and Cyrillic scalars that stand for one character and fold to one scalar.
+    /// Latin, Greek, and Cyrillic scalars that stand for one character, fold to one scalar, and
+    /// strip following combining marks and variation selectors identically in `String.folding` and
+    /// `String.range(of:options:)`.
     static func foldsToSingleScalar(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0xAD, 0xDF, 0x149, 0x483...0x489:
+        case 0xAD, 0xDF, 0x149, 0x23A, 0x23E, 0x483...0x489:
             return false
-        case 0..<0x250, 0x370..<0x530:
+        case 0..<0x250, 0x370..<0x510:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Non-exact scalars that never cause `String.folding` to miss a Foundation `range(of:options:)`
+    /// match for a `foldsToSingleScalar` query.
+    ///
+    /// Keeps Cyrillic Extended-C (`U+1C80...U+1C8F`, where Foundation matches historic variants like
+    /// `ᲀ` to `в` while `String.folding` leaves them unfolded), soft hyphen (`U+00AD`), zero-width/
+    /// bidi/BOM format controls, `U+034F` (CGJ), and unfamiliar blocks on the direct Foundation path.
+    static func canFastRejectNonExactScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0xDF, 0x149:
+            return true
+        case 0x300...0x34E, 0x350...0x36F:
+            return true
+        case 0x1E00...0x1FFF:
+            return true
+        case 0x2000...0x200A, 0x200D, 0x2010...0x2029, 0x202F...0x205F:
+            return true
+        case 0x2070...0x2BFF:
+            return true
+        case 0x2E00...0x2E7F:
+            return true
+        case 0x3000...0x30FF, 0x4E00...0x9FFF, 0xAC00...0xD7AF:
+            return true
+        case 0xFB00...0xFB06:
+            return true
+        case 0xFE0E, 0xFE0F:
+            return true
+        case 0xFF00...0xFF9F, 0xFFA1...0xFFEF:
+            return true
+        case 0x1F000...0x1FAFF:
             return true
         default:
             return false

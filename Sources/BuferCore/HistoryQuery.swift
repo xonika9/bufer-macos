@@ -370,10 +370,13 @@ public enum HistoryQuery {
         in value: String,
         folded: HistorySearchText
     ) -> Bool {
-        guard folded.isExact else {
-            return containsUsingFoundation(term, in: value)
+        if folded.isExact {
+            return folded.contains(needle)
         }
-        return folded.contains(needle)
+        if folded.canFastReject, !folded.contains(needle) {
+            return false
+        }
+        return containsUsingFoundation(term, in: value)
     }
 
     private static func containsUsingFoundation(_ term: PreparedTerm, in value: String) -> Bool {
