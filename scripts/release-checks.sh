@@ -180,15 +180,17 @@ if sources_root.is_symlink() or not sources_root.is_dir():
     reject("Sources directory is missing or not a directory: Sources")
 
 strict_network_pattern = re.compile(
-    r"LPMetadataProvider|AsyncImage|NWConnection|NWBrowser|WKWebView|NSURLConnection"
+    r"LPMetadataProvider|AsyncImage|NWConnection|NWBrowser|NWPathMonitor"
+    r"|WKWebView|NSURLConnection|CFHTTPMessage|CFReadStreamCreateForHTTPRequest|CFSocket"
 )
 url_session_pattern = re.compile(r"URLSession")
 allowed_url_session_files = {
     "Sources/Bufer/System/LinkMetadataFetcher.swift",
 }
 logging_pattern = re.compile(
-    r"(?<![A-Za-z0-9_])(?:(?:Swift\s*\.\s*)?(?:print|debugPrint|dump)|NSLog|Logger|os_log)\s*\("
+    r"(?<![A-Za-z0-9_])(?:(?:Swift\s*\.\s*)?(?:print|debugPrint|dump)|NSLogv?|Logger|os_log|CFShow|fputs|fwrite|puts|dprintf|fprintf)\s*\("
     r"|(?<![A-Za-z0-9_])OSLog(?:\s*\(|(?![A-Za-z0-9_]))"
+    r"|(?<![A-Za-z0-9_])FileHandle\s*\.\s*standard(?:Output|Error)(?![A-Za-z0-9_])"
 )
 swift_files = 0
 for path in sorted(sources_root.rglob("*")):

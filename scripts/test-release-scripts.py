@@ -713,7 +713,15 @@ sys.exit(0)
     def test_release_checks_zero_network_guard_rejects_forbidden_apis(self):
         env, build_marker = self.prepare_guard_fixture()
         probe = self.root / "Sources/Bufer/NetworkLeak.swift"
-        for token in ("LPMetadataProvider", "URLSession", "AsyncImage"):
+        for token in (
+            "LPMetadataProvider",
+            "URLSession",
+            "AsyncImage",
+            "NWPathMonitor",
+            "CFHTTPMessage",
+            "CFReadStreamCreateForHTTPRequest",
+            "CFSocket",
+        ):
             with self.subTest(token=token):
                 build_marker.unlink(missing_ok=True)
                 probe.write_text(f"// forbidden token\nlet value = {token}()\n")
@@ -727,7 +735,14 @@ sys.exit(0)
 
         fetcher = self.root / "Sources/Bufer/System/LinkMetadataFetcher.swift"
         original_fetcher = fetcher.read_text()
-        for token in ("LPMetadataProvider", "AsyncImage"):
+        for token in (
+            "LPMetadataProvider",
+            "AsyncImage",
+            "NWPathMonitor",
+            "CFHTTPMessage",
+            "CFReadStreamCreateForHTTPRequest",
+            "CFSocket",
+        ):
             with self.subTest(fetcher_forbidden=token):
                 build_marker.unlink(missing_ok=True)
                 fetcher.write_text(original_fetcher + f"let leak = {token}()\n")
@@ -740,20 +755,28 @@ sys.exit(0)
 
     def test_release_checks_clipboard_logging_guard_rejects_logging_calls(self):
         env, build_marker = self.prepare_guard_fixture()
-        targets = (
-            "Sources/Bufer/System/ClipboardMonitor.swift",
-            "Sources/Bufer/System/PasteDispatcher.swift",
-            "Sources/Bufer/System/LinkMetadataFetcher.swift",
-            "Sources/Bufer/System/VisionImageExtractor.swift",
-            "Sources/BuferCore/HistoryStore.swift",
+        cases = (
+            ("Sources/Bufer/System/ClipboardMonitor.swift", "print(", 'func leak() { print("fixture") }\n'),
+            ("Sources/Bufer/System/PasteDispatcher.swift", "debugPrint(", 'func leak() { debugPrint("fixture") }\n'),
+            ("Sources/Bufer/System/LinkMetadataFetcher.swift", "NSLog(", 'func leak() { NSLog("fixture") }\n'),
+            ("Sources/Bufer/System/VisionImageExtractor.swift", "Logger(", 'func leak() { Logger("fixture") }\n'),
+            ("Sources/BuferCore/HistoryStore.swift", "os_log(", 'func leak() { os_log("fixture") }\n'),
+            ("Sources/Bufer/System/ClipboardMonitor.swift", "NSLogv(", 'func leak() { NSLogv("fixture", args) }\n'),
+            ("Sources/Bufer/System/PasteDispatcher.swift", "CFShow(", "func leak() { CFShow(value) }\n"),
+            ("Sources/Bufer/System/LinkMetadataFetcher.swift", "fputs(", 'func leak() { fputs("fixture", stderr) }\n'),
+            ("Sources/Bufer/System/VisionImageExtractor.swift", "fwrite(", "func leak() { fwrite(ptr, 1, 1, stdout) }\n"),
+            ("Sources/BuferCore/HistoryStore.swift", "puts(", 'func leak() { puts("fixture") }\n'),
+            ("Sources/Bufer/System/ClipboardMonitor.swift", "dprintf(", 'func leak() { dprintf(1, "fixture") }\n'),
+            ("Sources/Bufer/System/PasteDispatcher.swift", "fprintf(", 'func leak() { fprintf(stderr, "fixture") }\n'),
+            ("Sources/Bufer/System/LinkMetadataFetcher.swift", "FileHandle.standardOutput", "let out = FileHandle.standardOutput\n"),
+            ("Sources/Bufer/System/VisionImageExtractor.swift", "FileHandle.standardError", "let err = FileHandle.standardError\n"),
         )
-        tokens = ("print(", "debugPrint(", "NSLog(", "Logger(", "os_log(")
-        for relative, token in zip(targets, tokens):
+        for relative, token, snippet in cases:
             path = self.root / relative
             original = path.read_text()
             with self.subTest(file=relative, token=token):
                 build_marker.unlink(missing_ok=True)
-                path.write_text(original + f"func leak() {{ {token}\"fixture\") }}\n")
+                path.write_text(original + snippet)
                 result = self.run_script("release-checks.sh", env=env)
                 path.write_text(original)
                 self.assertNotEqual(result.returncode, 0)
@@ -761,6 +784,24 @@ sys.exit(0)
                 self.assertIn(relative, result.stderr)
                 self.assertIn(token, result.stderr)
                 self.assertFalse(build_marker.exists())
+
+        benign = self.root / "Sources/Bufer/BenignNames.swift"
+        with self.subTest(benign_identifiers=True):
+            build_marker.unlink(missing_ok=True)
+            benign.write_text(
+                "func inputs() {}\n"
+                "func outputs() {}\n"
+                "func sprint() {}\n"
+                "func CFShowStr() {}\n"
+                "func my_fputs() {}\n"
+                "func my_fprintf() {}\n"
+                "let ok = FileHandle.standardOutputStream\n"
+                "let ok2 = MyFileHandle.standardError\n"
+            )
+            result = self.run_script("release-checks.sh", env=env)
+            benign.unlink()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(build_marker.exists())
 
     def test_release_checks_logging_guard_covers_unlisted_sources_and_fails_closed(self):
         env, build_marker = self.prepare_guard_fixture()
@@ -3349,6 +3390,11 @@ try:
     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     os.close(descriptor)
+    if scenario == "second_exit_after_snapshot":
+        install_handlers()
+        deadline = time.monotonic() + 10
+        while not (state / "live-snapshot").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
     log("secondary_exit")
     sys.exit(0)
 
@@ -3684,18 +3730,24 @@ exec /bin/ps "$@"
 ''')
 
     def test_second_instance_exiting_during_ownership_check_is_not_unclear(self):
-        self.install_second_instance_ps('''  snapshot=$(/bin/ps "$@") || exit 1
-  touch "$FAKE_APP_STATE/live-snapshot"
-  for _ in {1..200}; do
-    /bin/ps -p "$2" >/dev/null || break
-    sleep 0.05
-  done
-  print -r -- "$snapshot"
-  exit 0''')
-        result = self.run_smoke("normal")
+        self.install_second_instance_ps('''  if [[ ! -e "$FAKE_APP_STATE/live-snapshot" ]]; then
+    snapshot=$(/bin/ps "$@") || exit 1
+    touch "$FAKE_APP_STATE/live-snapshot"
+    for _ in {1..200}; do
+      state=$(/bin/ps -p "$2" -o stat= 2>/dev/null) || break
+      state=${state#"${state%%[![:space:]]*}"}
+      [[ -z "$state" || "$state" == Z* ]] && break
+      sleep 0.05
+    done
+    print -r -- "$snapshot"
+    exit 0
+  fi''')
+        result = self.run_smoke("second_exit_after_snapshot")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("Cannot verify ownership", result.stderr)
         self.assertTrue((self.state / "live-snapshot").exists())
+        events = (self.state / "events.log").read_text()
+        self.assertIn("secondary_exit", events)
 
     def test_live_process_with_unreadable_state_is_unclear_and_not_signaled(self):
         self.install_second_instance_ps("  exit 1")
