@@ -25,11 +25,20 @@ final class SparkleUpdaterService: UpdateChecking {
         try controller.updater.start()
         started = true
         availabilityObservation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] _, _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.report(.availabilityChanged(self.controller.updater.canCheckForUpdates))
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.reportCurrentAvailability()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.reportCurrentAvailability()
+                }
             }
         }
+    }
+
+    private func reportCurrentAvailability() {
+        report(.availabilityChanged(controller.updater.canCheckForUpdates))
     }
 
     var canCheckForUpdates: Bool {

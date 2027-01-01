@@ -526,6 +526,41 @@ final class UpdateViewModelTests: XCTestCase {
         XCTAssertEqual(model.state, .idle)
     }
 
+    func testCheckSyncsLiveUnavailabilityBeforeEnteringCheckingAndRecovers() {
+        let checker = TestUpdateChecker()
+        let model = makeModel(checker: checker)
+        XCTAssertTrue(model.canCheck)
+        XCTAssertEqual(model.state, .idle)
+
+        checker.canCheckForUpdates = false
+        model.checkForUpdates()
+        XCTAssertEqual(model.state, .idle)
+        XCTAssertFalse(model.canCheck)
+        XCTAssertEqual(checker.checkCount, 0)
+
+        model.checkForUpdates()
+        XCTAssertEqual(model.state, .idle)
+        XCTAssertEqual(checker.checkCount, 0)
+
+        checker.canCheckForUpdates = true
+        model.handle(.availabilityChanged(true))
+        XCTAssertTrue(model.canCheck)
+
+        model.checkForUpdates()
+        XCTAssertEqual(model.state, .checking)
+        XCTAssertEqual(checker.checkCount, 1)
+
+        model.handle(.noUpdateFound)
+        XCTAssertEqual(model.state, .upToDate)
+        XCTAssertTrue(model.canCheck)
+
+        checker.canCheckForUpdates = false
+        model.checkForUpdates()
+        XCTAssertEqual(model.state, .upToDate)
+        XCTAssertFalse(model.canCheck)
+        XCTAssertEqual(checker.checkCount, 1)
+    }
+
     func testBuildWithoutUpdateMechanismReportsUnavailable() {
         let model = UpdateViewModel(installedVersion: "1.0", canonicalVersion: "1.0.0")
         XCTAssertFalse(model.isAvailable)

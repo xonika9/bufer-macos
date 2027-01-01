@@ -208,6 +208,49 @@ final class LoginItemControllerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: plistURL), foreignData)
     }
 
+    func testMainAppServiceUnregistersSystemServiceWhenFallbackDirectoryIsSymlink() throws {
+        let root = try makeTestDirectory(prefix: "BuferMainLoginItemSymlinkFallback")
+        defer { removeTestDirectory(root) }
+
+        let targetDir = root.appendingPathComponent("Target", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        let launchAgentsLink = root.appendingPathComponent("LaunchAgents", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: launchAgentsLink, withDestinationURL: targetDir)
+
+        let (fallback, plistURL, executableURL) = makeService(in: launchAgentsLink)
+        let targetPlistURL = targetDir.appendingPathComponent(plistURL.lastPathComponent, isDirectory: false)
+        let ownedData = try encodePlist([
+            "Label": bundleIdentifier,
+            "ProgramArguments": [executableURL.path],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua"
+        ])
+        try ownedData.write(to: targetPlistURL, options: .atomic)
+
+        for initialStatus in [SMAppService.Status.enabled, .requiresApproval] {
+            let systemService = SystemLoginItemServiceStub(status: initialStatus)
+            let mainService = MainAppLoginItemService(service: systemService, fallback: fallback)
+
+            XCTAssertThrowsError(try mainService.unregister()) { error in
+                assertSymlinkDirectoryRejected(error)
+            }
+            XCTAssertEqual(systemService.unregisterCount, 1)
+            XCTAssertEqual(systemService.status, .notRegistered)
+            XCTAssertEqual(try Data(contentsOf: targetPlistURL), ownedData)
+        }
+
+        let expectedSystemError = POSIXError(.EPERM)
+        let failingSystemService = SystemLoginItemServiceStub(status: .enabled)
+        failingSystemService.unregisterError = expectedSystemError
+        let failingMainService = MainAppLoginItemService(service: failingSystemService, fallback: fallback)
+        XCTAssertThrowsError(try failingMainService.unregister()) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, expectedSystemError.code)
+        }
+        XCTAssertEqual(failingSystemService.unregisterCount, 1)
+        XCTAssertEqual(failingSystemService.status, .enabled)
+        XCTAssertEqual(try Data(contentsOf: targetPlistURL), ownedData)
+    }
+
     func testLoginItemControllerDelegatesAndSkipsRedundantTransitions() throws {
         let root = try makeTestDirectory(prefix: "BuferLoginItemController")
         defer { removeTestDirectory(root) }
@@ -433,6 +476,7 @@ private final class SystemLoginItemServiceStub: SystemLoginItemServicing {
     var status: SMAppService.Status
     private(set) var registerCount = 0
     private(set) var unregisterCount = 0
+    var unregisterError: (any Error)?
 
     init(status: SMAppService.Status) {
         self.status = status
@@ -445,6 +489,9 @@ private final class SystemLoginItemServiceStub: SystemLoginItemServicing {
 
     func unregister() throws {
         unregisterCount += 1
+        if let unregisterError {
+            throw unregisterError
+        }
         status = .notRegistered
     }
 }

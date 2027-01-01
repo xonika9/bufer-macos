@@ -137,11 +137,22 @@ final class MainAppLoginItemService: LoginItemServicing {
         case .notFound, .notRegistered:
             try fallback?.unregister()
         case .enabled, .requiresApproval:
-            try fallback?.unregister()
-            try service.unregister()
+            try unregisterSystemAndFallback()
         @unknown default:
+            try unregisterSystemAndFallback()
+        }
+    }
+
+    private func unregisterSystemAndFallback() throws {
+        var fallbackError: (any Error)?
+        do {
             try fallback?.unregister()
-            try service.unregister()
+        } catch {
+            fallbackError = error
+        }
+        try service.unregister()
+        if let fallbackError {
+            throw fallbackError
         }
     }
 

@@ -77,6 +77,13 @@ final class UpdateViewModel {
             return
         }
 
+        guard checker.canCheckForUpdates else {
+            if mechanismCanCheck {
+                mechanismCanCheck = false
+            }
+            return
+        }
+
         state = .checking
         checker.checkForUpdates()
     }
